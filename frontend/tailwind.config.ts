@@ -1,0 +1,93 @@
+import type { Config } from 'tailwindcss';
+
+const config: Config = {
+  theme: {
+    extend: {
+      colors: {
+        primary: 'var(--color-primary)',
+        'on-primary': 'var(--color-on-primary)',
+        secondary: 'var(--color-secondary)',
+        'on-secondary': 'var(--color-on-secondary)',
+        background: 'var(--color-background)',
+        foreground: 'var(--color-foreground)',
+        card: 'var(--color-card)',
+        'card-foreground': 'var(--color-card-foreground)',
+        muted: 'var(--color-muted)',
+        'muted-foreground': 'var(--color-muted-foreground)',
+        border: 'var(--color-border)',
+        accent: 'var(--color-accent)',
+        'on-accent': 'var(--color-on-accent)',
+        destructive: 'var(--color-destructive)',
+        'on-destructive': 'var(--color-on-destructive)',
+        warning: 'var(--color-warning)',
+        info: 'var(--color-info)',
+        bullish: 'var(--color-bullish)',
+        bearish: 'var(--color-bearish)',
+        volume: 'var(--color-volume)',
+        ring: 'var(--color-ring)',
+        'focus-ring': 'var(--color-focus-ring)',
+      },
+      spacing: {
+        1: 'var(--space-1)',
+        2: 'var(--space-2)',
+        3: 'var(--space-3)',
+        4: 'var(--space-4)',
+        5: 'var(--space-5)',
+        6: 'var(--space-6)',
+        7: 'var(--space-7)',
+        8: 'var(--space-8)',
+        10: 'var(--space-10)',
+        12: 'var(--space-12)',
+        16: 'var(--space-16)',
+        20: 'var(--space-20)',
+      },
+      borderRadius: {
+        sm: 'var(--radius-sm)',
+        md: 'var(--radius-md)',
+        lg: 'var(--radius-lg)',
+        xl: 'var(--radius-xl)',
+        full: 'var(--radius-full)',
+      },
+      boxShadow: {
+        1: 'var(--shadow-1)',
+        2: 'var(--shadow-2)',
+        3: 'var(--shadow-3)',
+        4: 'var(--shadow-4)',
+        glow: 'var(--shadow-glow)',
+      },
+      transitionDuration: {
+        fast: 'var(--duration-fast)',
+        base: 'var(--duration-base)',
+        slow: 'var(--duration-slow)',
+      },
+      transitionTimingFunction: {
+        'ease-out': 'var(--ease-out)',
+        'ease-in': 'var(--ease-in)',
+        'ease-spring': 'var(--ease-spring)',
+      },
+      zIndex: {
+        base: 'var(--z-base)',
+        dropdown: 'var(--z-dropdown)',
+        sticky: 'var(--z-sticky)',
+        'modal-backdrop': 'var(--z-modal-backdrop)',
+        modal: 'var(--z-modal)',
+        popover: 'var(--z-popover)',
+        toast: 'var(--z-toast)',
+      },
+      fontFamily: {
+        sans: ['Fira Sans', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['Fira Code', 'Monaco', 'Consolas', 'monospace'],
+      },
+      fontSize: {
+        xs: ['0.75rem', { lineHeight: '1rem' }],
+        sm: ['0.875rem', { lineHeight: '1.25rem' }],
+        base: ['1rem', { lineHeight: '1.5rem' }],
+        lg: ['1.125rem', { lineHeight: '1.75rem' }],
+        xl: ['1.5rem', { lineHeight: '2rem' }],
+        '2xl': ['2rem', { lineHeight: '2.5rem' }],
+      },
+    },
+  },
+};
+
+export default config;

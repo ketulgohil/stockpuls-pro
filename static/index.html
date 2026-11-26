@@ -5,9 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>StockPulse Pro | Indian Market Analytics</title>
     <link rel="stylesheet" href="/static/css/style.css?v=4.14">
+    <link rel="stylesheet" href="/static/css/paper-trading.css?v=1">
     <link rel="manifest" href="/static/manifest.json">
     <meta name="theme-color" content="#0a0a0f">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-6fzQ7R41Q0nZ7JFXy0wvzNQYoAMEQt7+3UJNP4+fT4OcXQZ/jrCz0C9n0Bc+GJlG" crossorigin="anonymous"></script>
 </head>
 <body>
     <div class="app-container">
@@ -81,6 +83,10 @@
                 <a class="nav-item" data-tab="upstox-intraday" onclick="showTab('upstox-intraday')">
                     <span class="nav-icon">⚡</span>
                     <span>Upstox Intraday Desk</span>
+                </a>
+                <a class="nav-item" data-tab="paper-trading" onclick="showTab('paper-trading')">
+                    <span class="nav-icon">📋</span>
+                    <span>Paper Trading</span>
                 </a>
                 <a class="nav-item" data-tab="traderdesk" onclick="showTab('traderdesk')">
                     <span class="nav-icon">🧭</span>
@@ -2922,6 +2928,11 @@
         </div>
     </div>
 
+    <!-- ========== PAPER TRADING TAB ========== -->
+    <div id="paper-trading" class="tab-content" role="region" aria-label="Paper Trading">
+        <!-- Page content injected by paper-trading.js -->
+    </div>
+
     <!-- Auth Modal -->
 <div id="authModal" class="auth-modal" onclick="closeAuthModal()">
     <div class="auth-modal-content" onclick="event.stopPropagation()">
@@ -2954,6 +2965,7 @@
 <script src="/static/js/chart/chart-toolbar.js?v=1.0"></script>
 <script src="/static/js/chart/crosshair-legend.js?v=1.1"></script>
 <script src="/static/js/app.js?v=4.53"></script>
+<script src="/static/js/paper-trading.js?v=1"></script>
 
 <!-- Third-party scripts loaded at end with defer/async to avoid blocking (Issue #3) -->
 <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js" defer></script>

@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
-from typing import Optional
+from fastapi import APIRouter, Depends, Path
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any
 import json
 import os
 
@@ -12,42 +12,42 @@ CONFIG_FILE = "data/gemini_config.json"
 
 
 class AnalyzeRequest(BaseModel):
-    symbol: str
+    symbol: str = Field(..., example="RELIANCE.NS", description="Symbol to analyze with Gemini AI")
 
 
 class ChatRequest(BaseModel):
-    message: str
-    context: Optional[str] = ""
+    message: str = Field(..., example="What do you think of Nifty IT sector today?", description="User query for market AI assistant")
+    context: Optional[str] = Field("", description="Optional market context to provide better answers")
 
 
 class ConfigRequest(BaseModel):
-    api_key: str
+    api_key: str = Field(..., example="AIzaSy...", description="Google Gemini API Key")
 
 
-def load_config():
-    if os.path.exists(CONFIG_FILE):
-        with open(CONFIG_FILE, "r") as f:
-            return json.load(f)
-    return {}
+class AIStatusResponse(BaseModel):
+    status: str = Field(..., example="ready")
+    model: Optional[str] = Field(None, example="gemini-3.5-flash")
 
 
-def save_config(data):
-    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-    with open(CONFIG_FILE, "w") as f:
-        json.dump(data, f)
-
-
-@router.post("/config")
+@router.post(
+    "/config",
+    summary="Save Gemini Config",
+    description="Updates the Gemini API key for AI-powered analysis and chat."
+)
 def set_api_key(request: ConfigRequest, auth: bool = Depends(verify_api_key)):
     save_config({"api_key": request.api_key})
-    
+
     from core.gemini import configure_gemini
     configure_gemini(request.api_key)
-    
+
     return {"message": "API key saved", "status": "configured"}
 
 
-@router.get("/config")
+@router.get(
+    "/config",
+    summary="Get Gemini Config Status",
+    description="Returns whether AI features are configured and a masked version of the key."
+)
 def get_config(auth: bool = Depends(verify_api_key)):
     config = load_config()
     if config.get("api_key"):
@@ -57,34 +57,46 @@ def get_config(auth: bool = Depends(verify_api_key)):
     return {"configured": False}
 
 
-@router.post("/analyze")
+@router.post(
+    "/analyze",
+    summary="AI Stock Analysis",
+    description="Generates a deep-dive AI analysis of a stock including technical sentiment and recommendations."
+)
 def analyze_stock(request: AnalyzeRequest):
     config = load_config()
     if not config.get("api_key"):
         return {"error": "Gemini API key not configured. Go to AI tab → Settings."}
-    
+
     from core.gemini import configure_gemini, analyze_stock_with_gemini
     configure_gemini(config["api_key"])
-    
+
     result = analyze_stock_with_gemini(request.symbol)
     return result
 
 
-@router.post("/chat")
+@router.post(
+    "/chat",
+    summary="AI Market Assistant",
+    description="Chat with an AI assistant that has access to current market context."
+)
 def chat(request: ChatRequest):
     config = load_config()
     if not config.get("api_key"):
         return {"error": "Gemini API key not configured. Go to AI tab → Settings."}
-    
+
     from core.gemini import configure_gemini, ai_chat, get_market_context
     configure_gemini(config["api_key"])
-    
+
     context = get_market_context()
     result = ai_chat(request.message, context)
     return result
 
 
-@router.get("/status")
+@router.get(
+    "/status",
+    response_model=AIStatusResponse,
+    summary="AI Service Status"
+)
 def status():
     config = load_config()
     if config.get("api_key"):

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect, Depends
+from fastapi import APIRouter, HTTPException, Query, Path, WebSocket, WebSocketDisconnect, Depends
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -20,23 +20,27 @@ signal_engine = ConfluenceSignalEngine()
 backtester = IntradayBacktester()
 
 class PaperOrderRequest(BaseModel):
-    symbol: str
-    quantity: int = Field(..., gt=0)
-    stop_loss: float
-    target: float
-    notes: Optional[str] = ""
-    entry_price: Optional[float] = None
+    symbol: str = Field(..., example="RELIANCE")
+    quantity: int = Field(..., gt=0, example=10)
+    stop_loss: float = Field(..., example=2500.0)
+    target: float = Field(..., example=2600.0)
+    notes: Optional[str] = Field("", example="Intraday ORB breakout")
+    entry_price: Optional[float] = Field(None, example=2550.0)
 
 class PaperCloseRequest(BaseModel):
-    exit_price: Optional[float] = None
-    reason: Optional[str] = "MANUAL"
+    exit_price: Optional[float] = Field(None, example=2580.0)
+    reason: Optional[str] = Field("MANUAL", example="TARGET_HIT")
 
 class BacktestApiRequest(BaseModel):
-    symbol: str = "RELIANCE"
-    period: str = "1d"
-    interval: str = "5minute"
+    symbol: str = Field("RELIANCE", example="SBIN")
+    period: str = Field("1d", example="1mo")
+    interval: str = Field("5minute", example="15minute")
 
-@router.get("/status")
+@router.get(
+    "/status",
+    summary="Get Upstox engine status",
+    description="Check connectivity, subscription counts, and engine heartbeat."
+)
 def get_upstox_status():
     return {
         "status": "active" if upstox_engine.is_running else "stopped",
@@ -47,15 +51,23 @@ def get_upstox_status():
         "timestamp": datetime.now().isoformat()
     }
 
-@router.get("/quotes")
+@router.get(
+    "/quotes",
+    summary="Get all latest quotes",
+    description="Returns the current cached quotes for all tracked symbols."
+)
 async def get_upstox_quotes():
     quotes = upstox_engine.get_latest_quotes()
     if not quotes and upstox_client.is_authenticated:
         quotes = await upstox_client.get_quotes(upstox_engine.symbols)
     return {"quotes": quotes, "count": len(quotes)}
 
-@router.get("/quote/{symbol}")
-async def get_upstox_quote_detail(symbol: str):
+@router.get(
+    "/quote/{symbol}",
+    summary="Get detailed quote & depth",
+    description="Fetches full market depth and latest OHLC for a single symbol."
+)
+async def get_upstox_quote_detail(symbol: str = Path(..., example="INFY")):
     clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
     depth = await upstox_client.get_market_depth(clean_sym)
     quotes = upstox_engine.get_latest_quotes()
@@ -70,17 +82,29 @@ async def get_upstox_quote_detail(symbol: str):
         })
     return depth
 
-@router.get("/scanner/orb")
+@router.get(
+    "/scanner/orb",
+    summary="Get ORB scanner results",
+    description="Scans all tracked symbols for Opening Range Breakouts."
+)
 def get_orb_scanner_results():
     breakouts = orb_scanner.scan_all(engine=upstox_engine)
     return {"breakouts": breakouts, "count": len(breakouts)}
 
-@router.get("/scanner/signals")
+@router.get(
+    "/scanner/signals",
+    summary="Get confluence signals",
+    description="Aggregates technical signals across multiple timeframes."
+)
 def get_signals_scanner_results():
     signals = signal_engine.scan_all(engine=upstox_engine)
     return {"signals": signals, "count": len(signals)}
 
-@router.get("/paper/portfolio")
+@router.get(
+    "/paper/portfolio",
+    summary="Get paper trading portfolio",
+    description="Calculates live MTM for all open paper positions."
+)
 def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
     quotes = upstox_engine.get_latest_quotes()
     paper_desk.update_mtm(quotes, engine=upstox_engine)
@@ -88,7 +112,11 @@ def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
     summary["virtual_cash"] = summary.get("cash", 0.0)
     return summary
 
-@router.post("/paper/order")
+@router.post(
+    "/paper/order",
+    summary="Place paper order",
+    description="Executes a virtual buy order and starts tracking P&L."
+)
 def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verify_api_key)):
     try:
         position = paper_desk.execute_buy(
@@ -104,20 +132,32 @@ def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verify_api_
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.post("/paper/close/{position_id}")
-def close_paper_position(position_id: str, req: PaperCloseRequest, auth: bool = Depends(verify_api_key)):
+@router.post(
+    "/paper/close/{position_id}",
+    summary="Close paper position",
+    description="Exits a virtual trade at current price or specified exit price."
+)
+def close_paper_position(
+    position_id: str = Path(..., example="pos_123"),
+    req: PaperCloseRequest = None,
+    auth: bool = Depends(verify_api_key)
+):
     try:
         closed = paper_desk.close_position(
             position_id=position_id,
-            exit_price=req.exit_price,
-            reason=req.reason or "MANUAL",
+            exit_price=req.exit_price if req else None,
+            reason=req.reason if req else "MANUAL",
             engine=upstox_engine
         )
         return {"status": "success", "position": closed}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.post("/paper/reset")
+@router.post(
+    "/paper/reset",
+    summary="Reset paper portfolio",
+    description="Wipes all virtual trades and resets cash to initial capital."
+)
 def reset_paper_portfolio(initial_capital: float = 10000000.0, auth: bool = Depends(verify_api_key)):
     paper_desk.cash = initial_capital
     paper_desk.initial_capital = initial_capital
@@ -127,7 +167,11 @@ def reset_paper_portfolio(initial_capital: float = 10000000.0, auth: bool = Depe
     summary["virtual_cash"] = summary.get("cash", 0.0)
     return {"status": "success", "summary": summary}
 
-@router.post("/backtest")
+@router.post(
+    "/backtest",
+    summary="Run intraday backtest",
+    description="Runs an ORB strategy backtest on historical candles."
+)
 async def run_intraday_backtest(req: BacktestApiRequest):
     clean_sym = req.symbol.upper().replace(".NS", "").replace(".BO", "").strip()
     candles = await upstox_client.get_candles(clean_sym, interval=req.interval)
@@ -138,15 +182,12 @@ async def run_intraday_backtest(req: BacktestApiRequest):
     return result
 
 # WebSocket Route for real-time Upstox feed.
-# Registered on a prefix-less router so the browser connects to /ws/upstox/live
-# (the /api/upstox prefix above would otherwise prepend to the WS path).
 ws_router = APIRouter()
 
 @ws_router.websocket("/ws/upstox/live")
 async def websocket_upstox_live(websocket: WebSocket):
     await websocket.accept()
 
-    # Greet with engine state + a full snapshot so the desk renders instantly.
     try:
         await websocket.send_json(upstox_engine.hello_payload())
     except Exception:
@@ -161,7 +202,7 @@ async def websocket_upstox_live(websocket: WebSocket):
     upstox_engine.subscribe(on_market_update)
     try:
         while True:
-            await websocket.receive_text()  # Keep connection alive
+            await websocket.receive_text()
     except WebSocketDisconnect:
         pass
     except Exception:

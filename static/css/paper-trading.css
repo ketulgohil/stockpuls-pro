@@ -1,0 +1,55 @@
+/* Paper Trading Page Styles */
+.pt-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.pt-kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.pt-kpi-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+.pt-kpi-value { font-size: 22px; font-weight: 700; font-family: 'JetBrains Mono', monospace; }
+.pt-kpi-value.positive { color: #10b981; }
+.pt-kpi-value.negative { color: #ef4444; }
+.pt-kpi-value.neutral { color: var(--text-primary); }
+
+.pt-section { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+.pt-section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 8px; }
+.pt-section-title { font-size: 15px; font-weight: 600; }
+
+.pt-order-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; align-items: end; }
+.pt-field { display: flex; flex-direction: column; gap: 4px; }
+.pt-field label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.3px; }
+.pt-field input, .pt-field select { padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); color: var(--text-primary); font-size: 14px; }
+.pt-field input:focus { outline: none; border-color: var(--accent); }
+
+.pt-table-wrap { overflow-x: auto; }
+.pt-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.pt-table th, .pt-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+.pt-table th { font-weight: 600; color: var(--text-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
+.pt-table tbody tr:hover { background: var(--bg-hover); }
+.pt-pnl-positive { color: #10b981; font-weight: 600; }
+.pt-pnl-negative { color: #ef4444; font-weight: 600; }
+.pt-btn { padding: 10px 20px; border-radius: 6px; font-weight: 600; font-size: 13px; cursor: pointer; border: none; transition: all 0.15s; }
+.pt-btn-primary { background: var(--accent); color: #fff; }
+.pt-btn-primary:hover { filter: brightness(1.1); }
+.pt-btn-danger { background: #ef4444; color: #fff; }
+.pt-btn-secondary { background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border); }
+
+.pt-chart-container { height: 300px; position: relative; }
+.pt-tabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.pt-tab { padding: 8px 16px; font-size: 12px; font-weight: 600; color: var(--text-secondary); cursor: pointer; border-radius: 6px 6px 0 0; transition: all 0.15s; }
+.pt-tab.active { color: var(--accent); background: rgba(59,130,246,0.1); border-bottom: 2px solid var(--accent); }
+.pt-tab:hover:not(.active) { background: var(--bg-hover); }
+
+.pt-journal-filters { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; align-items: end; }
+.pt-filter-group { display: flex; flex-direction: column; gap: 4px; }
+.pt-filter-group label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; }
+.pt-filter-group input, .pt-filter-group select { padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); color: var(--text-primary); }
+
+.pt-empty { text-align: center; padding: 40px 20px; color: var(--text-muted); }
+.pt-empty svg { width: 48px; height: 48px; opacity: 0.4; margin-bottom: 12px; }
+
+.pt-badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+.pt-badge-buy { background: rgba(16,185,129,0.15); color: #10b981; }
+.pt-badge-sell { background: rgba(239,68,68,0.15); color: #ef4444; }
+.pt-badge-deposit { background: rgba(59,130,246,0.15); color: #3b82f6; }
+.pt-badge-withdrawal { background: rgba(245,158,11,0.15); color: #f59e0b; }
+
+.pt-tab-panel { display: none; }
+.pt-tab-panel.active { display: block; animation: fadeIn 0.2s ease; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }

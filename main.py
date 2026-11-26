@@ -5,13 +5,41 @@ import json
 import asyncio
 import time
 from datetime import datetime
+
+from dotenv import load_dotenv
+load_dotenv()  # Load .env BEFORE other modules that read env vars (e.g. upstox_engine)
+
+import logging
+import sys
+
+class JSONFormatter(logging.Formatter):
+    def format(self, record):
+        log_record = {
+            "timestamp": datetime.utcnow().isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            log_record["exception"] = self.formatException(record.exc_info)
+        return json.dumps(log_record)
+
+def setup_logging():
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JSONFormatter())
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    root_logger.handlers = [handler]
+
+setup_logging()
+logger = logging.getLogger("stockpulse")
 from api import (
     stocks, screener, signals, portfolio, sector, tools,
     news, backtest, market, compare, patterns,
     correlation, breadth, fundamentals, analysis, alerts, export, ai, gemini, advanced, more, features,
     mutual_funds, block_deals, quarterly_results, screener_strategies, downstox, sentinel, upstox_trading,
     exit, budget, risk, scanner, entry, timemachine, analyst, alerts, broker, institutional, news, dashboard, auth,
-    portfolio_recommendations
+    portfolio_recommendations, paper_trading
 )
 from core.auth import verify_api_key
 import inngest.fast_api
@@ -25,12 +53,102 @@ from core.data_fetcher import ALL_SYMBOLS, get_stock_data, get_live_price
 from core.upstox_data import ensure_instruments
 from core.trader_core import IST
 from core.portfolio_recommendations import daily_portfolio_recommendation_loop
+from starlette.requests import Request
+from fastapi.responses import PlainTextResponse
 
 app = FastAPI(
     title="Indian Stock Market Analysis Platform",
     description="Technical analysis, screening, and signals for NSE/BSE stocks",
     version="5.0.0"
 )
+
+_metrics_data = {
+    "http_requests_total": 0,
+    "http_request_errors_total": 0,
+    "request_duration_sum_seconds": 0.0,
+    "websocket_connections_active": 0,
+}
+
+@app.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    start_time = time.time()
+    _metrics_data["http_requests_total"] += 1
+    try:
+        response = await call_next(request)
+        if response.status_code >= 400:
+            _metrics_data["http_request_errors_total"] += 1
+        return response
+    except Exception:
+        _metrics_data["http_request_errors_total"] += 1
+        raise
+    finally:
+        duration = time.time() - start_time
+        _metrics_data["request_duration_sum_seconds"] += duration
+
+from core.exceptions import (
+    StockPulseError,
+    ValidationError,
+    NotFoundError,
+    AuthenticationError,
+    AuthorizationError,
+    RateLimitError,
+    ExternalServiceError,
+    ConfigurationError,
+    DatabaseError,
+    MarketClosedError,
+    InsufficientDataError,
+    EXCEPTION_STATUS_MAP,
+)
+from fastapi.responses import JSONResponse
+from fastapi import Request
+
+@app.get("/metrics")
+async def metrics():
+    """Prometheus metrics endpoint."""
+    lines = [
+        "# HELP http_requests_total Total HTTP requests processed",
+        "# TYPE http_requests_total counter",
+        f"http_requests_total {_metrics_data['http_requests_total']}",
+        "# HELP http_request_errors_total Total HTTP request errors (>= 400)",
+        "# TYPE http_request_errors_total counter",
+        f"http_request_errors_total {_metrics_data['http_request_errors_total']}",
+        "# HELP request_duration_sum_seconds Sum of HTTP request durations in seconds",
+        "# TYPE request_duration_sum_seconds counter",
+        f"request_duration_sum_seconds {_metrics_data['request_duration_sum_seconds']:.4f}",
+        "# HELP websocket_connections_active Active WebSocket connections",
+        "# TYPE websocket_connections_active gauge",
+        f"websocket_connections_active {_metrics_data['websocket_connections_active']}",
+    ]
+    return PlainTextResponse("\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
+# Global Exception Handlers
+# ---------------------------------------------------------------------------
+async def stockpulse_exception_handler(request: Request, exc: StockPulseError):
+    """Handle all StockPulse custom exceptions."""
+    logger.warning(f"{exc.error_code}: {exc.message}", extra=exc.details)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=exc.to_dict(),
+    )
+
+
+async def generic_exception_handler(request: Request, exc: Exception):
+    """Catch-all for unhandled exceptions."""
+    logger.exception("Unhandled exception: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content={"error": "INTERNAL_ERROR", "message": "An unexpected error occurred"},
+    )
+
+
+# Register handlers for all typed exceptions
+for exc_class, status_code in EXCEPTION_STATUS_MAP.items():
+    app.add_exception_handler(exc_class, stockpulse_exception_handler)
+
+# Catch-all for any other exceptions
+app.add_exception_handler(Exception, generic_exception_handler)
 
 @app.on_event("startup")
 async def startup_event():
@@ -42,6 +160,15 @@ async def startup_event():
         print(f"📡 Upstox live engine started ({len(upstox_engine.symbols)} symbols)")
     else:
         print("⚠️  Upstox live engine not started: UPSTOX_ACCESS_TOKEN is not configured.")
+
+    # Migrate paper trading JSON to PostgreSQL (runs after upstox_engine starts)
+    # The paper_desk is imported from upstox_trading, which is loaded earlier
+    try:
+        from core.paper_trading_migration import migrate_json_to_postgres
+        from api.upstox_trading import paper_desk
+        await migrate_json_to_postgres(paper_desk)
+    except Exception as e:
+        print(f"⚠️  Paper trading migration skipped: {e}")
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -93,6 +220,7 @@ app.include_router(upstox_trading.router)
 app.include_router(upstox_trading.ws_router)
 app.include_router(auth.router)
 app.include_router(portfolio_recommendations.router)
+app.include_router(paper_trading.router)
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -114,11 +242,13 @@ class ConnectionManager:
             return False
         await websocket.accept()
         self.active_connections.append(websocket)
+        _metrics_data["websocket_connections_active"] = len(self.active_connections)
         return True
 
     def disconnect(self, websocket: WebSocket):
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
+        _metrics_data["websocket_connections_active"] = len(self.active_connections)
 
     async def broadcast(self, message: str):
         disconnected = []

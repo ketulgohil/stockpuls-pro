@@ -17,6 +17,14 @@ class PaperTradingDesk:
         self.storage_file = storage_file
         self.cash = initial_capital
         self.positions: List[dict] = []
+        # Auto-trade configuration
+        self.auto_trade_enabled = False
+        self.auto_trade_config = {
+            "signal_sources": ["orb", "confluence"],
+            "min_confluence_score": 7,
+            "max_positions": 5,
+            "position_size_pct": 0.15,
+        }
         self._load_state()
 
     def _load_state(self):
@@ -244,3 +252,76 @@ class PaperTradingDesk:
             "closed_positions_count": closed_count,
             "positions": self.positions
         }
+
+    async def auto_trade_scan(self, engine) -> List[Dict]:
+        """Scan signals and auto-execute paper trades based on config."""
+        executed = []
+        if not self.auto_trade_enabled:
+            return executed
+
+        config = self.auto_trade_config
+        quotes = engine.get_latest_quotes()
+
+        # Check current open positions count
+        open_positions = [p for p in self.positions if p["status"] == "OPEN"]
+        if len(open_positions) >= config["max_positions"]:
+            logger.info(f"Auto-trade: max positions ({config['max_positions']}) reached")
+            return executed
+
+        # Get ORB breakouts
+        if "orb" in config["signal_sources"]:
+            from core.intraday.orb import ORBScanner
+            orb = ORBScanner()
+            breakouts = orb.scan_all(engine=engine)
+            for b in breakouts:
+                if len([p for p in self.positions if p["status"] == "OPEN"]) >= config["max_positions"]:
+                    break
+                if b["direction"] == "UP":
+                    result = await self._execute_auto_buy(b["symbol"], b, config, quotes)
+                    if result:
+                        executed.append(result)
+
+        # Get Confluence signals
+        if "confluence" in config["signal_sources"]:
+            from core.intraday.signals import ConfluenceSignalEngine
+            signals = ConfluenceSignalEngine().scan_all(engine=engine)
+            for s in signals:
+                if len([p for p in self.positions if p["status"] == "OPEN"]) >= config["max_positions"]:
+                    break
+                if s["confluence_score"] >= config["min_confluence_score"]:
+                    result = await self._execute_auto_buy(s["symbol"], s, config, quotes)
+                    if result:
+                        executed.append(result)
+
+        return executed
+
+    async def _execute_auto_buy(self, symbol, signal, config, quotes) -> Optional[Dict]:
+        q = quotes.get(symbol) or quotes.get(symbol + ".NS")
+        ltp = q.get("last_price") or q.get("ltp") if q else None
+        if not ltp:
+            return None
+
+        # Calculate position size
+        capital_per_trade = self.cash * config["position_size_pct"]
+        qty = max(1, int(capital_per_trade / ltp))
+        if qty * ltp > self.cash:
+            return None
+
+        # Use signal's SL/target or defaults
+        sl = signal.get("stop_loss") or ltp * 0.98
+        target = signal.get("target") or ltp * 1.03
+
+        try:
+            self.execute_buy(
+                symbol=symbol,
+                quantity=qty,
+                stop_loss=sl,
+                target=target,
+                notes=f"AUTO: {signal.get('type', 'signal')} score={signal.get('confluence_score', 'N/A')}",
+                entry_price=ltp,
+                engine=None
+            )
+            return {"symbol": symbol, "qty": qty, "sl": sl, "target": target, "entry": ltp}
+        except Exception as e:
+            logger.warning(f"Auto-trade failed for {symbol}: {e}")
+            return None

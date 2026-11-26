@@ -11,8 +11,11 @@ Endpoints:
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Path, Query
+from pydantic import BaseModel, Field
+from typing import Any, Optional
 
+from core.exceptions import ExternalServiceError, StockPulseError
 from core.trader_core.dashboard.aggregator import DashboardAggregator
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -20,28 +23,152 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 _aggregator = DashboardAggregator(offline=False, demo=False)
 
 
-@router.get("/macro")
+class MacroOverviewResponse(BaseModel):
+    """Market overview response with indices, breadth, and session status."""
+    indices: dict[str, Any] = Field(..., description="Current index values (Nifty 50, Bank Nifty, Sensex)")
+    breadth: dict[str, Any] = Field(..., description="Market breadth metrics (advances, declines, advance-decline ratio)")
+    session: dict[str, Any] = Field(..., description="Current trading session status and phase")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "indices": {
+                    "NIFTY 50": 22450.75,
+                    "BANK NIFTY": 48200.50,
+                    "SENSEX": 74100.25
+                },
+                "breadth": {
+                    "advances": 2345,
+                    "declines": 1234,
+                    "advance_decline_ratio": 1.90
+                },
+                "session": {
+                    "phase": "market_open",
+                    "is_trading_day": True,
+                    "next_open": "2026-11-26T09:15:00"
+                }
+            }
+        }
+    }
+
+
+class SignalResponse(BaseModel):
+    """Confluence signal response."""
+    symbol: str = Field(..., description="Stock symbol (e.g., RELIANCE.NS)")
+    signal: str = Field(..., description="Signal type: BUY / SELL / HOLD")
+    strength: str = Field(..., description="Signal strength: strong / moderate / weak")
+    indicator: str = Field(..., description="Primary indicator triggering the signal")
+    price: float = Field(..., description="Current price at signal generation")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "symbol": "RELIANCE.NS",
+                "signal": "BUY",
+                "strength": "moderate",
+                "indicator": "RSI + MACD Confluence",
+                "price": 2845.50
+            }
+        }
+    }
+
+
+class StockDetailResponse(BaseModel):
+    """Deep-dive stock detail with technicals, fundamentals, and candles."""
+    symbol: str = Field(..., description="Stock symbol")
+    name: str = Field(..., description="Company name")
+    sector: str = Field(..., description="Industry sector")
+    price: float = Field(..., description="Current price")
+    change: float = Field(..., description="Absolute price change")
+    change_percent: float = Field(..., description="Percentage price change")
+    technicals: dict[str, Any] = Field(..., description="Technical indicators (RSI, MACD, SMA, etc.)")
+    fundamentals: dict[str, Any] = Field(..., description="Fundamental metrics (P/E, market cap, etc.)")
+    candles: list[dict[str, Any]] = Field(..., description="OHLCV candle data")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "symbol": "RELIANCE.NS",
+                "name": "Reliance Industries Ltd",
+                "sector": "Oil & Gas",
+                "price": 2845.50,
+                "change": 45.25,
+                "change_percent": 1.62,
+                "technicals": {
+                    "rsi": 62.5,
+                    "macd": 12.3,
+                    "sma_20": 2820.0,
+                    "sma_50": 2780.0
+                },
+                "fundamentals": {
+                    "pe": 28.4,
+                    "market_cap": 1920000000000,
+                    "dividend_yield": 0.45
+                },
+                "candles": [
+                    {
+                        "timestamp": "2026-11-25T09:15:00",
+                        "open": 2800.0,
+                        "high": 2855.0,
+                        "low": 2795.0,
+                        "close": 2845.5,
+                        "volume": 1250000
+                    }
+                ]
+            }
+        }
+    }
+
+
+@router.get(
+    "/macro",
+    response_model=MacroOverviewResponse,
+    summary="Market Overview",
+    description="Get current market overview with indices, breadth metrics, and trading session status.",
+    response_description="Market macro data including index values, advance-decline ratio, and session phase.",
+    tags=["dashboard"],
+)
 def dashboard_macro():
     """Market overview with indices, breadth, and session status."""
     try:
         return _aggregator.get_macro_overview()
+    except StockPulseError:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise ExternalServiceError("DashboardAggregator", str(e), original_error=e)
 
 
-@router.get("/signals")
+@router.get(
+    "/signals",
+    response_model=list[SignalResponse],
+    summary="Confluence Signals",
+    description="Get confluence technical signals for all watchlist symbols.",
+    response_description="List of BUY/SELL/HOLD signals with strength and triggering indicator.",
+    tags=["dashboard"],
+)
 def dashboard_signals():
     """Confluence signals for all watchlist symbols."""
     try:
         return {"signals": _aggregator.get_signals()}
+    except StockPulseError:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise ExternalServiceError("DashboardAggregator", str(e), original_error=e)
 
 
-@router.get("/stock/{symbol}")
+@router.get(
+    "/stock/{symbol}",
+    response_model=StockDetailResponse,
+    summary="Stock Deep-Dive",
+    description="Get detailed stock information including technicals, fundamentals, and recent candles.",
+    response_description="Comprehensive stock detail with price, indicators, fundamentals, and candle history.",
+    tags=["dashboard"],
+)
 def dashboard_stock(symbol: str):
     """Deep-dive stock detail with technicals, fundamentals, and candles."""
     try:
         return _aggregator.get_stock_detail(symbol)
+    except StockPulseError:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise ExternalServiceError("DashboardAggregator", str(e), original_error=e)

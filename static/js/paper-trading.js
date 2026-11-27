@@ -17,20 +17,16 @@ const PaperTradingPage = {
     },
 
     async init() {
+        console.log('[PaperTrading] init() called');
+        this.injectPageHTML();  // Inject HTML first!
+        // Wait a tick for DOM to update
+        await new Promise(r => setTimeout(r, 0));
         this.bindEvents();
         await this.loadAll();
         this.connectWebSocket();
         this.startPolling();
         this.loadAutoTradeConfig();
-
-        // Save reference for auto-trade config
-        this.autoTradeConfig = {
-            enabled: false,
-            signal_sources: ["orb", "confluence"],
-            min_confluence_score: 7,
-            max_positions: 5,
-            position_size_pct: 0.15
-        };
+        console.log('[PaperTrading] init() complete');
     },
 
     injectPageHTML() {
@@ -196,9 +192,6 @@ const PaperTradingPage = {
     },
 
     bindEvents() {
-        // Inject page HTML first
-        this.injectPageHTML();
-
         // Order form
         document.getElementById('ptOrderForm')?.addEventListener('submit', (e) => {
             e.preventDefault();
@@ -646,12 +639,45 @@ const PaperTradingPage = {
     }
 };
 
-// Initialize when page shown
+// Initialize when page shown via tabShown event
 document.addEventListener('tabShown', (e) => {
+    console.log('[PaperTrading] tabShown event:', e.detail.tab);
     if (e.detail.tab === 'paper-trading') PaperTradingPage.init();
 });
 
-// Also handle direct navigation
-if (document.getElementById('paper-trading')?.classList.contains('active')) {
-    PaperTradingPage.init();
+// Override showTab to also fire tabShown event (for compatibility)
+console.log('[PaperTrading] Wrapping showTab, original:', typeof window.showTab);
+const originalShowTab = window.showTab;
+window.showTab = function(tabName) {
+    console.log('[PaperTrading] showTab called:', tabName);
+    const result = originalShowTab.apply(this, arguments);
+    // Fire tabShown event after a tick to let DOM update
+    setTimeout(() => {
+        console.log('[PaperTrading] dispatching tabShown for:', tabName);
+        document.dispatchEvent(new CustomEvent('tabShown', { detail: { tab: tabName } }));
+    }, 0);
+    return result;
+};
+
+// Also handle direct navigation or if tab is already active on load
+function tryInitPaperTrading() {
+    const tab = document.getElementById('paper-trading');
+    console.log('[PaperTrading] tryInitPaperTrading - tab:', tab, 'active:', tab?.classList.contains('active'));
+    if (tab && tab.classList.contains('active')) {
+        PaperTradingPage.init();
+        return true;
+    }
+    return false;
+}
+
+// Try immediately
+console.log('[PaperTrading] Initial tryInitPaperTrading...');
+if (!tryInitPaperTrading()) {
+    // Retry after DOM ready (in case showTab hasn't run yet)
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', tryInitPaperTrading);
+    } else {
+        // Small delay to let showTab run
+        setTimeout(tryInitPaperTrading, 100);
+    }
 }

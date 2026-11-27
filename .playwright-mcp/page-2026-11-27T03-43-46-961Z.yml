@@ -1,0 +1,189 @@
+- generic [ref=e3]:
+  - link "Skip to main content" [ref=e4] [cursor=pointer]:
+    - /url: "#main-content"
+  - navigation "Main navigation" [ref=e5]:
+    - generic [ref=e6]:
+      - generic [ref=e7]:
+        - generic [ref=e8]: StockPulse Pro
+        - button "Collapse sidebar" [ref=e9]
+      - list [ref=e12]:
+        - generic [ref=e13]:
+          - heading "Market Intelligence" [level=3] [ref=e14]
+          - link "Dashboard" [ref=e16] [cursor=pointer]:
+            - /url: /
+          - link "Portfolio" [ref=e24] [cursor=pointer]:
+            - /url: /portfolio
+          - link "Market Pulse" [ref=e30] [cursor=pointer]:
+            - /url: /market
+          - link "Live Chart LIVE" [ref=e35] [cursor=pointer]:
+            - /url: /chart
+            - generic [ref=e39]: Live Chart
+            - generic [ref=e40]: LIVE
+          - link "Stock Screener" [ref=e46] [cursor=pointer]:
+            - /url: /screener
+          - link "Watchlist" [ref=e52] [cursor=pointer]:
+            - /url: /watchlist
+        - generic [ref=e56]:
+          - heading "AI & Signals" [level=3] [ref=e57]
+          - link "AI Signals HOT" [ref=e59] [cursor=pointer]:
+            - /url: /signals
+            - generic [ref=e62]: AI Signals
+            - generic [ref=e63]: HOT
+          - link "Sentinel AI Desk PRO" [ref=e65] [cursor=pointer]:
+            - /url: /sentinel
+            - generic [ref=e68]: Sentinel AI Desk
+            - generic [ref=e69]: PRO
+          - link "AI Analysis" [ref=e71] [cursor=pointer]:
+            - /url: /ai-analysis
+          - link "Market News" [ref=e76] [cursor=pointer]:
+            - /url: /news
+        - generic [ref=e81]:
+          - heading "Execution Desks" [level=3] [ref=e82]
+          - button "Upstox Intraday NEW" [ref=e84]:
+            - generic [ref=e87]: Upstox Intraday
+            - generic [ref=e88]: NEW
+          - button "Trader Desk (10-Step)" [ref=e92]
+          - button "Paper Trading SIM" [ref=e100]:
+            - generic [ref=e104]: Paper Trading
+            - generic [ref=e105]: SIM
+          - link "Strategy Backtest" [ref=e109] [cursor=pointer]:
+            - /url: /backtest
+        - generic [ref=e114]:
+          - heading "Analytics & Tools" [level=3] [ref=e115]
+          - link "Sector Performance" [ref=e117] [cursor=pointer]:
+            - /url: /sectors
+          - link "Market Heatmap" [ref=e124] [cursor=pointer]:
+            - /url: /heatmap
+          - link "Stock Comparison" [ref=e129] [cursor=pointer]:
+            - /url: /compare
+          - link "Deep Analytics" [ref=e135] [cursor=pointer]:
+            - /url: /analysis
+          - link "Trading Calculators" [ref=e139] [cursor=pointer]:
+            - /url: /calculators
+          - link "Trading Utilities" [ref=e144] [cursor=pointer]:
+            - /url: /tools
+        - generic [ref=e148]:
+          - heading "Asset Classes" [level=3] [ref=e149]
+          - link "IPO Tracker" [ref=e151] [cursor=pointer]:
+            - /url: /ipo
+          - link "Commodities & Gold" [ref=e159] [cursor=pointer]:
+            - /url: /gold
+          - link "Mutual Funds" [ref=e167] [cursor=pointer]:
+            - /url: /mutual-funds
+          - link "Quarterly Results" [ref=e174] [cursor=pointer]:
+            - /url: /results
+          - link "Wealth & Invest" [ref=e180] [cursor=pointer]:
+            - /url: /invest
+      - generic [ref=e185]:
+        - generic [ref=e186]: "WS: 42ms"
+        - button "Settings" [ref=e189]
+  - banner [ref=e193]:
+    - heading "Dashboard" [level=1] [ref=e196]
+    - region "Market Ticker" [ref=e197]:
+      - 'generic "NIFTY 50: 24,180.80 (+0.54%)" [ref=e198] [cursor=pointer]':
+        - generic [ref=e199]: NIFTY 50
+        - generic [ref=e200]: 24,180.80
+        - generic [ref=e201]: +0.54%
+      - 'generic "BANK NIFTY: 52,140.25 (+0.78%)" [ref=e205] [cursor=pointer]':
+        - generic [ref=e206]: BANK NIFTY
+        - generic [ref=e207]: 52,140.25
+        - generic [ref=e208]: +0.78%
+      - 'generic "SENSEX: 79,720.15 (+0.48%)" [ref=e212] [cursor=pointer]':
+        - generic [ref=e213]: SENSEX
+        - generic [ref=e214]: 79,720.15
+        - generic [ref=e215]: +0.48%
+      - 'generic "INDIA VIX: 13.45 (-2.18%)" [ref=e219] [cursor=pointer]':
+        - generic [ref=e220]: INDIA VIX
+        - generic [ref=e221]: "13.45"
+        - generic [ref=e222]: "-2.18%"
+    - generic [ref=e226]:
+      - button "Search symbols, tools, and commands" [ref=e227]:
+        - generic [ref=e231]: Quick Search...
+        - generic: ⌘K
+      - status [ref=e232]:
+        - generic [ref=e237]: 42ms
+      - button "Toggle layout density" [ref=e238]
+      - button "View keyboard shortcuts" [ref=e240]
+      - button [ref=e244]:
+        - button "Notifications" [ref=e245]
+      - button [ref=e252]:
+        - button "User account menu" [ref=e253]
+  - main [active] [ref=e259]:
+    - generic [ref=e261]:
+      - generic [ref=e262]:
+        - generic [ref=e265]:
+          - paragraph [ref=e266]: Portfolio Value
+          - heading "₹12,45,820.00" [level=3] [ref=e267]
+          - paragraph [ref=e268]: +₹18,450.00 (+1.50%)
+        - generic [ref=e277]:
+          - paragraph [ref=e278]: Today's P&L
+          - heading "+₹8,420.50" [level=3] [ref=e279]
+          - paragraph [ref=e280]: +0.68%
+        - generic [ref=e290]:
+          - paragraph [ref=e291]: Active Positions
+          - heading "6 Open" [level=3] [ref=e292]
+          - paragraph [ref=e293]: 4 Profit · 2 Loss
+        - generic [ref=e299]:
+          - paragraph [ref=e300]: AI Sentinel Signals
+          - heading "3 New" [level=3] [ref=e301]
+          - paragraph [ref=e302]: High Confluence
+      - generic [ref=e308]:
+        - generic [ref=e309]:
+          - generic [ref=e310]:
+            - heading "Top Market Movers" [level=3] [ref=e311]
+            - generic [ref=e312]: NIFTY 50
+          - table [ref=e315]:
+            - rowgroup [ref=e316]:
+              - row [ref=e317]:
+                - columnheader "Symbol" [ref=e318]
+                - columnheader "LTP" [ref=e319]
+                - columnheader "Change" [ref=e320]
+                - columnheader "Volume" [ref=e321]
+                - columnheader "Signal" [ref=e322]
+            - rowgroup [ref=e323]:
+              - row [ref=e324]:
+                - cell "RELIANCE" [ref=e325]
+                - cell "₹2,980.40" [ref=e326]
+                - cell "+2.15%" [ref=e327]
+                - cell "4.8M" [ref=e328]
+                - cell "BULLISH" [ref=e329]
+              - row [ref=e332]:
+                - cell "TCS" [ref=e333]
+                - cell "₹4,120.10" [ref=e334]
+                - cell "+1.85%" [ref=e335]
+                - cell "2.1M" [ref=e336]
+                - cell "BULLISH" [ref=e337]
+              - row [ref=e340]:
+                - cell "INFY" [ref=e341]
+                - cell "₹1,845.00" [ref=e342]
+                - cell "-0.75%" [ref=e343]
+                - cell "3.2M" [ref=e344]
+                - cell "BEARISH" [ref=e345]
+              - row [ref=e348]:
+                - cell "HDFCBANK" [ref=e349]
+                - cell "₹1,742.60" [ref=e350]
+                - cell "+0.95%" [ref=e351]
+                - cell "5.6M" [ref=e352]
+                - cell "NEUTRAL" [ref=e353]
+        - generic [ref=e356]:
+          - heading "Sentinel Live Feed" [level=3] [ref=e358]
+          - generic [ref=e363]:
+            - generic [ref=e364]:
+              - generic [ref=e365]:
+                - generic [ref=e366]: ORB BREAKOUT
+                - generic [ref=e367]: 11:15:02
+              - paragraph [ref=e368]: TATAMOTORS
+              - paragraph [ref=e369]: Crossed 15m high with 3.4x avg volume
+            - generic [ref=e370]:
+              - generic [ref=e371]:
+                - generic [ref=e372]: CONFLUENCE ALERT
+                - generic [ref=e373]: 11:08:44
+              - paragraph [ref=e374]: SBIN
+              - paragraph [ref=e375]: VWAP retest + Supertrend bullish confirmation
+            - generic [ref=e376]:
+              - generic [ref=e377]:
+                - generic [ref=e378]: VOL SURGE
+                - generic [ref=e379]: 10:55:10
+              - paragraph [ref=e380]: BHARTIARTL
+              - paragraph [ref=e381]: "Sudden institutional sweep: 450k shares in 1 min"
+            - button "Open Sentinel Desk →" [ref=e382]

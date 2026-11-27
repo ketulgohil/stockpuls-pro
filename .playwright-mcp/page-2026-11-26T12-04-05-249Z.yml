@@ -1,0 +1,98 @@
+- generic [ref=e3]:
+  - link "Skip to main content" [ref=e4] [cursor=pointer]:
+    - /url: "#main-content"
+  - banner [ref=e5]:
+    - generic [ref=e6]:
+      - button "Open mobile navigation menu" [ref=e7]
+      - heading "Dashboard" [level=1] [ref=e10]
+    - generic [ref=e11]:
+      - button "Search symbols, tools, and commands" [ref=e12]:
+        - generic [ref=e16]: Quick Search...
+        - generic: ⌘K
+      - status [ref=e17]:
+        - generic [ref=e22]: 42ms
+      - button "Toggle layout density" [ref=e23]
+      - button "View keyboard shortcuts" [ref=e25]
+      - button [ref=e29]:
+        - button "Notifications" [ref=e30]
+      - button [ref=e37]:
+        - button "User account menu" [ref=e38]
+  - main [active] [ref=e44]:
+    - generic [ref=e46]:
+      - generic [ref=e47]:
+        - generic [ref=e50]:
+          - paragraph [ref=e51]: Portfolio Value
+          - heading "₹12,45,820.00" [level=3] [ref=e52]
+          - paragraph [ref=e53]: +₹18,450.00 (+1.50%)
+        - generic [ref=e62]:
+          - paragraph [ref=e63]: Today's P&L
+          - heading "+₹8,420.50" [level=3] [ref=e64]
+          - paragraph [ref=e65]: +0.68%
+        - generic [ref=e75]:
+          - paragraph [ref=e76]: Active Positions
+          - heading "6 Open" [level=3] [ref=e77]
+          - paragraph [ref=e78]: 4 Profit · 2 Loss
+        - generic [ref=e84]:
+          - paragraph [ref=e85]: AI Sentinel Signals
+          - heading "3 New" [level=3] [ref=e86]
+          - paragraph [ref=e87]: High Confluence
+      - generic [ref=e93]:
+        - generic [ref=e94]:
+          - generic [ref=e95]:
+            - heading "Top Market Movers" [level=3] [ref=e96]
+            - generic [ref=e97]: NIFTY 50
+          - table [ref=e100]:
+            - rowgroup [ref=e101]:
+              - row [ref=e102]:
+                - columnheader "Symbol" [ref=e103]
+                - columnheader "LTP" [ref=e104]
+                - columnheader "Change" [ref=e105]
+                - columnheader "Volume" [ref=e106]
+                - columnheader "Signal" [ref=e107]
+            - rowgroup [ref=e108]:
+              - row [ref=e109]:
+                - cell "RELIANCE" [ref=e110]
+                - cell "₹2,980.40" [ref=e111]
+                - cell "+2.15%" [ref=e112]
+                - cell "4.8M" [ref=e113]
+                - cell "BULLISH" [ref=e114]
+              - row [ref=e117]:
+                - cell "TCS" [ref=e118]
+                - cell "₹4,120.10" [ref=e119]
+                - cell "+1.85%" [ref=e120]
+                - cell "2.1M" [ref=e121]
+                - cell "BULLISH" [ref=e122]
+              - row [ref=e125]:
+                - cell "INFY" [ref=e126]
+                - cell "₹1,845.00" [ref=e127]
+                - cell "-0.75%" [ref=e128]
+                - cell "3.2M" [ref=e129]
+                - cell "BEARISH" [ref=e130]
+              - row [ref=e133]:
+                - cell "HDFCBANK" [ref=e134]
+                - cell "₹1,742.60" [ref=e135]
+                - cell "+0.95%" [ref=e136]
+                - cell "5.6M" [ref=e137]
+                - cell "NEUTRAL" [ref=e138]
+        - generic [ref=e141]:
+          - heading "Sentinel Live Feed" [level=3] [ref=e143]
+          - generic [ref=e148]:
+            - generic [ref=e149]:
+              - generic [ref=e150]:
+                - generic [ref=e151]: ORB BREAKOUT
+                - generic [ref=e152]: 11:15:02
+              - paragraph [ref=e153]: TATAMOTORS
+              - paragraph [ref=e154]: Crossed 15m high with 3.4x avg volume
+            - generic [ref=e155]:
+              - generic [ref=e156]:
+                - generic [ref=e157]: CONFLUENCE ALERT
+                - generic [ref=e158]: 11:08:44
+              - paragraph [ref=e159]: SBIN
+              - paragraph [ref=e160]: VWAP retest + Supertrend bullish confirmation
+            - generic [ref=e161]:
+              - generic [ref=e162]:
+                - generic [ref=e163]: VOL SURGE
+                - generic [ref=e164]: 10:55:10
+              - paragraph [ref=e165]: BHARTIARTL
+              - paragraph [ref=e166]: "Sudden institutional sweep: 450k shares in 1 min"
+            - button "Open Sentinel Desk →" [ref=e167]

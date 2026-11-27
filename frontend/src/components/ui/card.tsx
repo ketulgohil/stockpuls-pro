@@ -1,0 +1,101 @@
+import * as React from 'react';
+import { cn } from './cn';
+
+const cardVariants = {
+  base: 'rounded-lg border border-border bg-card text-card-foreground shadow-1 transition-shadow duration-base hover:shadow-2',
+  elevated: {
+    1: 'shadow-1',
+    2: 'shadow-2',
+    3: 'shadow-3',
+    4: 'shadow-4',
+  },
+};
+
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+  elevation?: 1 | 2 | 3 | 4;
+}
+
+export const Card = React.forwardRef<HTMLDivElement, CardProps>(
+  ({ className, elevation = 1, ...props }, ref) => (
+    <div
+      ref={ref}
+      className={cn(
+        cardVariants.base,
+        cardVariants.elevated[elevation],
+        className,
+      )}
+      {...props}
+    />
+  ),
+);
+
+Card.displayName = 'Card';
+
+export interface CardHeaderProps extends React.HTMLAttributes<HTMLDivElement> {}
+
+export const CardHeader = React.forwardRef<HTMLDivElement, CardHeaderProps>(
+  ({ className, ...props }, ref) => (
+    <div
+      ref={ref}
+      className={cn('flex flex-col space-y-1.5 p-6', className)}
+      {...props}
+    />
+  ),
+);
+
+CardHeader.displayName = 'CardHeader';
+
+export interface CardTitleProps extends React.HTMLAttributes<HTMLHeadingElement> {}
+
+export const CardTitle = React.forwardRef<
+  HTMLHeadingElement,
+  CardTitleProps
+>(({ className, ...props }, ref) => (
+  <h3
+    ref={ref}
+    className={cn('text-xl font-semibold leading-none tracking-tight', className)}
+    {...props}
+  />
+));
+
+CardTitle.displayName = 'CardTitle';
+
+export interface CardDescriptionProps
+  extends React.HTMLAttributes<HTMLParagraphElement> {}
+
+export const CardDescription = React.forwardRef<
+  HTMLParagraphElement,
+  CardDescriptionProps
+>(({ className, ...props }, ref) => (
+  <p
+    ref={ref}
+    className={cn('text-sm text-muted-foreground', className)}
+    {...props}
+  />
+));
+
+CardDescription.displayName = 'CardDescription';
+
+export interface CardBodyProps extends React.HTMLAttributes<HTMLDivElement> {}
+
+export const CardBody = React.forwardRef<HTMLDivElement, CardBodyProps>(
+  ({ className, ...props }, ref) => (
+    <div ref={ref} className={cn('p-6 pt-0', className)} {...props} />
+  ),
+);
+
+CardBody.displayName = 'CardBody';
+
+export interface CardFooterProps extends React.HTMLAttributes<HTMLDivElement> {}
+
+export const CardFooter = React.forwardRef<HTMLDivElement, CardFooterProps>(
+  ({ className, ...props }, ref) => (
+    <div
+      ref={ref}
+      className={cn('flex items-center p-6 pt-0', className)}
+      {...props}
+    />
+  ),
+);
+
+CardFooter.displayName = 'CardFooter';

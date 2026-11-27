@@ -443,6 +443,152 @@ class WSManager {
 - [ ] Auto-Trade: config form, enable/disable, risk limits
 
 ### Phase 4: Advanced Tabs (Week 4–5)
+
+## Task 1: Screener page
+Build the Stock Screener page at src/pages/Screener.tsx. Presets + custom filters, virtualized results table (TanStack Virtual if >50 rows), deep-link via /screener route.
+Interfaces/conventions:
+- Import Card/CardHeader/CardTitle/CardBody from '@/components/ui/card', Badge from '@/components/ui/badge', Button from '@/components/ui/button', Table/TableHeader/TableRow/TableHeaderCell/TableCell from '@/components/ui/table', Search/Filter/Clock from lucide-react.
+- Use the existing dashboard-grid (12-col) layout and card-dashboard class from globals.css.
+- Preset filter chips: "Intraday Gainers", "Intraday Losers", "Volume Surge", "Breakout", "High RSI", "Oversold".
+- Custom filter inputs: symbol search, min change %, min volume, sector select.
+- Results table columns: Symbol, LTP, Change %, Volume, Signal, Sector. Use table-base styling with badge for Signal (bullish/bearish/neutral).
+- Virtualize results if >50 rows using existing virtualized-table from '@/components/ui/virtualized-table'.
+- Skeleton loading state → data → error states handled.
+- Deep-link: /screener route already declared in App.tsx lazy import Screener.
+Definition of Done (plan §13): renders without console errors, keyboard navigable, focus visible, contrast ≥4.5:1, prefers-reduced-motion, mobile responsive, dark mode, deep link refresh preserves state, loading→data→error states.
+
+## Task 2: Signals page
+Build the AI Signals page at src/pages/Signals.tsx. AI recommendations list with symbol, signal, confidence, rationale cards; deep-link via /signals route.
+Interfaces/conventions:
+- Card-based list of signals. Each card: symbol (font-mono), name, signal type (BUY/SELL/HOLD badge), confidence %, rationale text, timestamp.
+- Use Zap icon, text-bullish/text-bearish/text-warning semantic colors.
+- Filter pills: All, Buy, Sell, Hold. Sort by confidence.
+- Empty state when no signals.
+- Deep-link: /signals route already declared (lazy import Signals).
+Definition of Done: same plan §13 criteria.
+
+## Task 3: Sentinel page
+Build the Sentinel AI Desk page at src/pages/Sentinel.tsx. Investigation panel, routine triggers, alert feed; deep-link via /sentinel route. Expand the existing stub into a real desk.
+Interfaces/conventions:
+- Existing stub at src/pages/Sentinel.tsx (~24 lines). Expand it.
+- Three sections: Investigation Panel (active investigations w/ status), Routine Triggers (trigger list w/ last fired), Alert Feed (chronological alerts w/ dismiss).
+- Use ShieldAlert icon, Badge variants for severity.
+- Alerts have dismiss (×) action and "View Investigation" link.
+- Deep-link: /sentinel route already declared (lazy import Sentinel).
+Definition of Done: same plan §13 criteria.
+
+## Task 4: Backtest page
+Build the Strategy Backtest page at src/pages/Backtest.tsx. Strategy config form + results with Recharts equity curve; deep-link via /backtest route.
+Interfaces/conventions:
+- Strategy config form: strategy name select (RSI Mean Reversion, ORB Breakout, Supertrend Confluence), symbol input, timeframe select, capital input, date range.
+- Run Backtest button (primary CTA).
+- Results section: Recharts LineChart equity curve, drawdown, win rate, Sharpe, total return cards.
+- Use RotateCcw icon, BarChart2 for equity.
+- Loading skeleton during backtest run.
+- Deep-link: /backtest route already declared (lazy import Backtest).
+Definition of Done: same plan §13 criteria.
+
+## Task 5: Sectors page
+Build the Sector Performance page at src/pages/Sectors.tsx. Sector performance grid; deep-link via /sectors route.
+Interfaces/conventions:
+- Grid of sector cards: sector name, performance %, top stock, top stock change.
+- Cards colored by performance (bullish/bearish).
+- Use Layers icon. Sortable by performance.
+- Deep-link: /sectors route already declared (lazy import Sectors).
+Definition of Done: same plan §13 criteria.
+
+## Task 6: Heatmap page
+Build the Market Heatmap page at src/pages/Heatmap.tsx. Market heatmap grid; deep-link via /heatmap route.
+Interfaces/conventions:
+- Treemap-style heatmap: tiles sized by market cap, colored by change % (green→red scale).
+- Legend for color scale. Tile shows symbol + change %.
+- Filter: NIFTY 50 / BANKNIFTY / ALL.
+- Use Grid icon.
+- Deep-link: /heatmap route already declared (lazy import Heatmap).
+Definition of Done: same plan §13 criteria.
+
+## Task 7: Compare page
+Build the Stock Comparison page at src/pages/Compare.tsx. Side-by-side stock comparison; deep-link via /compare route.
+Interfaces/conventions:
+- Two stock selectors (symbol + exchange). Add/remove comparison rows.
+- Comparison table: symbol, price, change %, P/E, market cap, 52w high/low, dividend yield.
+- Recharts mini sparkline per stock for price trend.
+- Use ArrowLeftRight icon.
+- Deep-link: /compare route already declared (lazy import Compare).
+Definition of Done: same plan §13 criteria.
+
+## Task 8: Analysis page
+Build the Deep Analytics page at src/pages/Analysis.tsx. Recharts-based analytics dashboard; deep-link via /analysis route.
+Interfaces/conventions:
+- Analytics widgets: P&L over time (LineChart), win/loss distribution (BarChart), position exposure (PieChart), drawdown chart.
+- Use BarChart2 icon. Date range selector.
+- KPI cards at top: total trades, win rate, avg win, avg loss, profit factor.
+- Deep-link: /analysis route already declared (lazy import Analysis).
+Definition of Done: same plan §13 criteria.
+
+## Task 9: Calculators page
+Build the Trading Calculators page at src/pages/Calculators.tsx. Trading calculators (position size, risk, margin); deep-link via /calculators route.
+Interfaces/conventions:
+- Calculator cards: Position Size Calculator, Risk per Trade, Margin Required, P&L Calculator.
+- Each: input form with number inputs, compute button, result display.
+- Input validation (positive numbers, required fields). Error message near field.
+- Use Calculator icon.
+- Deep-link: /calculators route already declared (lazy import Calculators).
+Definition of Done: same plan §13 criteria.
+
+## Task 10: Tools page
+Build the Trading Utilities page at src/pages/Tools.tsx. Trading utilities/tools; deep-link via /tools route.
+Interfaces/conventions:
+- Utility cards: Market Hours, Holiday Calendar, Symbol Search, Contract Details, Brokerage Calculator.
+- Each card: title, description, action button/link.
+- Use Wrench icon. Grid layout.
+- Deep-link: /tools route already declared (lazy import Tools).
+Definition of Done: same plan §13 criteria.
+
+## Task 11: IPO page
+Build the IPO Tracker page at src/pages/IPO.tsx. IPO tracker with upcoming/current listings; deep-link via /ipo route.
+Interfaces/conventions:
+- Table of IPOs: company, price band, open/close dates, lot size, issue size, status (Upcoming/Open/Closed/Listed).
+- Badge per status. Filter by status.
+- Use Rocket icon.
+- Deep-link: /ipo route already declared (lazy import IPO).
+Definition of Done: same plan §13 criteria.
+
+## Task 12: Gold page
+Build the Commodities & Gold page at src/pages/Gold.tsx. Gold/commodity prices; deep-link via /gold route.
+Interfaces/conventions:
+- Price cards for Gold, Silver, Crude, Natural Gas with live price, change %, intraday range.
+- Mini sparkline per commodity.
+- Use Coins icon.
+- Deep-link: /gold route already declared (lazy import Gold).
+Definition of Done: same plan §13 criteria.
+
+## Task 13: Mutual Funds page
+Build the Mutual Funds page at src/pages/MutualFunds.tsx. MF NAV/performance; deep-link via /mutual-funds route.
+Interfaces/conventions:
+- Table of MFs: fund name, category, NAV, 1Y return, 3Y return, 5Y return, AUM.
+- Sortable columns. Filter by category (Equity/Debt/Hybrid).
+- Use Building2 icon.
+- Deep-link: /mutual-funds route already declared (lazy import MutualFunds).
+Definition of Done: same plan §13 criteria.
+
+## Task 14: Results page
+Build the Quarterly Results page at src/pages/Results.tsx. Quarterly results calendar; deep-link via /results route.
+Interfaces/conventions:
+- Calendar/list of upcoming quarterly results: company, quarter, report date, time, consensus EPS vs actual.
+- Filter by date range. Badge for beat/miss/inline.
+- Use FileSpreadsheet icon.
+- Deep-link: /results route already declared (lazy import Results).
+Definition of Done: same plan §13 criteria.
+
+## Task 15: Invest page
+Build the Wealth & Invest page at src/pages/Invest.tsx. Wealth/investment dashboard; deep-link via /invest route.
+Interfaces/conventions:
+- Dashboard of wealth allocation: equity/debt/gold allocation donut (or cards), goal tracker, SIP tracker, recent investments.
+- Use Wallet icon. KPI cards: total invested, current value, total gain, gain %.
+- Deep-link: /invest route already declared (lazy import Invest).
+Definition of Done: same plan §13 criteria.
+
 - [ ] Screener: presets + custom filters, virtualized results table
 - [ ] Signals: AI recommendations list
 - [ ] Sentinel: investigation panel, routine triggers, alert feed

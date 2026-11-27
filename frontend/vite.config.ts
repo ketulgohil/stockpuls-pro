@@ -1,10 +1,14 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
+import { visualizer } from 'rollup-plugin-visualizer';
 
 export default defineConfig({
   plugins: [
+    tailwindcss(),
     react(),
+    visualizer({ open: false, filename: 'bundle-analysis.html', gzipSize: true, brotliSize: true }),
   ],
   resolve: {
     alias: {

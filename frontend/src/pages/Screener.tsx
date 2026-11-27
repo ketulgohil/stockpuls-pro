@@ -1,6 +1,4 @@
-'use client';
-
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { Search, Filter, Clock, X } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -27,12 +25,12 @@ interface FilterState {
 }
 
 const PRESET_FILTERS = [
-  { id: 'intraday_gainers', label: 'Intraday Gainers' },
-  { id: 'intraday_losers', label: 'Intraday Losers' },
-  { id: 'volume_surge', label: 'Volume Surge' },
-  { id: 'breakout', label: 'Breakout' },
-  { id: 'high_rsi', label: 'High RSI' },
-  { id: 'oversold', label: 'Oversold' },
+  { id: 'intraday_gainers', label: 'Intraday Gainers', apply: (stock: StockData) => stock.changePercent > 2 },
+  { id: 'intraday_losers', label: 'Intraday Losers', apply: (stock: StockData) => stock.changePercent < -2 },
+  { id: 'volume_surge', label: 'Volume Surge', apply: (stock: StockData) => stock.volume > 5000000 },
+  { id: 'breakout', label: 'Breakout', apply: (stock: StockData) => stock.changePercent > 5 && stock.volume > 3000000 },
+  { id: 'high_rsi', label: 'High RSI', apply: (stock: StockData) => stock.changePercent > 3 },
+  { id: 'oversold', label: 'Oversold', apply: (stock: StockData) => stock.changePercent < -3 },
 ];
 
 const SECTORS = [
@@ -102,6 +100,13 @@ const applyFilters = (data: StockData[], filters: FilterState): StockData[] => {
     if (filters.sector && filters.sector !== 'All' && stock.sector !== filters.sector) {
       return false;
     }
+    // Apply preset filter logic
+    if (filters.preset) {
+      const preset = PRESET_FILTERS.find((p) => p.id === filters.preset);
+      if (preset && !preset.apply(stock)) {
+        return false;
+      }
+    }
     return true;
   });
 };
@@ -135,14 +140,17 @@ export function Screener() {
   const [error, setError] = useState<string | null>(null);
   const [filteredData, setFilteredData] = useState<StockData[]>([]);
 
+  // Use ref for debounce timer to avoid unnecessary re-renders
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Simulate data fetching
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (currentFilters: FilterState) => {
     setIsLoading(true);
     setError(null);
     try {
       // Simulate API delay
       await new Promise((resolve) => setTimeout(resolve, 800));
-      const result = applyFilters(ALL_MOCK_DATA, filters);
+      const result = applyFilters(ALL_MOCK_DATA, currentFilters);
       setFilteredData(result);
     } catch {
       setError('Failed to load screener data. Please try again.');
@@ -150,9 +158,24 @@ export function Screener() {
     } finally {
       setIsLoading(false);
     }
-  }, [filters]);
+  }, []);
 
-  // Initial load and filter changes
+  // Debounced effect for filter changes
+  useEffect(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      fetchData(filters);
+    }, 300);
+
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, [filters, fetchData]);
+
   const handleFilterChange = useCallback((key: keyof FilterState, value: string) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
   }, []);
@@ -170,25 +193,6 @@ export function Screener() {
       preset: null,
     });
   }, []);
-
-  // Debounce fetch
-  const [debouncedFilters, setDebouncedFilters] = useState(filters);
-  const [debounceTimer, setDebounceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
-
-  const triggerFetch = useCallback(() => {
-    if (debounceTimer) clearTimeout(debounceTimer);
-    const timer = setTimeout(() => {
-      setDebouncedFilters(filters);
-    }, 300);
-    setDebounceTimer(timer);
-  }, [filters, debounceTimer]);
-
-  // Effect for debounced fetch
-  const [prevDebouncedFilters, setPrevDebouncedFilters] = useState(debouncedFilters);
-  if (prevDebouncedFilters !== debouncedFilters) {
-    setPrevDebouncedFilters(debouncedFilters);
-    fetchData();
-  }
 
   const columns = useMemo<Column<StockData>[]>(
     () => [
@@ -212,13 +216,16 @@ export function Screener() {
         </Badge>
       )},
       { key: 'sector', header: 'Sector', width: 180, align: 'left', render: (item) => (
-        <span className="text-sm text-muted-foreground">{item.sector}</span>
+        <span className="text-sm text-muted-foreground hidden md:block">{item.sector}</span>
       )},
     ],
     []
   );
 
   const hasActiveFilters = filters.symbol || filters.minChangePercent || filters.minVolume || filters.sector !== 'All' || filters.preset;
+
+  // Consistent height for virtualized table (both loading and data states)
+  const VIRTUALIZED_TABLE_HEIGHT = 500;
 
   return (
     <div className="space-y-lg md:space-y-xl">
@@ -281,10 +288,7 @@ export function Screener() {
                 type="text"
                 placeholder="Search symbol..."
                 value={filters.symbol}
-                onChange={(e) => {
-                  handleFilterChange('symbol', e.target.value);
-                  triggerFetch();
-                }}
+                onChange={(e) => handleFilterChange('symbol', e.target.value)}
                 className="input-base pl-10"
                 aria-label="Search by symbol"
               />
@@ -301,10 +305,7 @@ export function Screener() {
                 step="0.1"
                 placeholder="e.g., 2.5"
                 value={filters.minChangePercent}
-                onChange={(e) => {
-                  handleFilterChange('minChangePercent', e.target.value);
-                  triggerFetch();
-                }}
+                onChange={(e) => handleFilterChange('minChangePercent', e.target.value)}
                 className="input-base"
                 aria-label="Minimum change percentage"
               />
@@ -321,10 +322,7 @@ export function Screener() {
                 step="1000"
                 placeholder="e.g., 100000"
                 value={filters.minVolume}
-                onChange={(e) => {
-                  handleFilterChange('minVolume', e.target.value);
-                  triggerFetch();
-                }}
+                onChange={(e) => handleFilterChange('minVolume', e.target.value)}
                 className="input-base"
                 aria-label="Minimum volume"
               />
@@ -338,10 +336,7 @@ export function Screener() {
               <select
                 id="sector-select"
                 value={filters.sector}
-                onChange={(e) => {
-                  handleFilterChange('sector', e.target.value);
-                  triggerFetch();
-                }}
+                onChange={(e) => handleFilterChange('sector', e.target.value)}
                 className="input-base appearance-none bg-background"
                 aria-label="Filter by sector"
               >
@@ -379,7 +374,7 @@ export function Screener() {
                 </svg>
               </div>
               <p className="text-foreground mb-md">{error}</p>
-              <Button variant="outline" size="sm" onClick={fetchData}>
+              <Button variant="outline" size="sm" onClick={() => fetchData(filters)}>
                 Retry
               </Button>
             </div>
@@ -388,7 +383,7 @@ export function Screener() {
               items={[]}
               columns={columns}
               rowHeight={48}
-              height={400}
+              height={VIRTUALIZED_TABLE_HEIGHT}
               loading
               loadingSkeletonCount={10}
               stickyHeader
@@ -400,46 +395,50 @@ export function Screener() {
               <p className="text-xs text-muted-foreground/70 mt-xs">Try adjusting your filter criteria</p>
             </div>
           ) : filteredData.length > 50 ? (
-            <VirtualizedTable
-              items={filteredData}
-              columns={columns}
-              rowHeight={48}
-              height={500}
-              overscan={5}
-              stickyHeader
-              getRowKey={(item) => item.symbol}
-            />
+            <div className="overflow-x-auto">
+              <VirtualizedTable
+                items={filteredData}
+                columns={columns}
+                rowHeight={48}
+                height={VIRTUALIZED_TABLE_HEIGHT}
+                overscan={5}
+                stickyHeader
+                getRowKey={(item) => item.symbol}
+              />
+            </div>
           ) : (
-            <Table className="table-base">
-              <TableHeader>
-                <TableRow>
-                  <TableHeaderCell className="px-lg py-md">Symbol</TableHeaderCell>
-                  <TableHeaderCell className="px-lg py-md text-right">LTP</TableHeaderCell>
-                  <TableHeaderCell className="px-lg py-md text-right">Change %</TableHeaderCell>
-                  <TableHeaderCell className="px-lg py-md text-right">Volume</TableHeaderCell>
-                  <TableHeaderCell className="px-lg py-md text-center">Signal</TableHeaderCell>
-                  <TableHeaderCell className="px-lg py-md">Sector</TableHeaderCell>
-                </TableRow>
-              </TableHeader>
-              <tbody>
-                {filteredData.map((stock) => (
-                  <TableRow key={stock.symbol} hover>
-                    <TableCell className="font-semibold text-foreground px-lg py-md">{stock.symbol}</TableCell>
-                    <TableCell className="font-mono text-foreground text-right px-lg py-md">₹{stock.ltp.toFixed(2)}</TableCell>
-                    <TableCell className={cn('font-mono font-semibold text-right px-lg py-md', stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      {stock.changePercent >= 0 ? '+' : ''}{stock.changePercent.toFixed(2)}%
-                    </TableCell>
-                    <TableCell className="font-mono text-muted-foreground text-right px-lg py-md">{formatVolume(stock.volume)}</TableCell>
-                    <TableCell className="px-lg py-md text-center">
-                      <Badge variant={getSignalVariant(stock.signal)} size="sm" dot>
-                        {stock.signal}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground px-lg py-md">{stock.sector}</TableCell>
+            <div className="overflow-x-auto">
+              <Table className="table-base">
+                <TableHeader>
+                  <TableRow>
+                    <TableHeaderCell className="px-lg py-md">Symbol</TableHeaderCell>
+                    <TableHeaderCell className="px-lg py-md text-right">LTP</TableHeaderCell>
+                    <TableHeaderCell className="px-lg py-md text-right">Change %</TableHeaderCell>
+                    <TableHeaderCell className="px-lg py-md text-right">Volume</TableHeaderCell>
+                    <TableHeaderCell className="px-lg py-md text-center">Signal</TableHeaderCell>
+                    <TableHeaderCell className="px-lg py-md hidden md:table-cell">Sector</TableHeaderCell>
                   </TableRow>
-                ))}
-              </tbody>
-            </Table>
+                </TableHeader>
+                <tbody>
+                  {filteredData.map((stock) => (
+                    <TableRow key={stock.symbol} hover>
+                      <TableCell className="font-semibold text-foreground px-lg py-md">{stock.symbol}</TableCell>
+                      <TableCell className="font-mono text-foreground text-right px-lg py-md">₹{stock.ltp.toFixed(2)}</TableCell>
+                      <TableCell className={cn('font-mono font-semibold text-right px-lg py-md', stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
+                        {stock.changePercent >= 0 ? '+' : ''}{stock.changePercent.toFixed(2)}%
+                      </TableCell>
+                      <TableCell className="font-mono text-muted-foreground text-right px-lg py-md">{formatVolume(stock.volume)}</TableCell>
+                      <TableCell className="px-lg py-md text-center">
+                        <Badge variant={getSignalVariant(stock.signal)} size="sm" dot>
+                          {stock.signal}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground px-lg py-md hidden md:table-cell">{stock.sector}</TableCell>
+                    </TableRow>
+                  ))}
+                </tbody>
+              </Table>
+            </div>
           )}
         </CardBody>
       </Card>

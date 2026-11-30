@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { Grid, Loader2, Search, RefreshCw, ChevronDown, TrendingUp, TrendingDown } from 'lucide-react';

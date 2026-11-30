@@ -1,5 +1,3 @@
-'use client';
-
 import { useLocation } from 'react-router-dom';
 import {
   Menu,
@@ -20,6 +18,7 @@ import { cn } from '@/components/ui/cn';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip } from '@/components/ui/tooltip';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -30,6 +29,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useAppStore } from '@/stores/useAppStore';
 import { NAV_ITEMS } from '@/config/navigation';
+import { queries, type MarketIndex } from '@/api/endpoints';
+import { MOCK_MARKET_INDICES } from '@/mocks/market';
+import { useQuery } from '@tanstack/react-query';
 
 interface TopbarProps {
   onOpenMobileMenu?: () => void;
@@ -37,20 +39,51 @@ interface TopbarProps {
   onOpenHelp?: () => void;
 }
 
-interface MarketIndex {
-  symbol: string;
-  name: string;
-  price: string;
-  change: string;
-  isPositive: boolean;
+function MarketIndexTicker({ indices }: { indices: MarketIndex[] }) {
+  return (
+    <div className="hidden xl:flex items-center gap-3 overflow-x-auto py-1 scrollbar-none" role="region" aria-label="Market Ticker">
+      {indices.map((idx) => {
+        // Handle both old and new field names for backward compatibility
+        const changePct = idx.changePct ?? idx.changePercent ?? 0;
+        const isPositive = idx.isPositive ?? (changePct >= 0);
+        
+        return (
+          <div
+            key={idx.symbol}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 hover:bg-muted/70 transition-colors cursor-pointer"
+            title={`${idx.name}: ${idx.price} (${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}%)`}
+          >
+            <span className="font-sans font-medium text-muted-foreground">{idx.name}</span>
+            <span className="font-semibold text-foreground">{idx.price.toLocaleString()}</span>
+            <span
+              className={cn(
+                'flex items-center gap-0.5 text-[11px] font-semibold',
+                isPositive ? 'text-bullish' : 'text-bearish'
+              )}
+            >
+              {isPositive ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
+              {changePct >= 0 ? '+' : ''}{changePct.toFixed(2)}%
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
-const MARKET_INDICES: MarketIndex[] = [
-  { symbol: 'NIFTY50', name: 'NIFTY 50', price: '24,180.80', change: '+0.54%', isPositive: true },
-  { symbol: 'BANKNIFTY', name: 'BANK NIFTY', price: '52,140.25', change: '+0.78%', isPositive: true },
-  { symbol: 'SENSEX', name: 'SENSEX', price: '79,720.15', change: '+0.48%', isPositive: true },
-  { symbol: 'INDIAVIX', name: 'INDIA VIX', price: '13.45', change: '-2.18%', isPositive: false },
-];
+function MarketIndexTickerSkeleton() {
+  return (
+    <div className="hidden xl:flex items-center gap-3 overflow-x-auto py-1 scrollbar-none" role="region" aria-label="Market Ticker" aria-busy="true">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <div key={i} className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0">
+          <Skeleton className="h-4 w-20" />
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-4 w-20" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarProps) {
   const location = useLocation();
@@ -67,6 +100,15 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
   );
 
   const pageTitle = currentNavItem ? currentNavItem.label : 'StockPulse Pro';
+
+  // Fetch market indices using React Query
+  const { data: marketIndices, isLoading, error } = useQuery({
+    ...queries.marketIndices(),
+    // In development, use mock data as fallback if API fails
+    placeholderData: MOCK_MARKET_INDICES,
+    // Don't throw on error, just use placeholder data
+    retry: false,
+  });
 
   return (
     <header
@@ -102,27 +144,18 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
       </div>
 
       {/* Middle: Live Market Indices Ticker Strip (hidden on small screens) */}
-      <div className="hidden xl:flex items-center gap-3 overflow-x-auto py-1 scrollbar-none" role="region" aria-label="Market Ticker">
-        {MARKET_INDICES.map((idx) => (
-          <div
-            key={idx.symbol}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 hover:bg-muted/70 transition-colors cursor-pointer"
-            title={`${idx.name}: ${idx.price} (${idx.change})`}
-          >
-            <span className="font-sans font-medium text-muted-foreground">{idx.name}</span>
-            <span className="font-semibold text-foreground">{idx.price}</span>
-            <span
-              className={cn(
-                'flex items-center gap-0.5 text-[11px] font-semibold',
-                idx.isPositive ? 'text-bullish' : 'text-bearish'
-              )}
-            >
-              {idx.isPositive ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
-              {idx.change}
-            </span>
-          </div>
-        ))}
-      </div>
+      {/* Show data if available (including placeholder data in dev) */}
+      {marketIndices ? (
+        <MarketIndexTicker indices={marketIndices} />
+      ) : isLoading ? (
+        <MarketIndexTickerSkeleton />
+      ) : error ? (
+        <div className="hidden xl:flex items-center gap-3 px-3 py-1 text-xs text-destructive" role="status">
+          Failed to load market data
+        </div>
+      ) : (
+        <MarketIndexTickerSkeleton />
+      )}
 
       {/* Right: Quick actions + Controls + Profile */}
       <div className="flex items-center gap-1.5 md:gap-2">
@@ -192,8 +225,8 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
 
         {/* Notifications Dropdown */}
         <DropdownMenu>
-          <Tooltip content="Notifications & Alerts" side="bottom">
-            <DropdownMenuTrigger>
+          <DropdownMenuTrigger>
+            <Tooltip content="Notifications & Alerts" side="bottom">
               <Button
                 variant="ghost"
                 size="icon"
@@ -203,8 +236,8 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
                 <Bell className="h-4 w-4" />
                 <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-bullish animate-pulse" />
               </Button>
-            </DropdownMenuTrigger>
-          </Tooltip>
+            </Tooltip>
+          </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-80">
             <DropdownMenuLabel>Live Market Alerts</DropdownMenuLabel>
             <DropdownMenuSeparator />

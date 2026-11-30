@@ -1,4 +1,3 @@
-'use client';
 
 import * as React from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -34,6 +33,99 @@ export interface VirtualizedTableProps<T> {
   style?: React.CSSProperties;
 }
 
+// Memoized cell renderer to avoid inline styles recreation
+interface CellProps<T> {
+  column: Column<T>;
+  item: T;
+  index: number;
+  isLoading: boolean;
+}
+
+function Cell<T>({ column, item, index, isLoading }: CellProps<T>) {
+  const width = React.useMemo(
+    () => (typeof column.width === 'function' ? column.width(item) : column.width),
+    [column, item]
+  );
+
+  const className = cn(
+    'px-4 py-3 border-r border-border',
+    column.align === 'center' && 'text-center',
+    column.align === 'right' && 'text-right',
+    isLoading && 'animate-shimmer'
+  );
+
+  if (isLoading) {
+    return (
+      <div
+        key={column.key}
+        className={className}
+        style={{ width, minWidth: width }}
+        role="gridcell"
+      >
+        <div data-testid="skeleton" className="h-4 bg-muted rounded w-3/4" />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      key={column.key}
+      className={className}
+      style={{ width, minWidth: width }}
+      role="gridcell"
+    >
+      {column.render(item, index)}
+    </div>
+  );
+}
+
+Cell.displayName = 'Cell';
+
+// Memoized header cell
+interface HeaderCellProps<T> {
+  column: Column<T>;
+  firstItem: T | undefined;
+}
+
+function HeaderCell<T>({ column, firstItem }: HeaderCellProps<T>) {
+  const width = React.useMemo(
+    () => (typeof column.width === 'function' ? column.width(firstItem as T) : column.width),
+    [column, firstItem]
+  );
+
+  const className = cn(
+    'px-4 py-3 font-medium text-muted-foreground border-r border-border',
+    column.align === 'center' && 'text-center',
+    column.align === 'right' && 'text-right'
+  );
+
+  return (
+    <div
+      key={column.key}
+      className={className}
+      style={{ width, minWidth: width }}
+      role="columnheader"
+      aria-sort={column.sortable ? column.sortDirection || 'none' : 'none'}
+    >
+      {column.sortable ? (
+        <button
+          onClick={column.onSort}
+          className="flex items-center gap-1 hover:text-foreground transition-colors"
+        >
+          {column.header}
+          {column.sortDirection === 'ascending' && '▲'}
+          {column.sortDirection === 'descending' && '▼'}
+          {column.sortDirection === 'none' && '↕'}
+        </button>
+      ) : (
+        column.header
+      )}
+    </div>
+  );
+}
+
+HeaderCell.displayName = 'HeaderCell';
+
 export function VirtualizedTable<T>({
   items,
   columns,
@@ -55,14 +147,9 @@ export function VirtualizedTable<T>({
   const headerRef = React.useRef<HTMLDivElement>(null);
   const bodyRef = React.useRef<HTMLDivElement>(null);
 
-  // For test environment, provide initial measurements
-  const isTestEnv = typeof window !== 'undefined' && window.navigator.userAgent.includes('jsdom');
-  const initialHeight = isTestEnv ? 600 : 0;
-  const initialWidth = isTestEnv ? 800 : 0;
-
   const isEmpty = !loading && items.length === 0;
 
-  // In test env, force a scroll element to be available
+  // Scroll element ref for virtualizer
   const scrollElement = React.useRef<HTMLDivElement>(null);
 
   const handleScroll = React.useCallback(() => {
@@ -73,21 +160,28 @@ export function VirtualizedTable<T>({
 
   const virtualizer = useVirtualizer({
     count: loading ? loadingSkeletonCount : items.length,
-    getScrollElement: isTestEnv ? () => scrollElement.current : () => bodyRef.current,
+    getScrollElement: () => bodyRef.current,
     estimateSize: typeof rowHeight === 'function' ? rowHeight : () => rowHeight,
     overscan,
     gap: 0,
     paddingStart: 0,
     paddingEnd: 0,
     horizontal: false,
-    initialRect: { width: initialWidth, height: initialHeight },
   });
 
   const virtualItems = virtualizer.getVirtualItems();
-  const totalWidth = columns.reduce((sum, col) => {
-    const w = typeof col.width === 'function' ? col.width(items[0] as T) : col.width;
-    return sum + w;
-  }, 0);
+
+  // Memoize totalWidth calculation to avoid recalculation on every render
+  const totalWidth = React.useMemo(
+    () => columns.reduce((sum, col) => {
+      const w = typeof col.width === 'function' ? col.width(items[0] as T) : col.width;
+      return sum + w;
+    }, 0),
+    [columns, items]
+  );
+
+  // Memoize first item for header width calculation
+  const firstItem = items[0];
 
   if (isEmpty) {
     return (
@@ -109,31 +203,7 @@ export function VirtualizedTable<T>({
           >
             <div className="flex" role="row">
               {columns.map((column) => (
-                <div
-                  key={column.key}
-                  className={cn(
-                    'px-4 py-3 font-medium text-muted-foreground border-r border-border',
-                    column.align === 'center' && 'text-center',
-                    column.align === 'right' && 'text-right',
-                  )}
-                  style={{ width: typeof column.width === 'function' ? column.width(items[0] as T) : column.width }}
-                  role="columnheader"
-                  aria-sort={column.sortable ? column.sortDirection || 'none' : 'none'}
-                >
-                  {column.sortable ? (
-                    <button
-                      onClick={column.onSort}
-                      className="flex items-center gap-1 hover:text-foreground transition-colors"
-                    >
-                      {column.header}
-                      {column.sortDirection === 'ascending' && '▲'}
-                      {column.sortDirection === 'descending' && '▼'}
-                      {column.sortDirection === 'none' && '↕'}
-                    </button>
-                  ) : (
-                    column.header
-                  )}
-                </div>
+                <HeaderCell key={column.key} column={column} firstItem={firstItem} />
               ))}
             </div>
           </div>
@@ -169,31 +239,7 @@ export function VirtualizedTable<T>({
         >
           <div className="flex" role="row">
             {columns.map((column) => (
-              <div
-                key={column.key}
-                className={cn(
-                  'px-4 py-3 font-medium text-muted-foreground border-r border-border',
-                  column.align === 'center' && 'text-center',
-                  column.align === 'right' && 'text-right',
-                )}
-                style={{ width: typeof column.width === 'function' ? column.width(items[0] as T) : column.width, minWidth: typeof column.width === 'function' ? column.width(items[0] as T) : column.width }}
-                role="columnheader"
-                aria-sort={column.sortable ? column.sortDirection || 'none' : 'none'}
-              >
-                {column.sortable ? (
-                  <button
-                    onClick={column.onSort}
-                    className="flex items-center gap-1 hover:text-foreground transition-colors"
-                  >
-                    {column.header}
-                    {column.sortDirection === 'ascending' && '▲'}
-                    {column.sortDirection === 'descending' && '▼'}
-                    {column.sortDirection === 'none' && '↕'}
-                  </button>
-                ) : (
-                  column.header
-                )}
-              </div>
+              <HeaderCell key={column.key} column={column} firstItem={firstItem} />
             ))}
           </div>
         </div>
@@ -242,37 +288,15 @@ export function VirtualizedTable<T>({
                 )}
                 onClick={() => onRowClick?.(item, virtualItem.index)}
               >
-                {loading ? (
-                  columns.map((column) => (
-                    <div
-                      key={column.key}
-                      className={cn(
-                        'px-4 py-3 border-r border-border animate-shimmer',
-                        column.align === 'center' && 'text-center',
-                        column.align === 'right' && 'text-right',
-                      )}
-                      style={{ width: typeof column.width === 'function' ? column.width(item) : column.width, minWidth: typeof column.width === 'function' ? column.width(item) : column.width }}
-                      role="gridcell"
-                    >
-                      <div data-testid="skeleton" className="h-4 bg-muted rounded w-3/4" />
-                    </div>
-                  ))
-                ) : (
-                  columns.map((column) => (
-                    <div
-                      key={column.key}
-                      className={cn(
-                        'px-4 py-3 border-r border-border',
-                        column.align === 'center' && 'text-center',
-                        column.align === 'right' && 'text-right',
-                      )}
-                      style={{ width: typeof column.width === 'function' ? column.width(item) : column.width, minWidth: typeof column.width === 'function' ? column.width(item) : column.width }}
-                      role="gridcell"
-                    >
-                      {column.render(item, virtualItem.index)}
-                    </div>
-                  ))
-                )}
+                {columns.map((column) => (
+                  <Cell
+                    key={column.key}
+                    column={column}
+                    item={item}
+                    index={virtualItem.index}
+                    isLoading={loading}
+                  />
+                ))}
               </div>
             );
           })}

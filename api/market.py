@@ -3,7 +3,7 @@ from fastapi import APIRouter, Query
 from core import upstox_data
 from core.data_fetcher import ALL_SYMBOLS
 
-router = APIRouter(prefix="/api/market", tags=["market"])
+router = APIRouter(prefix="/api/market", tags=["market"], redirect_slashes=False)
 
 INDEX_META = {
     "^NSEI": {"name": "NIFTY 50", "exchange": "NSE"},
@@ -36,6 +36,13 @@ def market_overview():
         })
 
     return {"indices": results}
+
+
+@router.options("")
+@router.options("/")
+def market_overview_options():
+    """Handle CORS preflight requests."""
+    return {}
 
 
 def _mover_row(quote: dict) -> dict:

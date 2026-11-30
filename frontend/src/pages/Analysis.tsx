@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { BarChart2, Loader2, TrendingUp, TrendingDown, Target, RefreshCw, DollarSign, Activity, PieChart, LineChart as LucideLineChart } from 'lucide-react';

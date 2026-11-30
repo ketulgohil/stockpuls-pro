@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { Coins, RefreshCw, Calendar, BarChart2, AlertTriangle, ExternalLink, Settings, Zap, Filter } from 'lucide-react';

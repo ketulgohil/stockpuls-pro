@@ -1,0 +1,269 @@
+import { z } from 'zod';
+
+/**
+ * API Client - Centralized fetch wrapper with interceptors,
+ * error handling, and request/response transformation.
+ */
+
+// Environment validation schema
+const envSchema = z.object({
+  VITE_API_URL: z.string().url().default('http://localhost:8000/api'),
+  VITE_WS_URL: z.string().url().default('ws://localhost:8000/ws'),
+  VITE_APP_ENV: z.enum(['development', 'staging', 'production']).default('development'),
+  VITE_SENTRY_DSN: z.string().url().or(z.literal('')).optional().transform(val => val === '' ? undefined : val),
+});
+
+let validatedEnv: z.infer<typeof envSchema> | null = null;
+
+export function getEnv() {
+  if (!validatedEnv) {
+    const result = envSchema.safeParse(import.meta.env);
+    if (!result.success) {
+      console.error('[API] Invalid environment variables:', result.error.flatten().fieldErrors);
+      validatedEnv = envSchema.parse({
+        VITE_API_URL: 'http://localhost:8000/api',
+        VITE_WS_URL: 'ws://localhost:8000/ws',
+        VITE_APP_ENV: 'development',
+      });
+    } else {
+      validatedEnv = result.data;
+    }
+  }
+  return validatedEnv;
+}
+
+// Types
+export interface RequestConfig extends RequestInit {
+  params?: Record<string, string | number | boolean | undefined | (string | number | boolean)[]>;
+  timeout?: number;
+  retries?: number;
+  skipAuth?: boolean;
+}
+
+export interface PaginatedResponse<T> {
+  data: T[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+// Error classes
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public code?: string,
+    public details?: unknown
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+
+  static fromResponse(response: Response, data: unknown): ApiError {
+    const message = (data as { message?: string })?.message || response.statusText;
+    return new ApiError(message, response.status, (data as { code?: string })?.code, data);
+  }
+}
+
+export class NetworkError extends Error {
+  constructor(message: string, public originalError: Error) {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
+export class TimeoutError extends Error {
+  constructor(timeout: number) {
+    super(`Request timed out after ${timeout}ms`);
+    this.name = 'TimeoutError';
+  }
+}
+
+// Interceptor types
+type RequestInterceptor = (config: RequestConfig) => RequestConfig | Promise<RequestConfig>;
+type ResponseInterceptor<T> = (response: T) => T | Promise<T>;
+type ErrorInterceptor = (error: Error) => Error | Promise<Error>;
+
+// Interceptor storage
+const requestInterceptors: RequestInterceptor[] = [];
+const responseInterceptors: ResponseInterceptor<Response>[] = [];
+const errorInterceptors: ErrorInterceptor[] = [];
+
+export function addRequestInterceptor(interceptor: RequestInterceptor) {
+  requestInterceptors.push(interceptor);
+}
+
+export function addResponseInterceptor<T>(interceptor: ResponseInterceptor<T>) {
+  responseInterceptors.push(interceptor as unknown as ResponseInterceptor<Response>);
+}
+
+export function addErrorInterceptor(interceptor: ErrorInterceptor) {
+  errorInterceptors.push(interceptor);
+}
+
+// Default interceptors
+addRequestInterceptor((config) => {
+  const env = getEnv();
+  const headers = new Headers(config.headers);
+  headers.set('Content-Type', 'application/json');
+  headers.set('Accept', 'application/json');
+
+  if (env.VITE_APP_ENV !== 'development') {
+    // Add auth token in production
+    const token = localStorage.getItem('auth_token');
+    if (token && !config.skipAuth) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  }
+
+  return { ...config, headers };
+});
+
+addResponseInterceptor(async (response: Response) => {
+  if (!response.ok) {
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch {
+      data = { message: response.statusText };
+    }
+    throw ApiError.fromResponse(response, data);
+  }
+  return response;
+});
+
+addErrorInterceptor((error) => {
+  // Log errors in development
+  if (getEnv().VITE_APP_ENV === 'development') {
+    console.error('[API] Error:', error);
+  }
+  return error;
+});
+
+// Core request function
+async function request<T>(url: string, config: RequestConfig = {}): Promise<T> {
+  const {
+    params,
+    timeout = 30000,
+    retries = 0,
+    signal: externalSignal,
+    ...fetchConfig
+  } = config;
+
+  const env = getEnv();
+  const baseUrl = env.VITE_API_URL.replace(/\/$/, '');
+  const fullUrl = new URL(url, baseUrl);
+
+  if (params) {
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null) {
+        fullUrl.searchParams.append(key, String(value));
+      }
+    });
+  }
+
+  // Apply request interceptors
+  let finalConfig: RequestConfig = { ...fetchConfig, signal: externalSignal };
+  for (const interceptor of requestInterceptors) {
+    finalConfig = await interceptor(finalConfig);
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+  // Combine external signal with timeout signal
+  const signal = externalSignal
+    ? AbortSignal.any([externalSignal, controller.signal])
+    : controller.signal;
+
+  let lastError: Error;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const response = await fetch(fullUrl.toString(), {
+        ...finalConfig,
+        signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      // Apply response interceptors
+      let finalResponse = response;
+      for (const interceptor of responseInterceptors) {
+        finalResponse = await interceptor(finalResponse);
+      }
+
+      // Handle empty responses
+      if (response.status === 204 || response.headers.get('content-length') === '0') {
+        return undefined as T;
+      }
+
+      return (await finalResponse.json()) as T;
+    } catch (error) {
+      clearTimeout(timeoutId);
+      const err = error as Error;
+      lastError = err;
+
+      // Don't retry on abort or client errors (4xx)
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        throw new TimeoutError(timeout);
+      }
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        throw error;
+      }
+
+      // Apply error interceptors
+      let finalError = err;
+      for (const interceptor of errorInterceptors) {
+        finalError = await interceptor(finalError);
+      }
+
+      if (attempt < retries) {
+        // Exponential backoff with jitter
+        const delay = Math.min(1000 * Math.pow(2, attempt) + Math.random() * 1000, 10000);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      throw finalError;
+    }
+  }
+
+  throw lastError!;
+}
+
+// HTTP methods
+export const api = {
+  get: <T>(url: string, config?: RequestConfig) => request<T>(url, { ...config, method: 'GET' }),
+
+  post: <T>(url: string, data?: unknown, config?: RequestConfig) =>
+    request<T>(url, { ...config, method: 'POST', body: JSON.stringify(data) }),
+
+  put: <T>(url: string, data?: unknown, config?: RequestConfig) =>
+    request<T>(url, { ...config, method: 'PUT', body: JSON.stringify(data) }),
+
+  patch: <T>(url: string, data?: unknown, config?: RequestConfig) =>
+    request<T>(url, { ...config, method: 'PATCH', body: JSON.stringify(data) }),
+
+  delete: <T>(url: string, config?: RequestConfig) =>
+    request<T>(url, { ...config, method: 'DELETE' }),
+};
+
+// React Query helpers
+export function createQueryOptions<T>(key: readonly unknown[], url: string, config?: RequestConfig) {
+  return {
+    queryKey: key,
+    queryFn: () => api.get<T>(url, config),
+  };
+}
+
+export function createMutationOptions<TData, TVariables>(
+  url: string,
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST'
+) {
+  return {
+    mutationFn: (variables: TVariables) => api[method.toLowerCase() as keyof typeof api]<TData>(url, variables as unknown as RequestConfig),
+  };
+}

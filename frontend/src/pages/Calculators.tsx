@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback } from 'react';
 import { Calculator, Target, DollarSign, TrendingUp, TrendingDown, RefreshCw, AlertTriangle, CheckCircle, Settings } from 'lucide-react';

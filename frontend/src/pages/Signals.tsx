@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { Zap, ArrowUp, ArrowDown, Minus, Filter, X, Loader2 } from 'lucide-react';

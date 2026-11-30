@@ -1,9 +1,8 @@
-'use client';
 
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
 import { cn } from './cn';
-import { ChevronDown, Check } from 'lucide-react';
+import { Check } from 'lucide-react';
 
 interface DropdownMenuContextValue {
   open: boolean;
@@ -172,10 +171,11 @@ export function DropdownMenu({
 export interface DropdownMenuTriggerProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   children: React.ReactNode;
+  asChild?: boolean;
 }
 
 export const DropdownMenuTrigger = React.forwardRef<
-  HTMLButtonElement,
+  HTMLSpanElement,
   DropdownMenuTriggerProps
 >(({ className, children, ...props }, ref) => {
   const { open, onOpenChange, triggerRef } = useDropdownMenuContext();
@@ -184,8 +184,15 @@ export const DropdownMenuTrigger = React.forwardRef<
     onOpenChange(!open);
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onOpenChange(!open);
+    }
+  };
+
   return (
-    <button
+    <span
       ref={(el) => {
         triggerRef.current = el;
         if (ref) {
@@ -193,7 +200,8 @@ export const DropdownMenuTrigger = React.forwardRef<
           else ref.current = el;
         }
       }}
-      type="button"
+      role="button"
+      tabIndex={0}
       aria-haspopup="menu"
       aria-expanded={open}
       className={cn(
@@ -201,11 +209,11 @@ export const DropdownMenuTrigger = React.forwardRef<
         className,
       )}
       onClick={handleClick}
+      onKeyDown={handleKeyDown}
       {...props}
     >
       {children}
-      <ChevronDown className={cn('h-4 w-4 transition-transform', open && 'rotate-180')} />
-    </button>
+    </span>
   );
 });
 

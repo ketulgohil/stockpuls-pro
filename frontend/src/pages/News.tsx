@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { Newspaper, Filter, Search, RefreshCw, ExternalLink, Calendar, TrendingUp, TrendingDown, AlertTriangle, Tag, BookOpen, Zap } from 'lucide-react';

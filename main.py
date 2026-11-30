@@ -1,6 +1,8 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 import json
 import asyncio
 import time
@@ -59,7 +61,8 @@ from fastapi.responses import PlainTextResponse
 app = FastAPI(
     title="Indian Stock Market Analysis Platform",
     description="Technical analysis, screening, and signals for NSE/BSE stocks",
-    version="5.0.0"
+    version="5.0.0",
+    redirect_slashes=False
 )
 
 _metrics_data = {
@@ -69,7 +72,6 @@ _metrics_data = {
     "websocket_connections_active": 0,
 }
 
-@app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     start_time = time.time()
     _metrics_data["http_requests_total"] += 1
@@ -84,6 +86,18 @@ async def metrics_middleware(request: Request, call_next):
     finally:
         duration = time.time() - start_time
         _metrics_data["request_duration_sum_seconds"] += duration
+
+# Add metrics middleware FIRST (innermost)
+app.add_middleware(BaseHTTPMiddleware, dispatch=metrics_middleware)
+
+# CORS middleware - MUST be LAST (outermost) to handle preflight requests
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 from core.exceptions import (
     StockPulseError,
@@ -371,6 +385,22 @@ async def websocket_sentinel(websocket: WebSocket):
         dispatcher.unregister_ws(websocket)
     except Exception:
         dispatcher.unregister_ws(websocket)
+
+
+# ===== WebSocket Market Data (alias for live-prices) =====
+
+@app.websocket("/ws/market")
+async def websocket_market(websocket: WebSocket):
+    """Market data WebSocket - alias for live-prices endpoint."""
+    await websocket_live_prices(websocket)
+
+
+# ===== WebSocket Chart Data (alias for live-prices) =====
+
+@app.websocket("/ws/chart")
+async def websocket_chart(websocket: WebSocket):
+    """Chart data WebSocket - alias for live-prices endpoint."""
+    await websocket_live_prices(websocket)
 
 
 @app.get("/api/options/chain")

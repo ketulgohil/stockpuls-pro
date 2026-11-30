@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useEffect, useMemo } from 'react';
 import { Wrench, Calendar, Clock, FileText, Search, ExternalLink, CheckCircle, BarChart2, DollarSign, TrendingUp, Settings } from 'lucide-react';

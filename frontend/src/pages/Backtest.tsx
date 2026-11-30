@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback } from 'react';
 import { RotateCcw, Play, Loader2, BarChart2, TrendingUp, TrendingDown, Target, AlertTriangle, CheckCircle, XCircle, Clock, DollarSign, Settings } from 'lucide-react';

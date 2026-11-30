@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { Wallet, TrendingUp, TrendingDown, Target, RefreshCw, Loader2, PieChart, ArrowRight, Plus, ExternalLink, Calendar, CreditCard, PiggyBank, BarChart2, DollarSign, AlertTriangle } from 'lucide-react';

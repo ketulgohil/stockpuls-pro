@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback } from 'react';
 import { Compass, Search, Target, Flag, Zap, Scale, FileText, Clock, Building2, Users, Bell, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, TrendingUp, Shield } from 'lucide-react';

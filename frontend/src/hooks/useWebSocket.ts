@@ -1,4 +1,9 @@
-'use client';
+
+/**
+ * @deprecated Use `@/api/websocket` instead
+ * This file is kept for backward compatibility only.
+ * New code should use the centralized WebSocket manager in `@/api/websocket`.
+ */
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useAppStore } from '@/stores/useAppStore';
@@ -25,6 +30,10 @@ interface UseWebSocketOptions {
   maxReconnectAttempts?: number;
 }
 
+/**
+ * Legacy hook - use `@/api/websocket` for new code
+ * Added exponential backoff with jitter for reconnection
+ */
 export function useWebSocket({
   url,
   onMessage,
@@ -76,11 +85,16 @@ export function useWebSocket({
 
         if (reconnect && reconnectAttemptsRef.current < maxReconnectAttempts) {
           reconnectAttemptsRef.current++;
-          console.log(`[WS] Reconnecting... (attempt ${reconnectAttemptsRef.current}/${maxReconnectAttempts})`);
+          // Exponential backoff with jitter
+          const delay = Math.min(
+            reconnectInterval * Math.pow(2, reconnectAttemptsRef.current - 1) + Math.random() * 1000,
+            30000
+          );
+          console.log(`[WS] Reconnecting in ${Math.round(delay)}ms (attempt ${reconnectAttemptsRef.current}/${maxReconnectAttempts})`);
           setWsStatus('connecting');
           reconnectTimeoutRef.current = setTimeout(() => {
             connect();
-          }, reconnectInterval);
+          }, delay);
         }
       };
 
@@ -202,7 +216,7 @@ export function useMarketWebSocket(symbols: string[]) {
     }
   }, []);
 
-  useWebSocket({
+  const { send, isConnected } = useWebSocket({
     url: wsUrl,
     onMessage: handleMessage,
     onOpen: () => {
@@ -213,9 +227,20 @@ export function useMarketWebSocket(symbols: string[]) {
     },
   });
 
-  const send = useWebSocket({ url: wsUrl }).send;
+  // Resubscribe when symbols change
+  useEffect(() => {
+    if (!isConnected) return;
+    symbols.forEach(sym => {
+      send({ type: 'subscribe', symbol: sym });
+    });
+    return () => {
+      symbols.forEach(sym => {
+        send({ type: 'unsubscribe', symbol: sym });
+      });
+    };
+  }, [symbols, send, isConnected]);
 
-  return { quotes, candles, isConnected: useWebSocket({ url: wsUrl }).isConnected };
+  return { quotes, candles, isConnected };
 }
 
 // Chart-specific hook with candlestick data
@@ -224,10 +249,27 @@ export function useChartData(symbol: string, timeframe: string = '15m') {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Ref to track if we've already set loading to false
+  const isLoadingRef = useRef(true);
+
   const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/chart`;
 
+  // Use refs for symbol/timeframe to avoid recreating handleMessage
+  const symbolRef = useRef(symbol);
+  const timeframeRef = useRef(timeframe);
+  symbolRef.current = symbol;
+  timeframeRef.current = timeframe;
+
+  // Reset loading ref when symbol/timeframe changes
+  useEffect(() => {
+    isLoadingRef.current = true;
+    setIsLoading(true);
+    setError(null);
+  }, [symbol, timeframe]);
+
   const handleMessage = useCallback((message: WebSocketMessage) => {
-    if (message.type === 'candle' && message.symbol === symbol && message.data) {
+    const currentSymbol = symbolRef.current;
+    if (message.type === 'candle' && message.symbol === currentSymbol && message.data) {
       const candleData = message.data as { time: number | string };
       setCandles(prev => {
         const exists = prev.find(c => (c as { time: number | string }).time === candleData.time);
@@ -236,15 +278,25 @@ export function useChartData(symbol: string, timeframe: string = '15m') {
         }
         return [...prev, message.data].slice(-500);
       });
-      setIsLoading(false);
-    } else if (message.type === 'snapshot' && message.symbol === symbol) {
+      // Only set loading false once - use ref to track
+      if (isLoadingRef.current) {
+        setIsLoading(false);
+        isLoadingRef.current = false;
+      }
+    } else if (message.type === 'snapshot' && message.symbol === currentSymbol) {
       setCandles((message.data as unknown[]) || []);
-      setIsLoading(false);
-    } else if (message.type === 'error' && message.symbol === symbol) {
+      if (isLoadingRef.current) {
+        setIsLoading(false);
+        isLoadingRef.current = false;
+      }
+    } else if (message.type === 'error' && message.symbol === currentSymbol) {
       setError(message.message as string);
-      setIsLoading(false);
+      if (isLoadingRef.current) {
+        setIsLoading(false);
+        isLoadingRef.current = false;
+      }
     }
-  }, [symbol]);
+  }, []); // No dependencies - uses refs
 
   const { send, isConnected } = useWebSocket({
     url: wsUrl,
@@ -254,13 +306,14 @@ export function useChartData(symbol: string, timeframe: string = '15m') {
     },
   });
 
+  // Only resubscribe when symbol/timeframe actually change - avoid duplicate subscriptions
   useEffect(() => {
-    setIsLoading(true);
+    if (!isConnected) return;
     send({ type: 'subscribe', symbol, timeframe });
     return () => {
       send({ type: 'unsubscribe', symbol, timeframe });
     };
-  }, [symbol, timeframe, send]);
+  }, [symbol, timeframe, send, isConnected]);
 
   return { candles, isLoading, error, isConnected };
 }

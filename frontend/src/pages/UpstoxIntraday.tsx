@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useEffect } from 'react';
 import { Flame, Crosshair, Radio, BarChart, History, Zap, TrendingUp, TrendingDown, Activity, RefreshCw } from 'lucide-react';

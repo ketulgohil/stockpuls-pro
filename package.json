@@ -1,0 +1,31 @@
+{
+  "name": "stockpuls-pro",
+  "version": "5.0.0",
+  "private": true,
+  "description": "Indian Stock Market Analysis Platform - Full Stack",
+  "scripts": {
+    "dev": "./start-dev.sh",
+    "dev:backend": "python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload",
+    "dev:frontend": "cd frontend && npm run dev",
+    "build": "cd frontend && npm run build",
+    "build:tokens": "cd frontend && npm run build-tokens",
+    "lint": "cd frontend && npm run lint",
+    "typecheck": "cd frontend && npm run typecheck",
+    "test": "cd frontend && npm run test",
+    "storybook": "cd frontend && npm run storybook",
+    "install:all": "pip install -r requirements.txt && cd frontend && npm install --legacy-peer-deps",
+    "clean": "rm -rf frontend/node_modules frontend/dist venv __pycache__ .pytest_cache",
+    "db:migrate": "alembic upgrade head",
+    "db:revision": "alembic revision --autogenerate -m"
+  },
+  "keywords": [
+    "stock-market",
+    "trading",
+    "technical-analysis",
+    "fastapi",
+    "react",
+    "typescript"
+  ],
+  "author": "StockPulse Pro Team",
+  "license": "MIT"
+}

@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useEffect } from 'react';
 import { ArrowLeftRight, Loader2, Search, Plus, Trash2, RefreshCw, TrendingUp, TrendingDown, BarChart2 } from 'lucide-react';

@@ -1,4 +1,3 @@
-'use client';
 
 import * as React from 'react';
 import {
@@ -14,7 +13,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Maximize2, RefreshCw, Layers, Search, ChevronDown, Zap, TrendingUp, TrendingDown, Wifi, WifiOff } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
-import { useChartData } from '@/hooks/useWebSocket';
+import { useChartWS } from '@/api/websocket';
+import { useMemo, useRef } from 'react';
 
 interface CandleData extends CandlestickData {
   time: Time;
@@ -102,12 +102,15 @@ export function Chart() {
   const [useLiveData, setUseLiveData] = React.useState(true);
 
   // Use WebSocket hook for live chart data
-  const { candles: wsCandles, isLoading, isConnected } = useChartData(symbol, timeframe);
+  const { candles: wsCandles, isLoading, isConnected } = useChartWS(symbol, timeframe);
 
-  // Use WS data when connected, fallback to mock
-  const chartData = useLiveData && isConnected && wsCandles.length > 0
-    ? convertToChartData(wsCandles)
-    : MOCK_CANDLES;
+  // Use WS data when connected, fallback to mock - memoized to prevent re-renders
+  const chartData = useMemo(() => {
+    if (useLiveData && isConnected && wsCandles.length > 0) {
+      return convertToChartData(wsCandles);
+    }
+    return MOCK_CANDLES;
+  }, [useLiveData, isConnected, wsCandles]);
 
   const initializeChart = React.useCallback(() => {
     if (!containerRef.current || chartRef.current) return;
@@ -185,11 +188,8 @@ export function Chart() {
     });
     seriesRef.current = series;
 
-    series.setData(chartData);
-
-    // Fit content
-    chart.timeScale().fitContent();
-  }, [chartData]);
+    // Initial data will be set by the separate update effect
+  }, []);
 
   const cleanupChart = React.useCallback(() => {
     if (chartRef.current) {
@@ -199,16 +199,24 @@ export function Chart() {
     }
   }, []);
 
+  // Track previous chart data to avoid unnecessary updates
+  const prevChartDataRef = useRef<typeof chartData>(chartData);
+
+  // Initialize chart once on mount
   React.useEffect(() => {
     initializeChart();
     return cleanupChart;
   }, [initializeChart, cleanupChart]);
 
-  // Update chart data when it changes
+  // Update chart data when it changes (separate from initialization)
   React.useEffect(() => {
     if (seriesRef.current) {
-      seriesRef.current.setData(chartData);
-      chartRef.current?.timeScale().fitContent();
+      // Only update if data actually changed (reference check)
+      if (prevChartDataRef.current !== chartData) {
+        seriesRef.current.setData(chartData);
+        prevChartDataRef.current = chartData;
+      }
+      // Don't call fitContent on every update - only on symbol/timeframe change
     }
   }, [chartData]);
 
@@ -222,6 +230,13 @@ export function Chart() {
     setShowWatchlist(false);
     setUseLiveData(true);
   };
+
+  // Fit content when symbol or timeframe changes
+  React.useEffect(() => {
+    if (seriesRef.current) {
+      chartRef.current?.timeScale().fitContent();
+    }
+  }, [symbol, timeframe]);
 
   const currentSymbol = WATCHLIST_SYMBOLS.find(s => s.symbol === symbol) || WATCHLIST_SYMBOLS[0];
 

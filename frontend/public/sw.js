@@ -115,5 +115,3 @@ async function syncFailedRequests() {
   // Would store failed requests in IndexedDB and retry
   console.log('[SW] Background sync triggered');
 }
-
-export {};

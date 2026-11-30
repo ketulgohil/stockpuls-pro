@@ -1,4 +1,3 @@
-'use client';
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { ShieldAlert, AlertTriangle, Zap, Search, X, Loader2, Eye, Clock, Activity, Trash2, ChevronDown, ChevronUp, Check } from 'lucide-react';

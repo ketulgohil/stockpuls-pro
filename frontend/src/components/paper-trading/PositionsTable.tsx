@@ -1,4 +1,3 @@
-'use client';
 
 import { VirtualizedTable, type Column } from '@/components/ui/virtualized-table';
 import { Badge } from '@/components/ui/badge';

@@ -132,8 +132,8 @@ export function OrderTerminal() {
           <Badge variant="info" size="sm">PAPER</Badge>
         </CardTitle>
       </CardHeader>
-      <CardBody className="flex-1 p-4 space-y-4 overflow-y-auto">
-        <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4">
+      <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col flex-1 overflow-hidden">
+        <CardBody className="flex-1 p-4 space-y-4 overflow-y-auto">
           {/* Symbol Search */}
           <div>
             <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Symbol</label>
@@ -343,33 +343,33 @@ export function OrderTerminal() {
               </div>
             )}
           </div>
-        </form>
-      </CardBody>
-      <CardFooter className="p-4 pt-2 border-t border-border">
-        <Button
-          type="submit"
-          className="w-full"
-          size="lg"
-          disabled={!canAfford || isSubmitting || form.formState.isSubmitting}
-        >
-          {isSubmitting || form.formState.isSubmitting ? (
-            <>
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              Placing Order...
-            </>
-          ) : (
-            <>
-              {selectedSide === 'BUY' ? <TrendingUp className="mr-2 h-4 w-4" /> : <TrendingDown className="mr-2 h-4 w-4" />}
-              {selectedSide} {form.watch('quantity')} {form.watch('symbol')} @ {selectedType}
-            </>
+        </CardBody>
+        <CardFooter className="p-4 pt-2 border-t border-border">
+          <Button
+            type="submit"
+            className="w-full"
+            size="lg"
+            disabled={!canAfford || isSubmitting || form.formState.isSubmitting}
+          >
+            {isSubmitting || form.formState.isSubmitting ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Placing Order...
+              </>
+            ) : (
+              <>
+                {selectedSide === 'BUY' ? <TrendingUp className="mr-2 h-4 w-4" /> : <TrendingDown className="mr-2 h-4 w-4" />}
+                {selectedSide} {form.watch('quantity')} {form.watch('symbol')} @ {selectedType}
+              </>
+            )}
+          </Button>
+          {lastOrderId && (
+            <div className="mt-2 text-center text-xs text-bullish animate-in fade-in duration-fast">
+              Order placed: {lastOrderId.slice(-8)}
+            </div>
           )}
-        </Button>
-        {lastOrderId && (
-          <div className="mt-2 text-center text-xs text-bullish animate-in fade-in duration-fast">
-            Order placed: {lastOrderId.slice(-8)}
-          </div>
-        )}
-      </CardFooter>
+        </CardFooter>
+      </form>
     </Card>
   );
 }

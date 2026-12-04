@@ -3,7 +3,7 @@
 
 @theme {
   /* Colors - Dark OLED Theme */
-  --color-primary: #0F172A;
+  --color-primary: #2563EB;
   --color-on-primary: #FFFFFF;
   --color-secondary: #1E293B;
   --color-on-secondary: #FFFFFF;
@@ -96,6 +96,7 @@
 
 html {
   font-size: 16px;
+  color-scheme: dark;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -523,6 +524,14 @@ body {
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-border);
   position: relative;
+}
+
+/* Hide lightweight-charts default attribution/branding logo */
+.tv-lightweight-charts-logo,
+.tv-lightweight-charts-layout-bottom .tv-lightweight-charts-logo,
+a#tv-attr-logo,
+#tv-attr-logo {
+  display: none !important;
 }
 
 /* Live indicator */

@@ -1,4 +1,4 @@
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Menu,
   Search,
@@ -87,6 +87,7 @@ function MarketIndexTickerSkeleton() {
 
 export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarProps) {
   const location = useLocation();
+  const navigate = useNavigate();
   const {
     sidebarCollapsed,
     density,
@@ -105,7 +106,8 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
   const { data: marketIndices, isLoading, error } = useQuery({
     ...queries.marketIndices(),
     // In development, use mock data as fallback if API fails
-    placeholderData: MOCK_MARKET_INDICES,
+    // placeholderData must match the raw API response shape { indices: MarketIndex[] }
+    placeholderData: { indices: MOCK_MARKET_INDICES },
     // Don't throw on error, just use placeholder data
     retry: false,
   });
@@ -114,8 +116,8 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
     <header
       className={cn(
         'sticky top-0 z-[var(--z-sticky)] h-14 bg-background/90 backdrop-blur-md border-b border-border',
-        'flex items-center justify-between px-3 md:px-6 gap-3 transition-all duration-base',
-        sidebarCollapsed ? 'lg:pl-20' : 'lg:pl-68'
+        'flex items-center justify-between px-3 md:px-6 gap-3 transition-[margin,padding] duration-base',
+        sidebarCollapsed ? 'lg:ml-16' : 'lg:ml-64'
       )}
       role="banner"
     >
@@ -225,19 +227,15 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
 
         {/* Notifications Dropdown */}
         <DropdownMenu>
-          <DropdownMenuTrigger>
-            <Tooltip content="Notifications & Alerts" side="bottom">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Notifications"
-                className="relative h-8 w-8 text-muted-foreground hover:text-foreground"
-              >
-                <Bell className="h-4 w-4" />
-                <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-bullish animate-pulse" />
-              </Button>
-            </Tooltip>
-          </DropdownMenuTrigger>
+          <Tooltip content="Notifications & Alerts" side="bottom">
+            <DropdownMenuTrigger
+              aria-label="Notifications"
+              className="relative inline-flex items-center justify-center h-8 w-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              <Bell className="h-4 w-4" />
+              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-bullish animate-pulse" />
+            </DropdownMenuTrigger>
+          </Tooltip>
           <DropdownMenuContent align="end" className="w-80">
             <DropdownMenuLabel>Live Market Alerts</DropdownMenuLabel>
             <DropdownMenuSeparator />
@@ -254,7 +252,10 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
               </div>
             </div>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="text-center justify-center text-xs text-primary">
+            <DropdownMenuItem
+              onClick={() => navigate('/sentinel')}
+              className="text-center justify-center text-xs text-primary"
+            >
               View All Sentinel Alerts
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -262,15 +263,11 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
 
         {/* User Profile Menu */}
         <DropdownMenu>
-          <DropdownMenuTrigger>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 rounded-full bg-primary/20 text-primary border border-primary/30"
-              aria-label="User account menu"
-            >
-              <User className="h-4 w-4" />
-            </Button>
+          <DropdownMenuTrigger
+            aria-label="User account menu"
+            className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          >
+            <User className="h-4 w-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuLabel>
@@ -280,20 +277,20 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="gap-2">
+            <DropdownMenuItem className="gap-2" onClick={() => navigate('/sentinel')}>
               <Shield className="h-4 w-4" />
               <span>Sentinel Settings</span>
             </DropdownMenuItem>
-            <DropdownMenuItem className="gap-2">
+            <DropdownMenuItem className="gap-2" onClick={onOpenHelp}>
               <Keyboard className="h-4 w-4" />
               <span>Shortcuts Reference</span>
             </DropdownMenuItem>
-            <DropdownMenuItem className="gap-2">
+            <DropdownMenuItem className="gap-2" onClick={() => navigate('/tools')}>
               <ExternalLink className="h-4 w-4" />
               <span>API Credentials</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="gap-2 text-destructive">
+            <DropdownMenuItem className="gap-2 text-destructive" onClick={() => navigate('/upstox')}>
               <span>Disconnect Upstox</span>
             </DropdownMenuItem>
           </DropdownMenuContent>

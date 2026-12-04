@@ -1,0 +1,15 @@
+[Unit]
+Description=StockPulse Pro Backend (FastAPI/uvicorn)
+After=network.target
+
+[Service]
+Type=simple
+User=vovance-pc
+WorkingDirectory=/var/www/html/stockpuls-pro
+Environment=PORT=8000
+ExecStart=/var/www/html/stockpuls-pro/venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

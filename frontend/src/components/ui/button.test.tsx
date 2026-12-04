@@ -78,9 +78,15 @@ describe('Button', () => {
   });
 
   it('renders as child when asChild is true', () => {
-    // Radix Slot doesn't work in jsdom test environment
-    // Skip this test - tested via integration/E2E tests
-    expect(true).toBe(true);
+    render(
+      <Button asChild variant="outline">
+        <a href="/chart">View Chart</a>
+      </Button>
+    );
+    const link = screen.getByRole('link', { name: /view chart/i });
+    expect(link).toBeInTheDocument();
+    expect(link).toHaveAttribute('href', '/chart');
+    expect(link).toHaveClass('border-border');
   });
 
   it('has focus-visible styles', () => {

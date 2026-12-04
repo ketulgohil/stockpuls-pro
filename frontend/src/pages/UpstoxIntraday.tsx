@@ -1,5 +1,6 @@
 
 import { useState, useCallback, useEffect } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import { Flame, Crosshair, Radio, BarChart, History, Zap, TrendingUp, TrendingDown, Activity, RefreshCw } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -189,10 +190,17 @@ const getORBStatusBadge = (status: ScannerStock['orb15Status']) => {
 };
 
 export function UpstoxIntraday() {
-  const { activeSubTab, setActiveSubTab } = useAppStore();
-  const currentSubTab = activeSubTab['upstox'] || 'scanner';
+  const { subTab } = useParams<{ subTab?: string }>();
+  const navigate = useNavigate();
+  const { setActiveSubTab } = useAppStore();
+  const currentSubTab = subTab || 'scanner';
   const [isLoading, setIsLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+
+  const handleTabChange = (tabId: string) => {
+    setActiveSubTab('upstox', tabId);
+    navigate(`/upstox/${tabId}`);
+  };
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -252,10 +260,10 @@ export function UpstoxIntraday() {
                         <td className="px-4 py-3 font-semibold text-foreground font-mono">{stock.symbol}</td>
                         <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
                         <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(stock.ltp)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.changePct >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>{formatPercent(stock.changePct)}</td>
+                        <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.changePct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(stock.changePct)}</td>
                         <td className="px-4 py-3 text-center font-mono text-sm font-bold text-primary">{stock.volRatio.toFixed(1)}x</td>
                         <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(stock.vwap)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.rsi >= 70 ? 'hsl(var(--bearish))' : stock.rsi <= 30 ? 'hsl(var(--bullish))' : 'hsl(var(--foreground))' }}>{stock.rsi.toFixed(1)}</td>
+                        <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.rsi >= 70 ? 'var(--color-bearish)' : stock.rsi <= 30 ? 'var(--color-bullish)' : 'var(--color-foreground)' }}>{stock.rsi.toFixed(1)}</td>
                         <td className="px-4 py-3 text-center">
                           <Badge variant={stBadge.variant} size="sm" dot className="text-[10px]">{stBadge.label}</Badge>
                         </td>
@@ -273,7 +281,7 @@ export function UpstoxIntraday() {
                         </td>
                         <td className="px-4 py-3 text-center font-bold font-mono text-primary">{stock.score}</td>
                         <td className="px-4 py-3 text-center">
-                          <Button size="sm" variant="outline" onClick={() => setActiveSubTab('upstox', 'signals')}>Analyze</Button>
+                          <Button size="sm" variant="outline" onClick={() => handleTabChange('signals')}>Analyze</Button>
                         </td>
                       </tr>
                     );
@@ -322,22 +330,22 @@ export function UpstoxIntraday() {
                       <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(orb.orb15High)}</td>
                       <td className="px-4 py-3 text-center font-mono text-sm text-bearish">{formatCurrency(orb.orb15Low)}</td>
                       <td className="px-4 py-3 text-center font-mono text-sm">
-                        <span style={{ color: orb.distance15High >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>
+                        <span style={{ color: orb.distance15High >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                           {orb.distance15High >= 0 ? '+' : ''}{orb.distance15High.toFixed(2)}%
                         </span>
                         /
-                        <span style={{ color: orb.distance15Low >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>
+                        <span style={{ color: orb.distance15Low >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                           {orb.distance15Low >= 0 ? '+' : ''}{orb.distance15Low.toFixed(2)}%
                         </span>
                       </td>
                       <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(orb.orb30High)}</td>
                       <td className="px-4 py-3 text-center font-mono text-sm text-bearish">{formatCurrency(orb.orb30Low)}</td>
                       <td className="px-4 py-3 text-center font-mono text-sm">
-                        <span style={{ color: orb.distance30High >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>
+                        <span style={{ color: orb.distance30High >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                           {orb.distance30High >= 0 ? '+' : ''}{orb.distance30High.toFixed(2)}%
                         </span>
                         /
-                        <span style={{ color: orb.distance30Low >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>
+                        <span style={{ color: orb.distance30Low >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                           {orb.distance30Low >= 0 ? '+' : ''}{orb.distance30Low.toFixed(2)}%
                         </span>
                       </td>
@@ -484,8 +492,8 @@ export function UpstoxIntraday() {
                         <td className="px-4 py-3 text-center font-mono text-sm">{formatNumber(pos.qty)}</td>
                         <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(pos.entryPrice)}</td>
                         <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(pos.currentPrice)}</td>
-                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnl >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>{formatCurrency(pos.pnl)}</td>
-                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnlPct >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>{formatPercent(pos.pnlPct)}</td>
+                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnl >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatCurrency(pos.pnl)}</td>
+                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnlPct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(pos.pnlPct)}</td>
                         <td className="px-4 py-3 text-center font-mono text-sm text-destructive">{formatCurrency(pos.stopLoss)}</td>
                         <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(pos.target)}</td>
                         <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{pos.entryTime}</td>

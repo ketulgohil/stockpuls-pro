@@ -5,6 +5,8 @@ import { Card, CardBody } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { NAV_ITEMS } from '@/config/navigation';
+import { SUB_TAB_MAP } from '@/config/sub-tabs';
+import NoMatch from '@/pages/NoMatch';
 
 // Eager-loaded pages (critical for initial render)
 import Dashboard from '@/pages/Dashboard';
@@ -81,14 +83,19 @@ function getComponentForPath(path: string): ComponentType | null {
 
 // Generate routes from NAV_ITEMS
 function generateRoutes() {
-  return NAV_ITEMS.map((item) => {
+  const routes: React.ReactElement[] = [];
+
+  NAV_ITEMS.forEach((item) => {
     const Component = getComponentForPath(item.path);
     if (!Component) {
       console.warn(`[App] No component found for route: ${item.path} (id: ${item.id})`);
-      return null;
+      return;
     }
 
-    return (
+    const subTabs = SUB_TAB_MAP[item.id] || [];
+    const hasSubTabs = subTabs.length > 0;
+
+    routes.push(
       <Route
         key={item.id}
         path={item.path}
@@ -99,7 +106,29 @@ function generateRoutes() {
         }
       />
     );
-  }).filter(Boolean) as React.ReactElement[];
+
+    // Nested sub-tab route: /parent/:subTab (e.g. /upstox/scanner, /paper-trading/orders)
+    if (hasSubTabs) {
+      routes.push(
+        <Route
+          key={`${item.id}-subtab`}
+          path={`${item.path}/:subTab`}
+          element={
+            <ErrorBoundary name={item.label}>
+              <Component />
+            </ErrorBoundary>
+          }
+        />
+      );
+    }
+  });
+
+  // 404 fallback
+  routes.push(
+    <Route key="not-found" path="*" element={<NoMatch />} />
+  );
+
+  return routes as React.ReactElement[];
 }
 
 function App() {

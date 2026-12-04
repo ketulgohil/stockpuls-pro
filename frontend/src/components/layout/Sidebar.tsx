@@ -1,52 +1,22 @@
 
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Settings } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui/tooltip';
 import { NAV_CATEGORIES, NAV_ITEMS } from '@/config/navigation';
+import { SUB_TAB_MAP, SUB_TAB_LABELS } from '@/config/sub-tabs';
 import { useAppStore } from '@/stores/useAppStore';
 import { memo, useCallback } from 'react';
 
 interface SidebarProps {
   isMobile?: boolean;
   onClose?: () => void;
+  onOpenSettings?: () => void;
 }
 
 const collapseTransitions = 'transition-all duration-base ease-out';
-
-// Sub-tab configuration - extracted for memoization
-const SUB_TAB_MAP: Record<string, string[]> = {
-  upstox: ['scanner', 'orb', 'signals', 'paper', 'backtest'],
-  traderdesk: ['step-1', 'step-2', 'step-3', 'step-4', 'step-5', 'step-6', 'step-7', 'step-8', 'step-9', 'step-10'],
-  'paper-trading': ['positions', 'orders', 'analytics', 'journal', 'equity', 'capital', 'auto-trade'],
-};
-
-const SUB_TAB_LABELS: Record<string, string> = {
-  scanner: 'Scanner',
-  orb: 'ORB Tracker',
-  signals: 'Signals',
-  paper: 'Paper Trade',
-  backtest: 'Backtest',
-  'step-1': '1. Scanner',
-  'step-2': '2. Entry',
-  'step-3': '3. Exit',
-  'step-4': '4. Sizing',
-  'step-5': '5. Risk',
-  'step-6': '6. Orders',
-  'step-7': '7. Time Machine',
-  'step-8': '8. Institutional',
-  'step-9': '9. Analyst',
-  'step-10': '10. Alerts',
-  positions: 'Positions',
-  orders: 'Orders',
-  analytics: 'Analytics',
-  journal: 'Journal',
-  equity: 'Equity Curve',
-  capital: 'Capital Mgmt',
-  'auto-trade': 'Auto Trade',
-};
 
 // Memoized NavItem component
 interface NavItemProps {
@@ -104,7 +74,7 @@ const NavItem = memo(function NavItem({
             aria-expanded={active && !sidebarCollapsed && !isMobile}
           >
             <item.icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
-            {!sidebarCollapsed && !isMobile && (
+            {(!sidebarCollapsed || isMobile) && (
               <>
                 <span className="flex-1 truncate">{item.label}</span>
                 {item.badge && (
@@ -144,7 +114,7 @@ const NavItem = memo(function NavItem({
             aria-current={active ? 'page' : undefined}
           >
             <item.icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
-            {!sidebarCollapsed && !isMobile && (
+            {(!sidebarCollapsed || isMobile) && (
               <>
                 <span className="flex-1 truncate">{item.label}</span>
                 {item.badge && (
@@ -265,7 +235,7 @@ const Category = memo(function Category({
 
 Category.displayName = 'Category';
 
-export function Sidebar({ isMobile = false, onClose }: SidebarProps) {
+export function Sidebar({ isMobile = false, onClose, onOpenSettings }: SidebarProps) {
   const location = useLocation();
   const {
     sidebarCollapsed,
@@ -292,14 +262,18 @@ export function Sidebar({ isMobile = false, onClose }: SidebarProps) {
     return isActive(fullPath);
   }, [isActive]);
 
-  const handleNavClick = useCallback((_parentId?: string) => {
+  const navigate = useNavigate();
+
+  const handleNavClick = useCallback((parentId?: string) => {
     if (isMobile && onClose) onClose();
-  }, [isMobile, onClose]);
+    if (!parentId) return;
+    const item = NAV_ITEMS.find((i) => i.id === parentId);
+    if (item) navigate(item.path);
+  }, [isMobile, onClose, navigate]);
 
   const handleSubTabClick = useCallback(() => {
     if (isMobile && onClose) onClose();
   }, [isMobile, onClose]);
-
   if (isMobile) {
     return (
       <aside
@@ -357,7 +331,15 @@ export function Sidebar({ isMobile = false, onClose }: SidebarProps) {
               )} aria-hidden="true" />
               <span>{wsStatus === 'connected' ? `WS: ${wsLatency}ms` : `WS: ${wsStatus}`}</span>
             </div>
-            <Button variant="outline" className="w-full justify-start gap-2" size="sm">
+            <Button
+              variant="outline"
+              className="w-full justify-start gap-2"
+              size="sm"
+              onClick={() => {
+                onClose?.();
+                onOpenSettings?.();
+              }}
+            >
               <Settings className="h-4 w-4" />
               Settings
             </Button>
@@ -439,14 +421,14 @@ export function Sidebar({ isMobile = false, onClose }: SidebarProps) {
                 )} aria-hidden="true" />
                 <span>{wsStatus === 'connected' ? `WS: ${wsLatency}ms` : `WS: ${wsStatus}`}</span>
               </div>
-              <Button variant="outline" className="w-full justify-start gap-2" size="sm">
+              <Button variant="outline" className="w-full justify-start gap-2" size="sm" onClick={onOpenSettings}>
                 <Settings className="h-4 w-4" />
                 Settings
               </Button>
             </>
           ) : (
             <Tooltip content="Settings" side="right">
-              <Button variant="ghost" size="icon" className="mx-auto">
+              <Button variant="ghost" size="icon" className="mx-auto" onClick={onOpenSettings} aria-label="Settings">
                 <Settings className="h-5 w-5" />
               </Button>
             </Tooltip>

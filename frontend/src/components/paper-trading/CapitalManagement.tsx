@@ -27,6 +27,7 @@ export function CapitalManagement() {
     cash,
     initialCapital,
     capitalConfig,
+    setCapitalConfig,
     deposit,
     withdraw,
     resetAccount,
@@ -50,13 +51,13 @@ export function CapitalManagement() {
   const totalPnlPct = getTotalPnlPct();
   const currentEquity = initialCapital + totalPnl;
   const maxDrawdown = getMaxDrawdown();
-  const deployedCapital = currentEquity - cash;
+  const deployedCapital = Math.max(0, currentEquity - cash);
   const usedMargin = deployedCapital;
-  const freeMargin = cash - usedMargin;
-  const marginUsedPct = cash > 0 ? (usedMargin / cash) * 100 : 0;
+  const freeMargin = cash;
+  const marginUsedPct = currentEquity > 0 ? (usedMargin / currentEquity) * 100 : 0;
 
-  const handleSaveConfig = () => {
-    // The config is persisted via the store's persist middleware
+  const handleSaveConfig = (data: CapitalFormData) => {
+    setCapitalConfig(data);
     setIsEditing(false);
   };
 

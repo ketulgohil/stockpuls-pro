@@ -32,16 +32,18 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_APP_VERSION': JSON.stringify(process.env.npm_package_version || '0.0.0'),
       'import.meta.env.VITE_BUILD_TIME': JSON.stringify(new Date().toISOString()),
     },
+    legacy: {
+      // Prevent WebSocket connection failure when client reconnects across server restarts or stale tokens
+      skipWebSocketTokenCheck: true,
+    },
     server: {
       port: parseInt(env.VITE_PORT || '5173'),
-      host: '0.0.0.0',
+      // true → dual-stack bind (:: accepts IPv4-mapped too); '0.0.0.0' left ::1 unreachable
+      host: true,
       strictPort: true,
-      hmr: {
-        protocol: 'ws',
-        host: 'localhost',
-        port: parseInt(env.VITE_PORT || '5173'),
-        clientPort: parseInt(env.VITE_PORT || '5173'),
-      },
+      // No custom `hmr` object: a clientPort equal to the server port is redundant
+      // and defining hmr as an object disables Vite's automatic direct-connection
+      // fallback when the HMR websocket fails (e.g. after a dev-server restart).
       proxy: env.VITE_API_URL ? {
         '/api': {
           target: env.VITE_API_URL.replace(/\/api$/, ''),

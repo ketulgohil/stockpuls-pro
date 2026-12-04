@@ -396,12 +396,12 @@ const lineOptions = {
   scales: {
     x: {
       grid: { display: false },
-      ticks: { color: 'hsl(var(--muted-foreground))', font: { size: 10 } },
+      ticks: { color: '#94A3B8', font: { size: 10 } },
     },
     y: {
-      grid: { color: 'hsl(var(--border))' },
+      grid: { color: '#334155' },
       ticks: {
-        color: 'hsl(var(--muted-foreground))',
+        color: '#94A3B8',
         font: { size: 10 },
         callback: (value: number | string) => formatCurrency(typeof value === 'number' ? value : parseFloat(value)),
       },
@@ -428,13 +428,13 @@ const barOptions = {
     x: {
       stacked: true,
       grid: { display: false },
-      ticks: { color: 'hsl(var(--muted-foreground))', font: { size: 10 } },
+      ticks: { color: '#94A3B8', font: { size: 10 } },
     },
     y: {
       stacked: true,
-      grid: { color: 'hsl(var(--border))' },
+      grid: { color: '#334155' },
       ticks: {
-        color: 'hsl(var(--muted-foreground))',
+        color: '#94A3B8',
         font: { size: 10 },
         callback: (value: number | string) => formatCurrency(typeof value === 'number' ? value : parseFloat(value)),
       },
@@ -494,8 +494,8 @@ export function Invest() {
     datasets: [{
       label: 'Portfolio Value',
       data: filteredHistory.map(d => d.value),
-      borderColor: 'hsl(var(--primary))',
-      backgroundColor: 'hsl(var(--primary) / 0.1)',
+      borderColor: '#3B82F6',
+      backgroundColor: 'rgba(59, 130, 246, 0.15)',
       fill: true,
       tension: 0.3,
       pointRadius: 0,
@@ -519,12 +519,12 @@ export function Invest() {
       {
         label: 'Invested',
         data: MOCK_SIPS.map(s => s.totalInvested),
-        backgroundColor: 'hsl(var(--muted-foreground) / 0.3)',
+        backgroundColor: 'rgba(148, 163, 184, 0.35)',
       },
       {
         label: 'Current Value',
         data: MOCK_SIPS.map(s => s.currentValue),
-        backgroundColor: 'hsl(var(--primary))',
+        backgroundColor: '#3B82F6',
       },
     ],
   };

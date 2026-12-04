@@ -228,21 +228,46 @@ export interface DropdownMenuContentProps
 export const DropdownMenuContent = React.forwardRef<
   HTMLDivElement,
   DropdownMenuContentProps
->(({ className, children, align: _align = 'start', sideOffset: _sideOffset = 4, ...props }, ref) => {
-  const { open, contentRef } = useDropdownMenuContext();
+>(({ className, children, align = 'start', sideOffset = 4, style, ...props }, ref) => {
+  const { open, contentRef, triggerRef } = useDropdownMenuContext();
 
   const updatePosition = React.useCallback(() => {
-    if (!contentRef.current) return;
-    // Position handled by portal
-  }, [contentRef]);
+    if (!contentRef.current || !triggerRef.current) return;
 
-  React.useEffect(() => {
+    const triggerRect = triggerRef.current.getBoundingClientRect();
+    const contentRect = contentRef.current.getBoundingClientRect();
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+
+    let top = triggerRect.bottom + sideOffset;
+    let left = triggerRect.left;
+
+    if (align === 'end') {
+      left = triggerRect.right - contentRect.width;
+    } else if (align === 'center') {
+      left = triggerRect.left + (triggerRect.width - contentRect.width) / 2;
+    }
+
+    // Clamp to viewport
+    const margin = 8;
+    left = Math.max(margin, Math.min(left, viewportWidth - contentRect.width - margin));
+    if (top + contentRect.height > viewportHeight - margin && triggerRect.top - contentRect.height - sideOffset >= margin) {
+      top = triggerRect.top - contentRect.height - sideOffset;
+    }
+
+    contentRef.current.style.top = `${top}px`;
+    contentRef.current.style.left = `${left}px`;
+  }, [contentRef, triggerRef, align, sideOffset]);
+
+  React.useLayoutEffect(() => {
     if (open) {
       updatePosition();
-      window.addEventListener('scroll', updatePosition);
+      const frame = requestAnimationFrame(updatePosition);
+      window.addEventListener('scroll', updatePosition, true);
       window.addEventListener('resize', updatePosition);
       return () => {
-        window.removeEventListener('scroll', updatePosition);
+        cancelAnimationFrame(frame);
+        window.removeEventListener('scroll', updatePosition, true);
         window.removeEventListener('resize', updatePosition);
       };
     }
@@ -261,14 +286,15 @@ export const DropdownMenuContent = React.forwardRef<
       }}
       role="menu"
       className={cn(
-        'absolute z-[var(--z-dropdown)] min-w-[8rem] origin-top-right rounded-md bg-background border border-border shadow-4 p-1 animate-scale-in',
+        'fixed z-[var(--z-popover)] min-w-[8rem] origin-top-right rounded-md bg-background border border-border shadow-4 p-1 animate-scale-in',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2',
         className,
       )}
+      style={{ top: 0, left: 0, ...style }}
       tabIndex={-1}
       {...props}
     >
-      <div ref={contentRef} className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1">
         {children}
       </div>
     </div>

@@ -41,11 +41,30 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     },
     ref,
   ) => {
-    const Comp = asChild ? Slot : 'button';
     const isDisabled = disabled || loading;
 
+    if (asChild) {
+      return (
+        <Slot
+          ref={ref as React.Ref<HTMLElement>}
+          className={cn(
+            buttonVariants.base,
+            buttonVariants.variants[variant],
+            buttonVariants.sizes[size],
+            isDisabled && 'opacity-50 pointer-events-none',
+            className,
+          )}
+          aria-disabled={isDisabled || undefined}
+          aria-busy={loading || undefined}
+          {...props}
+        >
+          {children}
+        </Slot>
+      );
+    }
+
     return (
-      <Comp
+      <button
         ref={ref}
         className={cn(
           buttonVariants.base,
@@ -87,7 +106,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
           </>
         )}
         {children}
-      </Comp>
+      </button>
     );
   },
 );

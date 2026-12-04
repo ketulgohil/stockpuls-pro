@@ -4,7 +4,7 @@
  */
 
 import { z } from 'zod';
-import { createQueryOptions, createMutationOptions } from './client';
+import { createQueryOptions, createQueryOptionsWithSelect, createMutationOptions } from './client';
 
 // ============================================================================
 // Schema Definitions (Zod for runtime validation + TypeScript inference)
@@ -416,14 +416,17 @@ export const queries = {
   quotes: (symbols: string[]) => createQueryOptions<Record<string, Quote>>(queryKeys.quotes(symbols), '/quotes', { params: { symbols: symbols.join(',') } }),
   quote: (symbol: string) => createQueryOptions<Quote>(queryKeys.quote(symbol), `/quotes/${symbol}`),
   candles: (symbol: string, timeframe: string) => createQueryOptions<Candle[]>(queryKeys.candles(symbol, timeframe), `/candles/${symbol}`, { params: { timeframe } }),
-  marketIndices: () => createQueryOptions<MarketIndex[]>(queryKeys.marketIndices(), '/market', { retries: 0 }),
-  marketMovers: (index: string = 'NIFTY50') => createQueryOptions<MarketMover[]>(queryKeys.marketMovers(index), '/market/movers', { params: { index } }),
+  marketIndices: () => createQueryOptionsWithSelect<{ indices: MarketIndex[] }, MarketIndex[]>(queryKeys.marketIndices(), '/market', {
+    retries: 0,
+    select: (data: { indices: MarketIndex[] }) => data.indices ?? [],
+  }),
+  marketMovers: (index: string = 'NIFTY50') => createQueryOptions<MarketMover[]>(queryKeys.marketMovers(index), '/market/top-movers', { params: { index } }),
   sentinelAlerts: () => createQueryOptions<SentinelAlert[]>(queryKeys.sentinelAlerts(), '/sentinel/alerts', { retries: 1 }),
 
   // Screener
   screener: (filters: ScreenerFilter) => createQueryOptions<{ results: ScreenerResult[]; total: number }>(
     queryKeys.screener(filters),
-    '/screener',
+    '/screen',
     { params: filters, retries: 1 }
   ),
 
@@ -436,12 +439,12 @@ export const queries = {
   watchlistItems: (id: string) => createQueryOptions<WatchlistItem[]>(queryKeys.watchlistItems(id), `/watchlists/${id}/items`),
 
   // Paper Trading (these will be backed by Zustand store primarily, but API for sync)
-  orders: () => createQueryOptions<Order[]>(queryKeys.orders(), '/paper-trading/orders'),
-  positions: () => createQueryOptions<Position[]>(queryKeys.positions(), '/paper-trading/positions'),
-  trades: () => createQueryOptions<Trade[]>(queryKeys.trades(), '/paper-trading/trades'),
-  equityCurve: () => createQueryOptions<EquityPoint[]>(queryKeys.equityCurve(), '/paper-trading/equity-curve'),
-  analytics: () => createQueryOptions<Analytics>(queryKeys.analytics(), '/paper-trading/analytics'),
-  journal: () => createQueryOptions<JournalEntry[]>(queryKeys.journal(), '/paper-trading/journal'),
+  orders: () => createQueryOptions<Order[]>(queryKeys.orders(), '/paper/orders'),
+  positions: () => createQueryOptions<Position[]>(queryKeys.positions(), '/paper/positions'),
+  trades: () => createQueryOptions<Trade[]>(queryKeys.trades(), '/paper/trades'),
+  equityCurve: () => createQueryOptions<EquityPoint[]>(queryKeys.equityCurve(), '/paper/equity-curve'),
+  analytics: () => createQueryOptions<Analytics>(queryKeys.analytics(), '/paper/analytics'),
+  journal: () => createQueryOptions<JournalEntry[]>(queryKeys.journal(), '/paper/journal'),
 
   // News
   news: (params?: { symbols?: string[]; limit?: number }) => createQueryOptions<NewsItem[]>(queryKeys.news(params), '/news', { params }),
@@ -453,13 +456,13 @@ export const queries = {
   mutualFunds: (params?: { category?: string; amc?: string }) => createQueryOptions<MutualFund[]>(queryKeys.mutualFunds(params), '/mutual-funds', { params }),
 
   // Gold
-  goldPrices: () => createQueryOptions<GoldPrice[]>(queryKeys.goldPrices(), '/commodities/gold'),
+  goldPrices: () => createQueryOptions<GoldPrice[]>(queryKeys.goldPrices(), '/gold'),
 
   // Analysis
   analysis: (symbol: string) => createQueryOptions<AnalysisResult>(queryKeys.analysis(symbol), `/analysis/${symbol}`),
   compare: (symbols: string[]) => createQueryOptions<CompareResult>(queryKeys.compare(symbols), '/compare', { params: { symbols: symbols.join(',') } }),
-  sectors: () => createQueryOptions<SectorPerformance[]>(queryKeys.sectors(), '/sectors'),
-  heatmap: (index: string) => createQueryOptions<HeatmapData>(queryKeys.heatmap(index), `/heatmap/${index}`),
+  sectors: () => createQueryOptions<SectorPerformance[]>(queryKeys.sectors(), '/sector'),
+  heatmap: (index: string) => createQueryOptions<HeatmapData>(queryKeys.heatmap(index), `/advanced/heatmap`),
 
   // Calculators
   calculator: (input: CalculatorInput) => createQueryOptions<CalculatorResult>(queryKeys.calculator(input), '/calculators', { method: 'POST', body: JSON.stringify(input) }),
@@ -476,14 +479,14 @@ export const mutations = {
   removeWatchlistItem: (id: string, itemId: string) => createMutationOptions<void, void>(`/watchlists/${id}/items/${itemId}`, 'DELETE'),
 
   // Paper Trading
-  placeOrder: () => createMutationOptions<Order, Omit<Order, 'id' | 'timestamp' | 'filledQuantity' | 'averagePrice' | 'status'>>('/paper-trading/orders', 'POST'),
-  cancelOrder: (id: string) => createMutationOptions<void, void>(`/paper-trading/orders/${id}`, 'DELETE'),
-  closePosition: (symbol: string) => createMutationOptions<Trade, { exitPrice: number }>(`/paper-trading/positions/${symbol}/close`, 'POST'),
-  addJournalEntry: () => createMutationOptions<JournalEntry, Omit<JournalEntry, 'id'>>('/paper-trading/journal', 'POST'),
-  updateJournalEntry: (id: string) => createMutationOptions<JournalEntry, Partial<JournalEntry>>(`/paper-trading/journal/${id}`, 'PATCH'),
-  deleteJournalEntry: (id: string) => createMutationOptions<void, void>(`/paper-trading/journal/${id}`, 'DELETE'),
-  updateCapitalConfig: () => createMutationOptions<CapitalConfig, Partial<CapitalConfig>>('/paper-trading/capital-config', 'PATCH'),
-  updateAutoTradeConfig: () => createMutationOptions<AutoTradeConfig, Partial<AutoTradeConfig>>('/paper-trading/auto-trade-config', 'PATCH'),
+  placeOrder: () => createMutationOptions<Order, Omit<Order, 'id' | 'timestamp' | 'filledQuantity' | 'averagePrice' | 'status'>>('/paper/orders', 'POST'),
+  cancelOrder: (id: string) => createMutationOptions<void, void>(`/paper/orders/${id}`, 'DELETE'),
+  closePosition: (symbol: string) => createMutationOptions<Trade, { exitPrice: number }>(`/paper/positions/${symbol}/close`, 'POST'),
+  addJournalEntry: () => createMutationOptions<JournalEntry, Omit<JournalEntry, 'id'>>('/paper/journal', 'POST'),
+  updateJournalEntry: (id: string) => createMutationOptions<JournalEntry, Partial<JournalEntry>>(`/paper/journal/${id}`, 'PATCH'),
+  deleteJournalEntry: (id: string) => createMutationOptions<void, void>(`/paper/journal/${id}`, 'DELETE'),
+  updateCapitalConfig: () => createMutationOptions<CapitalConfig, Partial<CapitalConfig>>('/paper/capital-config', 'PATCH'),
+  updateAutoTradeConfig: () => createMutationOptions<AutoTradeConfig, Partial<AutoTradeConfig>>('/paper/auto-trade-config', 'PATCH'),
 
   // Portfolio
   syncPortfolio: () => createMutationOptions<PortfolioSummary, void>('/portfolio/sync', 'POST'),

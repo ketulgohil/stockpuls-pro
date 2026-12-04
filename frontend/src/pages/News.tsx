@@ -1,5 +1,5 @@
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useMemo, useEffect, useState } from 'react';
 import { Newspaper, Filter, Search, RefreshCw, ExternalLink, Calendar, TrendingUp, TrendingDown, AlertTriangle, Tag, BookOpen, Zap } from 'lucide-react';
 import { Card, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -7,6 +7,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/components/ui/cn';
+import { useQuery } from '@tanstack/react-query';
+import { queries } from '@/api/endpoints';
+import { MOCK_NEWS } from '@/mocks/market';
 
 type NewsCategory = 'market' | 'earnings' | 'ipo' | 'macro' | 'sector' | 'regulatory' | 'all';
 type NewsSentiment = 'bullish' | 'bearish' | 'neutral';
@@ -240,30 +243,17 @@ const formatDate = (dateStr: string): string => {
 };
 
 export function News() {
-  const [isLoading, setIsLoading] = useState(true);
   const [category, setCategory] = useState<NewsCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'latest' | 'sentiment'>('latest');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setLastUpdated(new Date());
-    } catch {
-      // Error handling
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+  const { data: newsData = [], isLoading, error, refetch } = useQuery({
+    ...(queries.news() as unknown as { queryKey: readonly unknown[]; queryFn: () => Promise<NewsItem[]> }),
+    placeholderData: MOCK_NEWS,
+  });
 
   const filteredNews = useMemo(() => {
-    let result = [...MOCK_NEWS];
+    let result = [...newsData];
 
     if (category !== 'all') {
       result = result.filter(n => n.category === category);
@@ -290,13 +280,13 @@ export function News() {
     }
 
     return result;
-  }, [category, searchQuery, sortBy]);
+  }, [newsData, category, searchQuery, sortBy]);
 
   const sentimentCounts = useMemo(() => ({
-    bullish: MOCK_NEWS.filter(n => n.sentiment === 'bullish').length,
-    bearish: MOCK_NEWS.filter(n => n.sentiment === 'bearish').length,
-    neutral: MOCK_NEWS.filter(n => n.sentiment === 'neutral').length,
-  }), []);
+    bullish: newsData.filter(n => n.sentiment === 'bullish').length,
+    bearish: newsData.filter(n => n.sentiment === 'bearish').length,
+    neutral: newsData.filter(n => n.sentiment === 'neutral').length,
+  }), [newsData]);
 
   return (
     <div className="space-y-lg md:space-y-xl">
@@ -312,7 +302,7 @@ export function News() {
           </p>
         </div>
         <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
+          <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isLoading}>
             <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
             Refresh
           </Button>

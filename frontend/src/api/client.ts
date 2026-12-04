@@ -106,17 +106,13 @@ export function addErrorInterceptor(interceptor: ErrorInterceptor) {
 
 // Default interceptors
 addRequestInterceptor((config) => {
-  const env = getEnv();
   const headers = new Headers(config.headers);
   headers.set('Content-Type', 'application/json');
   headers.set('Accept', 'application/json');
 
-  if (env.VITE_APP_ENV !== 'development') {
-    // Add auth token in production
-    const token = localStorage.getItem('auth_token');
-    if (token && !config.skipAuth) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
+  const token = localStorage.getItem('auth_token');
+  if (token && !config.skipAuth) {
+    headers.set('Authorization', `Bearer ${token}`);
   }
 
   return { ...config, headers };
@@ -144,7 +140,7 @@ addErrorInterceptor((error) => {
 });
 
 // Core request function
-async function request<T>(url: string, config: RequestConfig = {}): Promise<T> {
+export async function request<T>(url: string, config: RequestConfig = {}): Promise<T> {
   const {
     params,
     timeout = 30000,
@@ -155,7 +151,18 @@ async function request<T>(url: string, config: RequestConfig = {}): Promise<T> {
 
   const env = getEnv();
   const baseUrl = env.VITE_API_URL.replace(/\/$/, '');
-  const fullUrl = new URL(url, baseUrl);
+  let resolvedUrl: string;
+  if (/^https?:\/\//i.test(url)) {
+    resolvedUrl = url;
+  } else {
+    const cleanUrl = url.startsWith('/') ? url : `/${url}`;
+    if (baseUrl.endsWith('/api') && cleanUrl.startsWith('/api/')) {
+      resolvedUrl = `${baseUrl}${cleanUrl.slice(4)}`;
+    } else {
+      resolvedUrl = `${baseUrl}${cleanUrl}`;
+    }
+  }
+  const fullUrl = new URL(resolvedUrl, typeof window !== 'undefined' ? window.location.origin : undefined);
 
   if (params) {
     Object.entries(params).forEach(([key, value]) => {
@@ -171,17 +178,17 @@ async function request<T>(url: string, config: RequestConfig = {}): Promise<T> {
     finalConfig = await interceptor(finalConfig);
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-  // Combine external signal with timeout signal
-  const signal = externalSignal
-    ? AbortSignal.any([externalSignal, controller.signal])
-    : controller.signal;
-
   let lastError: Error;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+    // Combine external signal with timeout signal
+    const signal = externalSignal
+      ? AbortSignal.any([externalSignal, controller.signal])
+      : controller.signal;
+
     try {
       const response = await fetch(fullUrl.toString(), {
         ...finalConfig,
@@ -255,7 +262,16 @@ export const api = {
 export function createQueryOptions<T>(key: readonly unknown[], url: string, config?: RequestConfig) {
   return {
     queryKey: key,
-    queryFn: () => api.get<T>(url, config),
+    queryFn: () => request<T>(url, config),
+  };
+}
+
+export function createQueryOptionsWithSelect<T, TSelected = T>(key: readonly unknown[], url: string, config?: RequestConfig & { select?: (data: T) => TSelected }) {
+  const { select, ...restConfig } = config || {};
+  return {
+    queryKey: key,
+    queryFn: () => api.get<T>(url, restConfig),
+    select: select,
   };
 }
 

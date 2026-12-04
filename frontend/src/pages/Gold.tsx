@@ -1,11 +1,14 @@
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useMemo, useEffect, useState } from 'react';
 import { Coins, RefreshCw, Calendar, BarChart2, AlertTriangle, ExternalLink, Settings, Zap, Filter } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/components/ui/cn';
+import { useQuery } from '@tanstack/react-query';
+import { queries } from '@/api/endpoints';
+import { MOCK_GOLD_PRICES } from '@/mocks/market';
 
 type CommodityType = 'gold' | 'silver' | 'crude' | 'naturalgas' | 'copper' | 'aluminium' | 'zinc' | 'lead' | 'nickel' | 'all';
 type Timeframe = '1D' | '1W' | '1M' | '3M' | '1Y';
@@ -28,171 +31,6 @@ interface Commodity {
   expiry: string;
   description: string;
 }
-
-const MOCK_COMMODITIES: Commodity[] = [
-  {
-    id: 'gold',
-    symbol: 'GOLD',
-    name: 'Gold (MCX)',
-    unit: '₹/10g',
-    price: 72850,
-    change: 420,
-    changePercent: 0.58,
-    high: 73100,
-    low: 72400,
-    open: 72500,
-    prevClose: 72430,
-    volume: 15800,
-    oi: 245000,
-    sparklineData: [],
-    expiry: '5 Dec 2024',
-    description: 'Safe-haven asset, inflation hedge. Central bank buying, geopolitical premium.',
-  },
-  {
-    id: 'silver',
-    symbol: 'SILVER',
-    name: 'Silver (MCX)',
-    unit: '₹/kg',
-    price: 89450,
-    change: -320,
-    changePercent: -0.36,
-    high: 90200,
-    low: 88900,
-    open: 89800,
-    prevClose: 89770,
-    volume: 22400,
-    oi: 185000,
-    sparklineData: [],
-    expiry: '5 Dec 2024',
-    description: 'Industrial + monetary metal. Solar, electronics demand. Gold/silver ratio watch.',
-  },
-  {
-    id: 'crude',
-    symbol: 'CRUDEOIL',
-    name: 'Crude Oil (MCX)',
-    unit: '₹/bbl',
-    price: 6485,
-    change: 85,
-    changePercent: 1.33,
-    high: 6520,
-    low: 6400,
-    open: 6420,
-    prevClose: 6400,
-    volume: 45600,
-    oi: 320000,
-    sparklineData: [],
-    expiry: '19 Nov 2024',
-    description: 'Energy benchmark. OPEC+ cuts, China demand, US inventory, geopolitical risk.',
-  },
-  {
-    id: 'naturalgas',
-    symbol: 'NATURALGAS',
-    name: 'Natural Gas (MCX)',
-    unit: '₹/MMBtu',
-    price: 285.5,
-    change: -8.2,
-    changePercent: -2.79,
-    high: 298.0,
-    low: 282.0,
-    open: 294.0,
-    prevClose: 293.7,
-    volume: 38200,
-    oi: 280000,
-    sparklineData: [],
-    expiry: '26 Nov 2024',
-    description: 'Power generation, fertilizer feedstock. Weather driven, storage reports key.',
-  },
-  {
-    id: 'copper',
-    symbol: 'COPPER',
-    name: 'Copper (MCX)',
-    unit: '₹/kg',
-    price: 842.5,
-    change: 12.3,
-    changePercent: 1.48,
-    high: 848.0,
-    low: 830.0,
-    open: 832.0,
-    prevClose: 830.2,
-    volume: 18500,
-    oi: 155000,
-    sparklineData: [],
-    expiry: '29 Nov 2024',
-    description: 'Dr. Copper - economic bellwether. EV, construction, grid infrastructure demand.',
-  },
-  {
-    id: 'aluminium',
-    symbol: 'ALUMINIUM',
-    name: 'Aluminium (MCX)',
-    unit: '₹/kg',
-    price: 248.5,
-    change: -1.2,
-    changePercent: -0.48,
-    high: 252.0,
-    low: 247.0,
-    open: 250.0,
-    prevClose: 249.7,
-    volume: 12400,
-    oi: 98000,
-    sparklineData: [],
-    expiry: '29 Nov 2024',
-    description: 'Lightweight metal. Auto, packaging, construction. China production caps.',
-  },
-  {
-    id: 'zinc',
-    symbol: 'ZINC',
-    name: 'Zinc (MCX)',
-    unit: '₹/kg',
-    price: 278.0,
-    change: 4.5,
-    changePercent: 1.65,
-    high: 280.0,
-    low: 273.0,
-    open: 274.0,
-    prevClose: 273.5,
-    volume: 9800,
-    oi: 75000,
-    sparklineData: [],
-    expiry: '29 Nov 2024',
-    description: 'Galvanizing steel. Infrastructure, auto. Mine supply constraints supportive.',
-  },
-  {
-    id: 'lead',
-    symbol: 'LEAD',
-    name: 'Lead (MCX)',
-    unit: '₹/kg',
-    price: 215.5,
-    change: 0.8,
-    changePercent: 0.37,
-    high: 218.0,
-    low: 213.0,
-    open: 215.0,
-    prevClose: 214.7,
-    volume: 6500,
-    oi: 42000,
-    sparklineData: [],
-    expiry: '29 Nov 2024',
-    description: 'Batteries, radiation shielding. Recycling rates high. Stable demand.',
-  },
-  {
-    id: 'nickel',
-    symbol: 'NICKEL',
-    name: 'Nickel (MCX)',
-    unit: '₹/kg',
-    price: 1485.0,
-    change: -25.0,
-    changePercent: -1.66,
-    high: 1520.0,
-    low: 1475.0,
-    open: 1510.0,
-    prevClose: 1510.0,
-    volume: 4200,
-    oi: 28000,
-    sparklineData: [],
-    expiry: '29 Nov 2024',
-    description: 'Stainless steel, EV batteries. Indonesian supply surge pressuring prices.',
-  },
-];
 
 const generateSparklineData = (basePrice: number, changePercent: number, points: number = 30): number[] => {
   const data: number[] = [];
@@ -256,41 +94,33 @@ const getChangeColor = (change: number): string => {
 };
 
 export function Gold() {
-  const [commodities, setCommodities] = useState<Commodity[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<CommodityType>('all');
   const [timeframe, setTimeframe] = useState<Timeframe>('1D');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 400));
-      const data = MOCK_COMMODITIES.map(c => ({
-        ...c,
-        sparklineData: generateSparklineData(c.price, c.changePercent),
-      }));
-      setCommodities(data);
-      setLastUpdated(new Date());
-    } catch {
-      setError('Failed to load commodity data. Please try again.');
-      setCommodities([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const { data: goldData = [], isLoading, error, refetch } = useQuery({
+    ...(queries.goldPrices() as unknown as { queryKey: readonly unknown[]; queryFn: () => Promise<GoldPrice[]> }),
+    placeholderData: MOCK_GOLD_PRICES,
+  });
 
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
-  
-  const filteredCommodities = useMemo(() => {
-    if (activeFilter === 'all') return commodities;
-    return commodities.filter(c => c.id === activeFilter);
-  }, [commodities, activeFilter]);
+  // Map API gold prices to local Commodity shape for UI rendering
+  const commodities: Commodity[] = goldData.map((p, i) => ({
+    id: p.symbol.toLowerCase() as CommodityType,
+    symbol: p.symbol,
+    name: p.name,
+    unit: p.unit,
+    price: p.price,
+    change: p.change,
+    changePercent: p.changePct,
+    high: p.price + Math.abs(p.change),
+    low: p.price - Math.abs(p.change),
+    open: p.price,
+    prevClose: p.price - p.change,
+    volume: 0,
+    oi: 0,
+    sparklineData: generateSparklineData(p.price, p.changePct),
+    expiry: '',
+    description: `${p.name} (MCX)`,
+  }));
 
   const advancers = commodities.filter(c => c.change > 0).length;
   const decliners = commodities.filter(c => c.change < 0).length;
@@ -318,12 +148,12 @@ export function Gold() {
             size="sm"
             className="w-32"
           />
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
+          <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isLoading}>
             <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
             Refresh
           </Button>
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+            Connected
           </span>
         </div>
       </div>
@@ -370,7 +200,7 @@ export function Gold() {
           <CardBody className="p-lg flex items-center gap-md">
             <AlertTriangle className="h-5 w-5 text-destructive flex-shrink-0" />
             <p className="text-sm text-destructive">{error}</p>
-            <Button variant="ghost" size="sm" onClick={fetchData} className="ml-auto">Retry</Button>
+            <Button variant="ghost" size="sm" onClick={() => refetch()} className="ml-auto">Retry</Button>
           </CardBody>
         </Card>
       )}

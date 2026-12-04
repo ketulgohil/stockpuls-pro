@@ -46,8 +46,8 @@ export const useAppStore = create<AppState>()(
       theme: 'dark',
       density: 'compact',
       reducedMotion: false,
-      wsStatus: 'connected',
-      wsLatency: 42,
+      wsStatus: 'disconnected',
+      wsLatency: 0,
 
       toggleSidebar: () =>
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),

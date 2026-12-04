@@ -76,6 +76,7 @@ export function usePaperTradingStore() {
   const cash = useCapitalStore((state) => state.cash);
   const initialCapital = useCapitalStore((state) => state.initialCapital);
   const capitalConfig = useCapitalStore((state) => state.capitalConfig);
+  const setCapitalConfig = useCapitalStore((state) => state.setCapitalConfig);
   const autoTradeConfig = useCapitalStore((state) => state.autoTradeConfig);
   const setAutoTradeConfig = useCapitalStore((state) => state.setAutoTradeConfig);
   const toggleAutoTrade = useCapitalStore((state) => state.toggleAutoTrade);
@@ -99,6 +100,7 @@ export function usePaperTradingStore() {
     cash,
     initialCapital,
     capitalConfig,
+    setCapitalConfig,
 
     // Orders
     orders,

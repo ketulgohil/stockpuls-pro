@@ -264,10 +264,10 @@ export function Watchlist() {
                                 <p className="text-sm font-medium text-foreground truncate max-w-[160px]">{item.name}</p>
                               </td>
                               <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(item.ltp)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: item.change >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>
+                              <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: item.change >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                                 {item.change >= 0 ? '+' : ''}{formatCurrency(item.change)}
                               </td>
-                              <td className="px-4 py-3 text-center font-mono text-sm font-bold" style={{ color: item.changePct >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>
+                              <td className="px-4 py-3 text-center font-mono text-sm font-bold" style={{ color: item.changePct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                                 {formatPercent(item.changePct)}
                               </td>
                               <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{item.volume}</td>
@@ -275,7 +275,7 @@ export function Watchlist() {
                                 {formatCurrency(item.high)} / {formatCurrency(item.low)}
                               </td>
                               <td className="px-4 py-3 text-center font-mono text-sm text-primary">{formatCurrency(item.vwap)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: item.rsi >= 70 ? 'hsl(var(--bearish))' : item.rsi <= 30 ? 'hsl(var(--bullish))' : 'hsl(var(--foreground))' }}>
+                              <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: item.rsi >= 70 ? 'var(--color-bearish)' : item.rsi <= 30 ? 'var(--color-bullish)' : 'var(--color-foreground)' }}>
                                 {item.rsi.toFixed(1)}
                               </td>
                               <td className="px-4 py-3 text-center">

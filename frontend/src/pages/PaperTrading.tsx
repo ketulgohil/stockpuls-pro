@@ -1,5 +1,5 @@
 
-import * as React from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import { useAppStore } from '@/stores/useAppStore';
 import { Tabs, TabList, TabTrigger, TabContent } from '@/components/ui/tabs';
 import { OrderTerminal } from '@/components/paper-trading/OrderTerminal';
@@ -23,16 +23,14 @@ const PAPER_TRADING_TABS = [
 ] as const;
 
 export function PaperTrading() {
-  const { activeSubTab, setActiveSubTab } = useAppStore();
-  const [activeTab, setActiveTab] = React.useState(activeSubTab['paper-trading'] || 'positions');
-
-  React.useEffect(() => {
-    setActiveTab(activeSubTab['paper-trading'] || 'positions');
-  }, [activeSubTab]);
+  const { subTab } = useParams<{ subTab?: string }>();
+  const navigate = useNavigate();
+  const { setActiveSubTab } = useAppStore();
+  const activeTab = subTab || 'positions';
 
   const handleTabChange = (tab: string) => {
-    setActiveTab(tab);
     setActiveSubTab('paper-trading', tab);
+    navigate(`/paper-trading/${tab}`);
   };
 
   return (

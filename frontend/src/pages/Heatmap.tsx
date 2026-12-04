@@ -1,11 +1,13 @@
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Grid, Loader2, Search, RefreshCw, ChevronDown, TrendingUp, TrendingDown } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/cn';
+import { useQuery } from '@tanstack/react-query';
+import { queries } from '@/api/endpoints';
 
 type HeatmapFilter = 'nifty50' | 'banknifty' | 'all';
 
@@ -89,35 +91,20 @@ const formatMarketCap = (cap: number): string => {
 };
 
 export function Heatmap() {
-  const [data, setData] = useState<HeatmapStock[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<HeatmapFilter>('nifty50');
   const [searchQuery, setSearchQuery] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [hoveredStock, setHoveredStock] = useState<HeatmapStock | null>(null);
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setData(MOCK_HEATMAP_DATA);
-      setLastUpdated(new Date());
-    } catch {
-      setError('Failed to load heatmap data. Please try again.');
-      setData([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const { data: heatmapResult, isLoading, error, refetch } = useQuery({
+    ...(queries.heatmap(activeFilter) as unknown as { queryKey: readonly unknown[]; queryFn: () => Promise<{ cells: HeatmapStock[] }> }),
+    placeholderData: { cells: MOCK_HEATMAP_DATA },
+    select: (data) => data.cells,
+  });
 
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+  const heatmapData: HeatmapStock[] = heatmapResult ?? [];
 
   const filteredData = useMemo(() => {
-    let result = [...data];
+    let result = [...heatmapData];
 
     if (activeFilter === 'nifty50') {
       result = result.filter(s => s.isNifty50);
@@ -159,12 +146,12 @@ export function Heatmap() {
           </p>
         </div>
         <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
+          <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isLoading}>
             <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
             Refresh
           </Button>
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+            Connected
           </span>
         </div>
       </div>
@@ -213,7 +200,7 @@ export function Heatmap() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
             <p className="text-sm text-destructive">{error}</p>
-            <Button variant="ghost" size="sm" onClick={fetchData} className="ml-auto">Retry</Button>
+            <Button variant="ghost" size="sm" onClick={() => refetch()} className="ml-auto">Retry</Button>
           </CardBody>
         </Card>
       )}

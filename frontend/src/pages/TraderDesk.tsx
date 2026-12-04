@@ -1,5 +1,6 @@
 
 import { useState, useCallback } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import { Compass, Search, Target, Flag, Zap, Scale, FileText, Clock, Building2, Users, Bell, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, TrendingUp, Shield } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -108,15 +109,18 @@ const formatNumber = (value: number): string => {
 };
 
 export function TraderDesk() {
-  const { activeSubTab, setActiveSubTab } = useAppStore();
-  const currentStepId = activeSubTab['traderdesk'] || 'step-1';
+  const { subTab } = useParams<{ subTab?: string }>();
+  const navigate = useNavigate();
+  const { setActiveSubTab } = useAppStore();
+  const currentStepId = subTab || 'step-1';
   const currentStep = STEPS.find((s) => s.id === currentStepId) || STEPS[0];
   const currentStepIndex = STEPS.findIndex(s => s.id === currentStepId);
   const [isLoading, setIsLoading] = useState(false);
 
   const handleStepChange = useCallback((stepId: string) => {
     setActiveSubTab('traderdesk', stepId);
-  }, [setActiveSubTab]);
+    navigate(`/traderdesk/${stepId}`);
+  }, [setActiveSubTab, navigate]);
 
   const handleNext = useCallback(() => {
     if (currentStepIndex < STEPS.length - 1) {
@@ -165,7 +169,7 @@ export function TraderDesk() {
                       <td className="px-4 py-3 font-semibold text-foreground font-mono">{stock.symbol}</td>
                       <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
                       <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(stock.price)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.change >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>{formatPercent(stock.change)}</td>
+                      <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.change >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(stock.change)}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="default" size="sm" className="text-[10px]">{stock.signal}</Badge>
                       </td>
@@ -460,8 +464,8 @@ export function TraderDesk() {
                       </td>
                       <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(trade.entry)}</td>
                       <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(trade.exit)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnl >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>{formatCurrency(trade.pnl)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnlPct >= 0 ? 'hsl(var(--bullish))' : 'hsl(var(--bearish))' }}>{formatPercent(trade.pnlPct)}</td>
+                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnl >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatCurrency(trade.pnl)}</td>
+                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnlPct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(trade.pnlPct)}</td>
                       <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{trade.duration}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="default" size="sm" className="text-[10px]">{trade.setup}</Badge>

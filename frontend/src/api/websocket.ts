@@ -4,6 +4,7 @@
  */
 
 import { getEnv } from './client';
+import { useAppStore } from '@/stores/useAppStore';
 
 // Message types
 export interface WSMessage {
@@ -234,6 +235,7 @@ class WebSocketManager {
         const sentTime = this.pendingPings.get(message.timestamp as number);
         if (sentTime) {
           const latency = Date.now() - sentTime;
+          useAppStore.getState().setWsLatency(latency);
           this.latencyHandlers.forEach((handler) => handler(latency));
           this.pendingPings.delete(message.timestamp as number);
         }
@@ -242,7 +244,7 @@ class WebSocketManager {
 
       // Route to specific subscription handlers
       if (message.symbol) {
-        const key = `subscribe:${message.symbol}:${(message as { timeframe?: string }).timeframe || ''}`;
+        const key = `subscribe:${message.symbol}:${(message as { timeframe?: string }).timeframe || ''}:${(message as { channel?: string }).channel || ''}`;
         const sub = this.subscriptions.get(key);
         if (sub?.handler) {
           sub.handler(message);
@@ -327,6 +329,7 @@ class WebSocketManager {
 
   private setStatus(status: WSStatus) {
     this.status = status;
+    useAppStore.getState().setWsStatus(status);
     this.statusHandlers.forEach((handler) => handler(status));
   }
 
@@ -411,8 +414,6 @@ export function useMarketWS(symbols: string[]) {
   const [quotes, setQuotes] = useState<Record<string, unknown>>({});
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocketManager | null>(null);
-  const symbolsRef = useRef(symbols);
-  symbolsRef.current = symbols;
 
   useEffect(() => {
     const ws = getMarketWS();
@@ -439,33 +440,15 @@ export function useMarketWS(symbols: string[]) {
 
     ws.connect().catch(console.error);
 
-    // Subscribe to symbols
-    const subs = symbolsRef.current.map((sym) =>
-      ws.subscribe({ type: 'subscribe', symbol: sym })
-    );
+    // Subscribe to symbols (deduplicated: subscriptions map keyed by full id prevents dup sends)
+    const subs = symbols.map((sym) => ws.subscribe({ type: 'subscribe', symbol: sym }));
 
     return () => {
       unsubStatus();
       unsubMessage();
       subs.forEach((id) => ws.unsubscribe(id));
     };
-  }, []);
-
-  // Resubscribe when symbols change
-  useEffect(() => {
-    const ws = wsRef.current;
-    if (!ws || !isConnected) return;
-
-    symbols.forEach((sym) => {
-      ws.subscribe({ type: 'subscribe', symbol: sym });
-    });
-
-    return () => {
-      symbols.forEach((sym) => {
-        ws.unsubscribe(`subscribe:${sym}::`);
-      });
-    };
-  }, [symbols, isConnected]);
+  }, [symbols]);
 
   return { quotes, isConnected };
 }
@@ -581,12 +564,12 @@ export function useSentinelWS() {
 
     ws.connect().catch(console.error);
 
-    ws.subscribe({ type: 'subscribe', channel: 'alerts' });
+    const subId = ws.subscribe({ type: 'subscribe', channel: 'alerts' });
 
     return () => {
       unsubStatus();
       unsubMessage();
-      ws.unsubscribe('subscribe:::alerts');
+      ws.unsubscribe(subId);
     };
   }, []);
 

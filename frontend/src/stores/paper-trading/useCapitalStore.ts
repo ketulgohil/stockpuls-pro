@@ -9,6 +9,8 @@ import { DEFAULT_CAPITAL_CONFIG, DEFAULT_AUTO_TRADE_CONFIG } from '@/mocks/confi
 import { useEquityStore } from './useEquityStore';
 import { usePositionsStore } from './usePositionsStore';
 import { useTradesStore } from './useTradesStore';
+import { useOrdersStore } from './useOrdersStore';
+import { useJournalStore } from './useJournalStore';
 
 interface CapitalState {
   // Cash & Capital
@@ -64,6 +66,10 @@ export const useCapitalStore = create<CapitalState>()(
         })),
 
       resetAccount: () => {
+        usePositionsStore.getState().clearPositions();
+        useOrdersStore.getState().clearOrders();
+        useTradesStore.getState().clearTrades();
+        useJournalStore.getState().clearJournal();
         useEquityStore.getState().resetEquityCurve(1000000);
         set({
           cash: 1000000,

@@ -1,11 +1,13 @@
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useMemo, useEffect, useState } from 'react';
 import { Layers, TrendingUp, TrendingDown, BarChart2, Search, RefreshCw } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/cn';
+import { useQuery } from '@tanstack/react-query';
+import { queries } from '@/api/endpoints';
 
 interface Sector {
   id: string;
@@ -194,30 +196,17 @@ const getPerformanceBg = (perf: number): string => {
 };
 
 export function Sectors() {
-  const [sectors, setSectors] = useState<Sector[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 400));
-      setSectors(MOCK_SECTORS);
-      setLastUpdated(new Date());
-    } catch {
-      setError('Failed to load sector data. Please try again.');
-      setSectors([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const { data: sectors = [], isLoading, error, refetch } = useQuery({
+    ...(queries.sectors() as unknown as { queryKey: readonly unknown[]; queryFn: () => Promise<Sector[]> }),
+    placeholderData: MOCK_SECTORS,
+  });
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    if (!isLoading && sectors.length > 0) setLastUpdated(new Date());
+  }, [sectors, isLoading]);
 
   const filteredSectors = useMemo(() => {
     let result = [...sectors];
@@ -251,7 +240,7 @@ export function Sectors() {
           </p>
         </div>
         <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
+          <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isLoading}>
             <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
             Refresh
           </Button>
@@ -291,8 +280,8 @@ export function Sectors() {
             <svg className="h-5 w-5 text-destructive flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
-            <p className="text-sm text-destructive">{error}</p>
-            <Button variant="ghost" size="sm" onClick={fetchData} className="ml-auto">Retry</Button>
+            <p className="text-sm text-destructive">{error ? error.message : 'Failed to load'}</p>
+            <Button variant="ghost" size="sm" onClick={() => refetch()} className="ml-auto">Retry</Button>
           </CardBody>
         </Card>
       )}

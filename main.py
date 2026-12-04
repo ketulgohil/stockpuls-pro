@@ -395,12 +395,112 @@ async def websocket_market(websocket: WebSocket):
     await websocket_live_prices(websocket)
 
 
-# ===== WebSocket Chart Data (alias for live-prices) =====
+# ===== WebSocket Chart Data (provides candlestick data) =====
+
+async def _fetch_candles(symbol: str, timeframe: str = "15m", limit: int = 500):
+    """Fetch historical candles for a symbol."""
+    try:
+        from core.upstox_data import get_stock_data
+        import pandas as pd
+
+        interval_map = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h", "1D": "1d", "1W": "1wk"}
+        interval = interval_map.get(timeframe, "15m")
+
+        df = await asyncio.to_thread(get_stock_data, symbol, "6mo", interval)
+        if df is None or df.empty:
+            return []
+
+        # Take the last `limit` candles
+        df = df.tail(limit)
+
+        candles = []
+        for ts, row in df.iterrows():
+            if isinstance(ts, str):
+                # Parse timestamp string back to unix time
+                ts_dt = pd.to_datetime(ts)
+            else:
+                ts_dt = ts
+
+            # Convert to unix timestamp (seconds)
+            unix_time = int(ts_dt.timestamp())
+
+            candles.append({
+                "time": unix_time,
+                "open": float(row["Open"]),
+                "high": float(row["High"]),
+                "low": float(row["Low"]),
+                "close": float(row["Close"]),
+                "volume": int(row["Volume"]),
+            })
+
+        return candles
+    except Exception as e:
+        print(f"Error fetching candles for {symbol}: {e}")
+        return []
+
 
 @app.websocket("/ws/chart")
 async def websocket_chart(websocket: WebSocket):
-    """Chart data WebSocket - alias for live-prices endpoint."""
-    await websocket_live_prices(websocket)
+    """Chart data WebSocket - provides candlestick data for charts."""
+    if not await ws_manager.connect(websocket):
+        return
+
+    symbol = "^NSEI"  # default
+    timeframe = "15m"
+
+    try:
+        # Wait for client's subscription message
+        try:
+            data = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+            params = json.loads(data)
+            symbol = params.get("symbol", "^NSEI")
+            timeframe = params.get("timeframe", "15m")
+        except asyncio.TimeoutError:
+            pass
+
+        # Send initial snapshot of historical candles
+        candles = await _fetch_candles(symbol, timeframe)
+        await websocket.send_text(json.dumps({
+            "type": "snapshot",
+            "symbol": symbol,
+            "data": candles,
+        }))
+
+        # Periodically send updates (in a real implementation, this would use live feed)
+        while True:
+            try:
+                data = await asyncio.wait_for(
+                    websocket.receive_text(), timeout=30.0
+                )
+                params = json.loads(data)
+                # Handle subscription changes
+                if params.get("symbol"):
+                    symbol = params["symbol"]
+                    timeframe = params.get("timeframe", timeframe)
+                    candles = await _fetch_candles(symbol, timeframe)
+                    await websocket.send_text(json.dumps({
+                        "type": "snapshot",
+                        "symbol": symbol,
+                        "data": candles,
+                    }))
+            except asyncio.TimeoutError:
+                # Send updated snapshot
+                candles = await _fetch_candles(symbol, timeframe)
+                if candles:
+                    await websocket.send_text(json.dumps({
+                        "type": "snapshot",
+                        "symbol": symbol,
+                        "data": candles,
+                    }))
+                continue
+            except (json.JSONDecodeError, TypeError):
+                continue
+
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)
+    except Exception as e:
+        print(f"Chart WebSocket error: {e}")
+        ws_manager.disconnect(websocket)
 
 
 @app.get("/api/options/chain")

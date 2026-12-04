@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { PositionStateBadge, TradeModeBadge } from '@/features/trading/tradeLabels';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
@@ -47,12 +48,12 @@ export function PositionsTable() {
         return;
       }
       closePosition(pendingClose.symbol, mark);
-      setCloseFeedback({ error: false, message: `${pendingClose.symbol} paper position closed at ${formatQuotePrice(mark)}.` });
+      setCloseFeedback({ error: false, message: `${formatStockSymbol(pendingClose.symbol)} paper position closed at ${formatQuotePrice(mark)}.` });
     }
   };
 
   const columns: Column<typeof positions[0]>[] = [
-    { key: 'symbol', header: 'Symbol', width: 100, render: (pos) => <span className="font-semibold font-mono text-foreground">{pos.symbol}</span> },
+    { key: 'symbol', header: 'Symbol', width: 100, render: (pos) => <span className="font-semibold font-mono text-foreground">{formatStockSymbol(pos.symbol)}</span> },
     { key: 'name', header: 'Name', width: 180, render: (pos) => <span className="text-sm truncate max-w-[160px] text-muted-foreground">{pos.name}</span> },
     { key: 'type', header: 'Type', width: 70, render: (pos) => (
       <Badge variant={pos.type === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{pos.type}</Badge>
@@ -67,11 +68,11 @@ export function PositionsTable() {
     { key: 'actions', header: 'Actions', width: 112, render: (pos) => (
       <div className="flex items-center gap-1">
         <Button asChild size="icon" variant="ghost" className="h-8 w-8">
-          <Link to={`/chart?${new URLSearchParams({ symbol: pos.symbol, paperRisk: pos.id })}`} aria-label={`Measure risk and reward for ${pos.symbol}`}>
+          <Link to={`/chart?${new URLSearchParams({ symbol: pos.symbol, paperRisk: pos.id })}`} aria-label={`Measure risk and reward for ${formatStockSymbol(pos.symbol)}`}>
             <Activity className="h-4 w-4" aria-hidden="true" />
           </Link>
         </Button>
-        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:bg-destructive/10" disabled={quotes.isError || !Number.isFinite(pos.currentPrice)} onClick={() => handleClose(pos)} aria-label={`Close ${pos.symbol} position`}>
+        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:bg-destructive/10" disabled={quotes.isError || !Number.isFinite(pos.currentPrice)} onClick={() => handleClose(pos)} aria-label={`Close ${formatStockSymbol(pos.symbol)} position`}>
           <X className="h-3.5 w-3.5" />
         </Button>
       </div>
@@ -127,7 +128,7 @@ export function PositionsTable() {
       </CardBody>
       <ConfirmDialog
         open={pendingClose !== null}
-        title={pendingClose ? `Close ${pendingClose.symbol} paper position?` : 'Close paper position?'}
+        title={pendingClose ? `Close ${formatStockSymbol(pendingClose.symbol)} paper position?` : 'Close paper position?'}
         description={
           pendingClose
             ? `This will exit the ${pendingClose.type} position of ${formatNumber(pendingClose.quantity)} shares using the latest available quote.`

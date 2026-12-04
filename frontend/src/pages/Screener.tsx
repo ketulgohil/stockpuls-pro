@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
 import { formatResearchVolume } from '@/features/research/format';
 import '@/features/research/research.css';
@@ -7,6 +8,7 @@ import { Search, Filter, Clock, X } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Table, TableHeader, TableRow, TableCell } from '@/components/ui/table';
 import { VirtualizedTable, type Column } from '@/components/ui/virtualized-table';
 import { cn } from '@/components/ui/cn';
@@ -148,26 +150,26 @@ export function Screener() {
 
   const columns = useMemo<Column<StockData>[]>(
     () => [
-      { key: 'symbol', header: 'Symbol', width: 120, align: 'left', render: (item) => (
-        <span className="font-semibold text-foreground">{item.symbol}</span>
+      { key: 'symbol', header: 'Symbol', width: 220, align: 'left', render: (item) => (
+        <span className="font-semibold text-foreground">{formatStockSymbol(item.symbol)}</span>
       )},
-      { key: 'ltp', header: 'Last price', width: 120, align: 'right', render: (item) => (
+      { key: 'ltp', header: 'Last price', width: 220, align: 'right', render: (item) => (
         <span className="font-mono text-foreground">{formatQuotePrice(item.ltp)}</span>
       )},
-      { key: 'changePercent', header: 'Change %', width: 120, align: 'right', render: (item) => (
+      { key: 'changePercent', header: 'Change %', width: 200, align: 'right', render: (item) => (
         <span className={cn('font-mono font-semibold', item.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
           {formatQuoteChange(item.changePercent)}
         </span>
       )},
-      { key: 'volume', header: 'Volume', width: 140, align: 'right', render: (item) => (
+      { key: 'volume', header: 'Volume', width: 180, align: 'right', render: (item) => (
         <span className="font-mono text-muted-foreground">{formatResearchVolume(item.volume)}</span>
       )},
-      { key: 'signal', header: 'Signal', width: 120, align: 'center', render: (item) => (
+      { key: 'signal', header: 'Signal', width: 200, align: 'center', render: (item) => (
         <Badge variant={getSignalVariant(item.signal)} size="sm" dot>
           {item.signal}
         </Badge>
       )},
-      { key: 'sector', header: 'Sector', width: 180, align: 'left', render: (item) => (
+      { key: 'sector', header: 'Sector', width: 200, align: 'left', render: (item) => (
         <span className="text-sm text-muted-foreground hidden md:block">{item.sector}</span>
       )},
     ],
@@ -245,13 +247,13 @@ export function Screener() {
             <div className="relative">
               <label htmlFor="symbol-search" className="sr-only">Symbol Search</label>
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              <input
+              <Input
                 id="symbol-search"
                 type="text"
-                placeholder="Search symbol..."
+                placeholder="Search symbol…"
                 value={filters.symbol}
                 onChange={(e) => handleFilterChange('symbol', e.target.value)}
-                className="input-base pl-10"
+                className="pl-10"
                 aria-label="Search by symbol"
               />
             </div>
@@ -384,7 +386,7 @@ export function Screener() {
                 <tbody>
                   {sortedData.map((stock) => (
                     <TableRow key={stock.symbol} hover>
-                      <TableCell className="font-semibold text-foreground px-lg py-md">{stock.symbol}</TableCell>
+                      <TableCell className="font-semibold text-foreground px-lg py-md">{formatStockSymbol(stock.symbol)}</TableCell>
                       <TableCell className="font-mono text-foreground text-right px-lg py-md">{formatQuotePrice(stock.ltp)}</TableCell>
                       <TableCell className={cn('font-mono font-semibold text-right px-lg py-md', stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
                         {formatQuoteChange(stock.changePercent)}

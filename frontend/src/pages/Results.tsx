@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { FeedStatus } from '@/features/feeds/FeedEntry';
 import '@/features/feeds/feeds.css';
 import { ResearchSortHeader, ResearchTableRegion } from '@/features/research/researchTable';
@@ -622,7 +623,7 @@ export function Results() {
                         <tr key={result.id} className={cn(index % 2 === 0 ? 'bg-muted/20' : '', result.status === 'upcoming' && 'bg-info/5')}>
                           <td className="px-4 py-3">
                             <div>
-                              <p className="font-semibold font-mono text-foreground">{result.symbol}</p>
+                              <p className="font-semibold font-mono text-foreground">{formatStockSymbol(result.symbol)}</p>
                               <p className="text-xs text-muted-foreground truncate max-w-[180px]">{result.company}</p>
                             </div>
                           </td>

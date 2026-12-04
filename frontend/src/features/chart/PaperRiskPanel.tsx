@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { useState } from 'react';
 import type { Position } from '@/api/endpoints';
 import { Button } from '@/components/ui/button';
@@ -35,7 +36,7 @@ export function PaperRiskPanel({ positions, drawing, initialPositionId, onSave, 
             <label className="grid gap-1">Paper position
               <select className="rounded border bg-card px-2 py-1" value={position ? positionId : ''} onChange={event => setPositionId(event.target.value)}>
                 <option value="" disabled>Select a paper position</option>
-                {positions.map(item => <option key={item.id} value={item.id}>{item.symbol} · {item.type} · {item.quantity} shares</option>)}
+                {positions.map(item => <option key={item.id} value={item.id}>{formatStockSymbol(item.symbol)} · {item.type} · {item.quantity} shares</option>)}
               </select>
             </label>
             <label className="grid gap-1">Target price

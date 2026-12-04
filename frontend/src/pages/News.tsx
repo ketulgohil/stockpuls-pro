@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { FeedEntry, FeedStatus, FeedTime, formatFeedTime } from '@/features/feeds/FeedEntry';
 import '@/features/feeds/feeds.css';
 
@@ -369,7 +370,7 @@ function NewsCard({ news, sample }: { news: NewsItem; sample: boolean }) {
   const sentiment = SENTIMENT_COLORS[news.sentiment];
   return (
     <FeedEntry
-      instrument={news.symbols.length ? news.symbols.slice(0, 3).join(', ') : undefined}
+      instrument={news.symbols.length ? news.symbols.slice(0, 3).map(formatStockSymbol).join(', ') : undefined}
       title={news.headline}
       reason={news.summary}
       metadata={<>

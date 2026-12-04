@@ -1,6 +1,7 @@
 import '@/features/trading/trading.css';
 import { TradeModeBadge } from '@/features/trading/tradeLabels';
 
+import { useLayoutEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAppStore } from '@/stores/useAppStore';
 import { Tabs, TabList, TabTrigger, TabContent } from '@/components/ui/tabs';
@@ -28,6 +29,17 @@ export function PaperTrading() {
   const navigate = useNavigate();
   const { setActiveSubTab } = useAppStore();
   const activeTab = subTab || 'positions';
+  const tabList = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const list = tabList.current;
+    const tab = list?.querySelector('[aria-selected="true"]');
+    if (!list || !tab) return;
+    const viewport = list.getBoundingClientRect();
+    const selected = tab.getBoundingClientRect();
+    if (selected.left < viewport.left) list.scrollLeft += selected.left - viewport.left;
+    else if (selected.right > viewport.right) list.scrollLeft += selected.right - viewport.right;
+  }, [activeTab]);
 
   const handleTabChange = (tab: string) => {
     setActiveSubTab('paper-trading', tab);
@@ -55,7 +67,8 @@ export function PaperTrading() {
       {/* Tabs */}
       <Tabs value={activeTab} onValueChange={handleTabChange} className="flex-1 min-h-0 flex flex-col">
         <TabList
-          className="tabs-list shrink-0 w-full sm:w-fit mx-auto sm:mx-0 mb-4"
+          ref={tabList}
+          className="tabs-list paper-trading-tabs mb-4 w-full min-w-0 max-w-full shrink-0 overflow-x-auto sm:w-fit"
           role="tablist"
           aria-label="Paper trading sections"
         >
@@ -63,7 +76,7 @@ export function PaperTrading() {
             <TabTrigger
               key={tab.id}
               value={tab.id}
-              className="tabs-trigger px-3 py-1.5 text-xs font-medium gap-1.5"
+              className="tabs-trigger shrink-0 gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs font-medium"
               role="tab"
             >
               <tab.icon className="h-3.5 w-3.5" aria-hidden="true" />

@@ -28,7 +28,7 @@
 }
 
 .research-table :is(th, td) {
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .research-table :is(th, td):first-child {

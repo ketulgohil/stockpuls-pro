@@ -241,8 +241,8 @@ export function AppShell({ children }: AppShellProps) {
           'flex-1 min-w-0 flex flex-col duration-base outline-none',
           chartRoute ? 'transition-[margin]' : 'transition-[padding]',
           chartRoute
-            ? navCollapsed ? 'lg:ml-16' : 'lg:ml-64'
-            : navCollapsed ? 'lg:pl-16' : 'lg:pl-64',
+            ? navCollapsed ? 'lg:ml-14' : 'lg:ml-64'
+            : navCollapsed ? 'lg:pl-14' : 'lg:pl-64',
           chartRoute ? 'p-0' : density === 'compact' ? 'p-3 md:p-4' : 'p-4 md:p-6'
         )}
         role="main"

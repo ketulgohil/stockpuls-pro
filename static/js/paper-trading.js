@@ -295,7 +295,7 @@ const PaperTradingPage = {
 
             return `
                 <tr data-pos-id="${p.position_id || p.id}">
-                    <td><a href="#" class="upx-symbol" data-chart-symbol="${p.symbol}">${(p.symbol || '').replace('.NS', '')}</a></td>
+                    <td><a href="#" class="upx-symbol" data-chart-symbol="${p.symbol}">${displayNseSymbol(p.symbol)}</a></td>
                     <td>${p.quantity}</td>
                     <td>₹${(p.entry_price || 0).toFixed(2)}</td>
                     <td>₹${ltp.toFixed(2)}</td>
@@ -345,18 +345,24 @@ const PaperTradingPage = {
     async loadAnalytics() {
         const data = await this.api('/analytics');
         // KPIs
-        document.getElementById('ptWinRate')?.textContent = data.win_rate + '%';
-        document.getElementById('ptProfitFactor')?.textContent = data.profit_factor === 'inf' ? '∞' : data.profit_factor;
-        document.getElementById('ptExpectancy')?.textContent = '₹' + data.expectancy.toLocaleString('en-IN');
-        document.getElementById('ptMaxDD')?.textContent = data.max_drawdown_pct + '%';
-        document.getElementById('ptSharpe')?.textContent = data.sharpe_ratio;
-        document.getElementById('ptTotalTrades')?.textContent = data.total_trades;
-        document.getElementById('ptAvgWin')?.textContent = '₹' + data.avg_win.toLocaleString('en-IN');
-        document.getElementById('ptAvgLoss')?.textContent = '₹' + data.avg_loss.toLocaleString('en-IN');
-        document.getElementById('ptRiskReward')?.textContent = data.risk_reward_ratio === 'inf' ? '∞' : data.risk_reward_ratio;
-        document.getElementById('ptAvgHold')?.textContent = data.avg_holding_days + 'd';
-        document.getElementById('ptBestTrade')?.textContent = '₹' + data.best_trade.toLocaleString('en-IN');
-        document.getElementById('ptWorstTrade')?.textContent = '₹' + data.worst_trade.toLocaleString('en-IN');
+        const values = {
+            ptWinRate: data.win_rate + '%',
+            ptProfitFactor: data.profit_factor === 'inf' ? '∞' : data.profit_factor,
+            ptExpectancy: '₹' + data.expectancy.toLocaleString('en-IN'),
+            ptMaxDD: data.max_drawdown_pct + '%',
+            ptSharpe: data.sharpe_ratio,
+            ptTotalTrades: data.total_trades,
+            ptAvgWin: '₹' + data.avg_win.toLocaleString('en-IN'),
+            ptAvgLoss: '₹' + data.avg_loss.toLocaleString('en-IN'),
+            ptRiskReward: data.risk_reward_ratio === 'inf' ? '∞' : data.risk_reward_ratio,
+            ptAvgHold: data.avg_holding_days + 'd',
+            ptBestTrade: '₹' + data.best_trade.toLocaleString('en-IN'),
+            ptWorstTrade: '₹' + data.worst_trade.toLocaleString('en-IN'),
+        };
+        for (const [id, value] of Object.entries(values)) {
+            const element = document.getElementById(id);
+            if (element) element.textContent = value;
+        }
 
         // Color coding
         const winRateEl = document.getElementById('ptWinRate');
@@ -387,7 +393,7 @@ const PaperTradingPage = {
         tbody.innerHTML = data.entries.map(e => `
             <tr>
                 <td>${e.timestamp.split('T')[0]}</td>
-                <td>${e.symbol}</td>
+                <td>${displayNseSymbol(e.symbol)}</td>
                 <td><span class="pt-badge pt-badge-${e.side.toLowerCase()}">${e.side}</span></td>
                 <td>${e.quantity}</td>
                 <td>₹${e.price.toFixed(2)}</td>
@@ -503,7 +509,7 @@ const PaperTradingPage = {
         showLoading();
         try {
             await this.api('/order', 'POST', { symbol, quantity, stop_loss, target });
-            showToast(`Buy order placed for ${symbol}`, 'success');
+            showToast(`Buy order placed for ${displayNseSymbol(symbol)}`, 'success');
             document.getElementById('ptOrderForm').reset();
             await this.loadAll();
         } catch (e) {

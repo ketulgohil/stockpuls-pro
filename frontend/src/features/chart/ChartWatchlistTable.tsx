@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { chartWatchlistExchange, exchangeSessionState, quoteDisplayState, type ExchangeSchedule } from './sessions';
 import { FeedTime } from '@/features/feeds/FeedEntry';
 import { chartInstrumentKey } from './workspace';
@@ -115,9 +116,9 @@ export function ChartWatchlistTable({
                 <th scope="row" className="px-2 py-1 font-normal">
                   <button type="button" className="text-left focus-visible:outline focus-visible:outline-primary"
                     aria-current={selected ? 'true' : undefined} onClick={() => onSelect(symbol)}>
-                    <span className="block font-mono font-semibold">{symbol}</span>
+                    <span className="block font-mono font-semibold">{formatStockSymbol(symbol)}</span>
                     <span className="block text-muted-foreground">{status}</span>
-                  {name && <span className="block max-w-36 truncate text-muted-foreground" title={name}>{name}</span>}
+                  {name && <span className="block max-w-36 truncate text-muted-foreground" title={formatStockSymbol(name)}>{formatStockSymbol(name)}</span>}
                   </button>
                 </th>
                 <td className="whitespace-nowrap px-2 text-right font-mono tabular-nums">{formatQuotePrice(quote?.price)}</td>
@@ -137,11 +138,11 @@ export function ChartWatchlistTable({
                 </td>}
                 <td className="whitespace-nowrap px-1">
                   <details>
-                    <summary aria-label={`Actions for ${symbol}`} className="cursor-pointer px-2 py-2">More</summary>
+                    <summary aria-label={`Actions for ${formatStockSymbol(symbol)}`} className="cursor-pointer px-2 py-2">More</summary>
                     <div className="flex flex-col items-start">
-                  <Button size="sm" variant="ghost" aria-label={`Details for ${symbol}`} onClick={() => onDetails(symbol)}>Details</Button>
-                  <Button size="sm" variant="ghost" aria-label={`Create alert for ${symbol}`} disabled={!canAlert} onClick={() => onAlert(symbol, quote?.price ?? 0)}>Alert</Button>
-                  {onRemove && <Button size="sm" variant="ghost" aria-label={`Remove ${symbol} from watchlist`} disabled={removeDisabled} onClick={() => onRemove(symbol)}>Remove</Button>}
+                  <Button size="sm" variant="ghost" aria-label={`Details for ${formatStockSymbol(symbol)}`} onClick={() => onDetails(symbol)}>Details</Button>
+                  <Button size="sm" variant="ghost" aria-label={`Create alert for ${formatStockSymbol(symbol)}`} disabled={!canAlert} onClick={() => onAlert(symbol, quote?.price ?? 0)}>Alert</Button>
+                  {onRemove && <Button size="sm" variant="ghost" aria-label={`Remove ${formatStockSymbol(symbol)} from watchlist`} disabled={removeDisabled} onClick={() => onRemove(symbol)}>Remove</Button>}
                     </div>
                   </details>
                 </td>

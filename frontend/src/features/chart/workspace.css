@@ -117,7 +117,7 @@
   .chart-instrument input { font-size: 16px; }
   .chart-feed { flex-basis: 100%; margin: 0; }
   :is(.chart-header, .chart-body, .chart-footer) :is(button, select) { min-height: 44px; }
-  .chart-commands button[aria-label], .chart-draw-tools button[aria-label] { min-width: 44px; }
+  .chart-commands button[aria-label], .chart-draw-tools button[aria-label], .chart-draw-tools select { min-width: 44px; }
   .chart-commands { gap: 2px; }
   .chart-canvas { min-height: clamp(320px, 54dvh, 600px); }
 }

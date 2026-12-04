@@ -1,7 +1,7 @@
 import '@/features/research/research.css';
 
 import { useState, useCallback } from 'react';
-import { Calculator, Target, DollarSign, TrendingUp, TrendingDown, RefreshCw, AlertTriangle, CheckCircle, Settings } from 'lucide-react';
+import { Calculator, Target, IndianRupee, TrendingUp, TrendingDown, RefreshCw, AlertTriangle, CheckCircle, Settings } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -144,7 +144,7 @@ export function Calculators() {
     const { price, quantity, leverage, marginPercent } = marginRequiredInput;
     const contractValue = price * quantity;
     const marginRequired = contractValue * (marginPercent / 100);
-    const effectiveLeverage = contractValue / marginRequired;
+    const effectiveLeverage = marginRequired > 0 ? contractValue / marginRequired : 0;
     const availableMargin = marginRequired * leverage;
     const maxQuantity = Math.floor(availableMargin / price);
 
@@ -212,7 +212,7 @@ export function Calculators() {
   const calculators: { type: CalculatorType; title: string; description: string; icon: typeof Calculator; color: string }[] = [
     { type: 'position_size', title: 'Position Size Calculator', description: 'Calculate optimal position size based on account risk', icon: Target, color: 'text-bullish' },
     { type: 'risk_per_trade', title: 'Risk Per Trade', description: 'Determine risk amount for a given position size', icon: AlertTriangle, color: 'text-warning' },
-    { type: 'margin_required', title: 'Margin Required', description: 'Calculate margin needed for leveraged positions', icon: DollarSign, color: 'text-info' },
+    { type: 'margin_required', title: 'Margin Required', description: 'Calculate margin needed for leveraged positions', icon: IndianRupee, color: 'text-info' },
     { type: 'pnl_calculator', title: 'P&L Calculator', description: 'Complete P&L with all charges (brokerage, STT, taxes)', icon: TrendingUp, color: 'text-primary' },
   ];
 
@@ -229,7 +229,7 @@ export function Calculators() {
               step="10000"
               min="10000"
               placeholder="1000000"
-              Icon={DollarSign}
+              Icon={IndianRupee}
             />
             <CalculatorInput
               label="Risk per Trade (%)"
@@ -276,7 +276,7 @@ export function Calculators() {
               step="10000"
               min="10000"
               placeholder="1000000"
-              Icon={DollarSign}
+              Icon={IndianRupee}
             />
             <CalculatorInput
               label="Position Size (Shares)"
@@ -322,7 +322,7 @@ export function Calculators() {
               step="0.05"
               min="0.01"
               placeholder="2500"
-              Icon={DollarSign}
+              Icon={IndianRupee}
             />
             <CalculatorInput
               label="Quantity"
@@ -411,7 +411,7 @@ export function Calculators() {
               step="1"
               min="0"
               placeholder="20"
-              Icon={DollarSign}
+              Icon={IndianRupee}
             />
             <CalculatorInput
               label="STT (%)"
@@ -591,7 +591,7 @@ function CalculatorInput({ label, type, value, onChange, step, min, max, placeho
   min?: string | number;
   max?: string | number;
   placeholder?: string;
-  Icon?: typeof DollarSign;
+  Icon?: typeof IndianRupee;
 }) {
   return (
     <div className="space-y-sm">

@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { FeedStatus } from '@/features/feeds/FeedEntry';
@@ -197,7 +198,7 @@ const MOCK_SIPS: SIP[] = [
     nextDate: '2024-12-01',
     units: 890.25,
     nav: 145.80,
-    currentValue: 12_98_000,
+    currentValue: 65_63_000,
     totalInvested: 58_50_000,
     returns: 7_13_000,
     returnsPercent: 12.2,
@@ -738,7 +739,7 @@ export function Invest() {
                       </td>
                       <td className="px-4 py-3">
                         <p className="font-medium text-foreground truncate max-w-[180px]">{inv.name}</p>
-                        <p className="text-xs font-mono text-muted-foreground">{inv.symbol}</p>
+                        <p className="text-xs font-mono text-muted-foreground">{formatStockSymbol(inv.symbol)}</p>
                       </td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="default" size="sm" className={cn('text-[10px]', getCategoryColor(inv.category))}>

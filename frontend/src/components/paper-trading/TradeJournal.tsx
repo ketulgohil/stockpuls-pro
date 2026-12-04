@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 
 import * as React from 'react';
 import { useForm, Controller } from 'react-hook-form';
@@ -143,7 +144,7 @@ export function TradeJournal() {
     { value: '', label: 'No trade linked' },
     ...closedTrades.map(trade => ({
       value: trade.id,
-      label: `${trade.symbol} - ${trade.side} ${formatNumber(trade.quantity)} @ ₹${trade.entryPrice} → ₹${trade.exitPrice} (${trade.pnl >= 0 ? '+' : ''}{formatCurrency(trade.pnl)})`,
+      label: `${formatStockSymbol(trade.symbol)} - ${trade.side} ${formatNumber(trade.quantity)} @ ₹${trade.entryPrice} → ₹${trade.exitPrice} (${trade.pnl >= 0 ? '+' : ''}{formatCurrency(trade.pnl)})`,
     })),
   ];
 
@@ -159,7 +160,7 @@ export function TradeJournal() {
 
   const columns: Column<typeof journalEntries[0]>[] = [
     { key: 'date', header: 'Date', width: 110, render: (entry) => <span className="text-sm font-mono text-muted-foreground">{formatDate(entry.date)}</span> },
-    { key: 'symbol', header: 'Symbol', width: 90, render: (entry) => <span className="font-semibold font-mono text-foreground">{entry.symbol}</span> },
+    { key: 'symbol', header: 'Symbol', width: 90, render: (entry) => <span className="font-semibold font-mono text-foreground">{formatStockSymbol(entry.symbol)}</span> },
     { key: 'rating', header: 'Rating', width: 80, render: (entry) => (
       <div className="flex items-center gap-1">
         {[...Array(5)].map((_, i) => (

@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
 import { useState, useMemo } from 'react';
@@ -229,9 +230,9 @@ export function Watchlist() {
                           const activeAlerts = item.alerts.filter(a => a.enabled).length;
                           return (
                             <tr key={item.id} className={cn(index % 2 === 0 ? 'bg-muted/20' : '', item.signal === 'STRONG BUY' && 'bg-bullish/5')}>
-                              <td className="px-4 py-3 font-semibold text-foreground font-mono">{item.symbol}</td>
+                              <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(item.symbol)}</td>
                               <td className="px-4 py-3">
-                                <p className="text-sm font-medium text-foreground truncate max-w-[160px]">{item.name}</p>
+                                <p className="text-sm font-medium text-foreground truncate max-w-[160px]">{formatStockSymbol(item.name)}</p>
                               </td>
                               <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quote?.price)}</td>
                               <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quote?.change ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>

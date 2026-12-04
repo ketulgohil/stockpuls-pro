@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FeedEntry, FeedStatus, FeedTime, formatFeedTime } from '@/features/feeds/FeedEntry';
 import '@/features/feeds/feeds.css';
@@ -553,7 +554,7 @@ export function Sentinel() {
                             {alert.investigationId && <Button variant="ghost" size="sm" asChild>
                               <Link to={`/sentinel?investigation=${alert.investigationId}`}>Open investigation</Link>
                             </Button>}
-                            <Button id={`dismiss-${alert.id}`} variant="ghost" size="sm" aria-label={`Dismiss ${alert.symbol ?? 'sample'} alert`}
+                            <Button id={`dismiss-${alert.id}`} variant="ghost" size="sm" aria-label={`Dismiss ${formatStockSymbol(alert.symbol ?? 'sample')} alert`}
                               onClick={() => handleDismissAlert(alert.id)}><Trash2 aria-hidden="true" /> Dismiss</Button>
                           </>}
                         />;

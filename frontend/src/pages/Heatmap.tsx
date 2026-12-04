@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { formatResearchMarketCap, formatResearchPriceChange, formatResearchVolume } from '@/features/research/format';
 import '@/features/research/research.css';
@@ -315,12 +316,12 @@ export function Heatmap() {
                         className="flex min-h-24 min-w-0 flex-auto flex-col items-start gap-1 rounded-md border border-border p-2.5 text-left"
                         style={{ flexBasis: `${width}px`, background: bandBackground(changeBand(stock.changePercent)) }}
                         aria-haspopup="dialog"
-                        aria-label={`${stock.symbol}, ${formatQuoteChange(stock.changePercent)}, ${formatQuotePrice(stock.price)}`}
+                        aria-label={`${formatStockSymbol(stock.symbol)}, ${formatQuoteChange(stock.changePercent)}, ${formatQuotePrice(stock.price)}`}
                         onClick={event => {
                           selectedTile.current = event.currentTarget;
                           setSelectedSymbol(stock.symbol);
                         }}>
-                        <span className="w-full truncate font-mono text-sm font-semibold">{stock.symbol}</span>
+                        <span className="w-full truncate font-mono text-sm font-semibold">{formatStockSymbol(stock.symbol)}</span>
                         <span className="text-xs">{stock.sector}</span>
                         <span className="mt-auto flex w-full flex-wrap items-baseline justify-between gap-x-2">
                           <span className="text-sm font-semibold">{formatQuoteChange(stock.changePercent)}</span>
@@ -341,7 +342,7 @@ export function Heatmap() {
                       <CardBody className="p-md space-y-sm">
                         <div className="flex items-center justify-between">
                           <div>
-                            <h3 id="heatmap-stock-title" className="font-bold font-mono text-lg">{selectedStock.symbol}</h3>
+                            <h3 id="heatmap-stock-title" className="font-bold font-mono text-lg">{formatStockSymbol(selectedStock.symbol)}</h3>
                             <span className="text-xs text-muted-foreground ml-2">{selectedStock.name}</span>
                           </div>
                           <Button variant="ghost" size="icon" aria-label="Close stock details" onClick={dismissStockDetails}>

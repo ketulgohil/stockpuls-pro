@@ -18,7 +18,7 @@ interface SidebarProps {
   onOpenSettings?: () => void;
 }
 
-const collapseTransitions = 'transition-[width,padding] duration-base ease-out';
+const collapseTransitions = 'transition-[width,padding,margin] duration-base ease-out';
 
 // Memoized NavItem component
 interface NavItemProps {
@@ -56,20 +56,25 @@ const NavItem = memo(function NavItem({
 
   const handleClick = () => onClick(item.id);
 
+  const containerClasses = cn(
+    'relative w-full flex items-center transition-all duration-base',
+    sidebarCollapsed && !isMobile
+      ? 'justify-center h-10 w-10 mx-auto rounded-xl'
+      : 'gap-3 rounded-lg px-3 py-2.5',
+    'text-sm font-medium',
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+    active ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+    !sidebarCollapsed && density === 'comfortable' && 'py-3',
+  );
+
   return (
     <div key={item.id} className="w-full">
       <Tooltip content={tooltipContent} side="right" delayDuration={200}>
         {hasSubTabs ? (
           <div
             onClick={handleClick}
-            className={cn(
-              'relative w-full flex items-center gap-3 rounded-lg px-3 py-2.5',
-              'text-sm font-medium transition-colors',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-              active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-              density === 'comfortable' && 'py-3',
-            )}
-            style={{ paddingLeft: level === 1 ? '12px' : undefined }}
+            className={containerClasses}
+            style={{ paddingLeft: !sidebarCollapsed && level === 1 ? '12px' : undefined }}
             role="button"
             tabIndex={0}
             aria-current={active ? 'page' : undefined}
@@ -105,14 +110,8 @@ const NavItem = memo(function NavItem({
           <NavLink
             to={item.path}
             onClick={handleClick}
-            className={cn(
-              'relative w-full flex items-center gap-3 rounded-lg px-3 py-2.5',
-              'text-sm font-medium transition-colors',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-              active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-              density === 'comfortable' && 'py-3',
-            )}
-            style={{ paddingLeft: level === 1 ? '12px' : undefined }}
+            className={containerClasses}
+            style={{ paddingLeft: !sidebarCollapsed && level === 1 ? '12px' : undefined }}
             aria-current={active ? 'page' : undefined}
           >
             <item.icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
@@ -201,36 +200,43 @@ const Category = memo(function Category({
   isSubTabActive,
 }: CategoryProps) {
   return (
-    <div key={category.key} className="space-y-1">
+    <div key={category.key} className="space-y-1 py-1">
       {!sidebarCollapsed && !isMobile && (
         <h3 className="px-3 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground animate-in fade-in duration-fast">
           {category.label}
         </h3>
       )}
-      {category.items.map((item) => {
-        const active = isActive(item.path);
-        const subTabs = getSubTabs(item.id);
-        const hasSubTabs = subTabs.length > 0;
-        const shouldRenderSubTabs = hasSubTabs && active && !sidebarCollapsed && !isMobile;
+      {sidebarCollapsed && !isMobile && (
+        <div className="px-3 py-1">
+          <div className="h-px bg-border/40 w-full" />
+        </div>
+      )}
+      <div className="space-y-1">
+        {category.items.map((item) => {
+          const active = isActive(item.path);
+          const subTabs = getSubTabs(item.id);
+          const hasSubTabs = subTabs.length > 0;
+          const shouldRenderSubTabs = hasSubTabs && active && !sidebarCollapsed && !isMobile;
 
-        return (
-          <NavItem
-            key={item.id}
-            item={item}
-            active={active}
-            hasSubTabs={hasSubTabs}
-            subTabs={subTabs}
-            sidebarCollapsed={sidebarCollapsed}
-            isMobile={isMobile}
-            density={density}
-            onClick={onNavClick}
-            onSubTabClick={onSubTabClick}
-            renderSubTabs={shouldRenderSubTabs}
-            getSubTabLabel={getSubTabLabel}
-            isSubTabActive={(subId) => isSubTabActive(item.id, subId)}
-          />
-        );
-      })}
+          return (
+            <NavItem
+              key={item.id}
+              item={item}
+              active={active}
+              hasSubTabs={hasSubTabs}
+              subTabs={subTabs}
+              sidebarCollapsed={sidebarCollapsed}
+              isMobile={isMobile}
+              density={density}
+              onClick={onNavClick}
+              onSubTabClick={onSubTabClick}
+              renderSubTabs={shouldRenderSubTabs}
+              getSubTabLabel={getSubTabLabel}
+              isSubTabActive={(subId) => isSubTabActive(item.id, subId)}
+            />
+          );
+        })}
+      </div>
     </div>
   );
 });
@@ -243,8 +249,6 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
     sidebarCollapsed: storedCollapse,
     setSidebarCollapsed,
     density,
-    wsStatus,
-    wsLatency,
   } = useAppStore();
   const sidebarCollapsed = collapsed ?? storedCollapse;
 
@@ -320,16 +324,6 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
 
           {/* Footer */}
           <div className="border-t border-border p-3 space-y-2">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span className={cn(
-                'h-2 w-2 rounded-full',
-                wsStatus === 'connected' && 'bg-bullish',
-                wsStatus === 'connecting' && 'bg-warning animate-pulse',
-                wsStatus === 'disconnected' && 'bg-muted-foreground',
-                wsStatus === 'error' && 'bg-destructive',
-              )} aria-hidden="true" />
-              <span>{wsStatus === 'connected' ? `WS: ${wsLatency}ms` : `WS: ${wsStatus}`}</span>
-            </div>
             <Button
               variant="outline"
               className="w-full justify-start gap-2"
@@ -353,7 +347,7 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
       className={cn(
         'fixed inset-y-0 left-0 z-[var(--z-sticky)] bg-background border-r border-border',
         'flex flex-col transition-[width] duration-base ease-out',
-        sidebarCollapsed ? 'w-16' : 'w-64',
+        sidebarCollapsed ? 'w-14' : 'w-64',
       )}
       role="navigation"
       aria-label="Main navigation"
@@ -361,7 +355,8 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
       <div className="flex h-full flex-col">
         {/* Header */}
         <div className={cn(
-          'flex h-16 items-center justify-between border-b border-border px-4',
+          'flex h-16 items-center border-b border-border',
+          sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-4',
           collapseTransitions,
         )}>
           {!sidebarCollapsed && (
@@ -374,7 +369,7 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
             size="icon"
             onClick={onToggle ?? (() => setSidebarCollapsed(!sidebarCollapsed))}
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className={cn('flex-shrink-0', collapseTransitions)}
+            className={cn('flex-shrink-0 h-10 w-10', sidebarCollapsed && 'mx-auto', collapseTransitions)}
           >
             {sidebarCollapsed ? (
               <ChevronRight className="h-5 w-5" />
@@ -385,7 +380,7 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 overflow-y-auto p-3 space-y-1" role="list">
+        <nav className={cn('flex-1 overflow-y-auto space-y-1', sidebarCollapsed ? 'p-1' : 'p-3')} role="list">
           {NAV_CATEGORIES.map((category) => (
             <Category
               key={category.key}
@@ -406,28 +401,23 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
         {/* Footer */}
         <div className={cn(
           'border-t border-border p-3 space-y-2',
+          sidebarCollapsed && 'px-0',
           collapseTransitions,
         )}>
           {!sidebarCollapsed ? (
-            <>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className={cn(
-                  'h-2 w-2 rounded-full',
-                  wsStatus === 'connected' && 'bg-bullish',
-                  wsStatus === 'connecting' && 'bg-warning animate-pulse',
-                  wsStatus === 'disconnected' && 'bg-muted-foreground',
-                  wsStatus === 'error' && 'bg-destructive',
-                )} aria-hidden="true" />
-                <span>{wsStatus === 'connected' ? `WS: ${wsLatency}ms` : `WS: ${wsStatus}`}</span>
-              </div>
-              <Button variant="outline" className="w-full justify-start gap-2" size="sm" onClick={onOpenSettings}>
-                <Settings className="h-4 w-4" />
-                Settings
-              </Button>
-            </>
+            <Button variant="outline" className="w-full justify-start gap-2" size="sm" onClick={onOpenSettings}>
+              <Settings className="h-4 w-4" />
+              Settings
+            </Button>
           ) : (
             <Tooltip content="Settings" side="right">
-              <Button variant="ghost" size="icon" className="mx-auto" onClick={onOpenSettings} aria-label="Settings">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="mx-auto h-10 w-10 flex items-center justify-center rounded-xl hover:bg-primary/10 transition-colors"
+                onClick={onOpenSettings}
+                aria-label="Settings"
+              >
                 <Settings className="h-5 w-5" />
               </Button>
             </Tooltip>

@@ -34,3 +34,4 @@ data/institutional_pit.json
 data/trader_config.json
 data/prices.json
 data/news_state.json
+graphify-out/

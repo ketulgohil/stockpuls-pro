@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { formatFeedTime } from '@/features/feeds/FeedEntry';
 import { formatResearchPriceChange } from '@/features/research/format';
 import '@/features/research/research.css';
@@ -169,7 +170,7 @@ export function Gold() {
           {etfs.isError && <p role="status" className="basis-full text-sm text-warning">ETF quotes unavailable.</p>}
           {['GOLDBEES', 'SILVERBEES'].map(symbol => (
             <div key={symbol}>
-              <p className="text-xs text-muted-foreground">{symbol} · per unit</p>
+              <p className="text-xs text-muted-foreground">{formatStockSymbol(symbol)} · per unit</p>
               <p className="font-mono">{formatQuotePrice(etfs.data?.[symbol]?.price)} {formatQuoteChange(etfs.data?.[symbol]?.changePercent)}</p>
             </div>
           ))}
@@ -221,7 +222,7 @@ export function Gold() {
                   <div className="flex items-start justify-between gap-md">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-sm flex-wrap">
-                        <span className="font-semibold text-foreground truncate">{commodity.symbol}</span>
+                        <span className="font-semibold text-foreground truncate">{formatStockSymbol(commodity.symbol)}</span>
                         <Badge variant="default" size="sm" className="text-[10px]">{commodity.unit}</Badge>
                       </div>
                       <p className="text-xs text-muted-foreground mt-xs truncate">{commodity.name}</p>

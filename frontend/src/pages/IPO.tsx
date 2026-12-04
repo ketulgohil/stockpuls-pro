@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { FeedStatus } from '@/features/feeds/FeedEntry';
 import { ResearchTableRegion } from '@/features/research/researchTable';
 import '@/features/research/research.css';
@@ -405,7 +406,7 @@ export function IPO() {
                               <p className="text-xs text-muted-foreground truncate max-w-[200px]">{ipo.description}</p>
                             </div>
                           </td>
-                          <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{ipo.symbol}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatStockSymbol(ipo.symbol)}</td>
                           <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{ipo.priceBand}</td>
                           <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{ipo.lotSize} shares</td>
                           <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCurrency(ipo.issueSize)}</td>

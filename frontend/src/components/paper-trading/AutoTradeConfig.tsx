@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 
 import * as React from 'react';
 import { useForm, Controller } from 'react-hook-form';
@@ -226,7 +227,7 @@ export function AutoTradeConfig() {
                       : 'bg-muted border-border hover:bg-accent'
                   )}
                 >
-                  {sym}
+                  {formatStockSymbol(sym)}
                 </button>
               ))}
             </div>

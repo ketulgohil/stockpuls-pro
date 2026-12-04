@@ -29,8 +29,11 @@ function normalizeSymbol(sym) {
     if (s.includes('.') || s.startsWith('^')) return s;
     return s + '.NS';
 }
+function displayNseSymbol(sym) {
+    return (sym || '').replace(/\.NS$/i, '');
+}
 function displaySymbol(sym) {
-    return (sym || '').replace('.NS', '').replace('.BO', '');
+    return displayNseSymbol(sym).replace(/\.BO$/i, '');
 }
 
 // API Helper - sends API key from localStorage on every request
@@ -1130,7 +1133,7 @@ async function loadDashboardGainersLosers() {
                     <tbody>
                         ${data.gainers.map(s => `
                             <tr data-live-symbol="${s.symbol}" data-chart-symbol="${s.symbol}" style="cursor:pointer">
-                                <td><strong>${s.name}</strong></td>
+                                <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                                 <td data-live-price>${fmtPrice(s.price)}</td>
                                 <td class="positive" data-live-change-pct>+${fmtPct(s.changePercent)}</td>
                             </tr>
@@ -1147,7 +1150,7 @@ async function loadDashboardGainersLosers() {
                     <tbody>
                         ${data.losers.map(s => `
                             <tr data-live-symbol="${s.symbol}" data-chart-symbol="${s.symbol}" style="cursor:pointer">
-                                <td><strong>${s.name}</strong></td>
+                                <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                                 <td data-live-price>${fmtPrice(s.price)}</td>
                                 <td class="negative" data-live-change-pct>${fmtPct(s.changePercent)}</td>
                             </tr>
@@ -1482,7 +1485,7 @@ document.getElementById('searchInput')?.addEventListener('input', async (e) => {
                         <strong>${r.symbol.replace('.NS', '')}</strong>
                         <small style="color: var(--text-muted); margin-left: 8px; display:block;">${r.name || ''}</small>
                     </div>
-                    <button class="btn-sm icon-btn" data-chart-symbol="${r.symbol}" title="Open Chart" aria-label="Open chart for ${r.symbol}">
+                    <button class="btn-sm icon-btn" data-chart-symbol="${r.symbol}" title="Open Chart" aria-label="Open chart for ${displayNseSymbol(r.symbol)}">
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <rect x="1" y="3" width="18" height="18" rx="2" ry="2"></rect>
                             <line x1="1" y1="12" x2="7" y2="12"></line>
@@ -1543,7 +1546,7 @@ async function loadMarket() {
                 <tbody>
                     ${gainersData.gainers.map(s => `
                         <tr data-live-symbol="${s.symbol}" data-chart-symbol="${s.symbol}" style="cursor:pointer">
-                            <td><strong>${s.name}</strong></td>
+                            <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                             <td data-live-price>${fmtPrice(s.price)}</td>
                             <td class="positive" data-live-change-pct>+${fmtPct(s.changePercent)}</td>
                         </tr>
@@ -1560,7 +1563,7 @@ async function loadMarket() {
                 <tbody>
                     ${losersData.losers.map(s => `
                         <tr data-live-symbol="${s.symbol}" data-chart-symbol="${s.symbol}" style="cursor:pointer">
-                            <td><strong>${s.name}</strong></td>
+                            <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                             <td data-live-price>${fmtPrice(s.price)}</td>
                             <td class="negative" data-live-change-pct>${fmtPct(s.changePercent)}</td>
                         </tr>
@@ -1586,7 +1589,7 @@ async function loadSignals() {
                 <tbody>
                     ${data.signals.map(s => `
                         <tr data-live-symbol="${s.symbol}">
-                            <td><strong>${s.name || s.symbol.replace('.NS', '')}</strong></td>
+                            <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                             <td><span class="badge ${s.type === 'BUY' ? 'positive' : s.type === 'SELL' ? 'negative' : ''}">${s.type}</span></td>
                             <td>${s.indicator || '-'}</td>
                             <td>${s.strength || '-'}</td>
@@ -1694,7 +1697,7 @@ function displayScreenerResults(data) {
                     <tbody>
                         ${data.results.map(s => `
                             <tr data-live-symbol="${s.symbol}">
-                                <td><strong>${s.name}</strong></td>
+                                <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                             <td data-live-price>${fmtPrice(s.price)}</td>
                                 <td class="${s.changePercent >= 0 ? 'positive' : 'negative'}" data-live-change-pct>${fmtPct(s.changePercent)}</td>
                                 <td>${s.rsi?.toFixed(2) || '-'}</td>
@@ -1763,7 +1766,7 @@ async function runBacktest() {
         container.innerHTML = `
             <div class="card">
                 <div class="card-header">
-                    <h3>Backtest Results: ${data.strategy} on ${data.symbol}</h3>
+                    <h3>Backtest Results: ${data.strategy} on ${displayNseSymbol(data.symbol)}</h3>
                 </div>
                 <div class="strategy-result mb-2">
                     <div class="result-row">
@@ -2299,7 +2302,7 @@ async function loadDividendData() {
         return `
             <tr>
                 <td><span style="font-size:11px; padding:2px 8px; border-radius:6px; background:${meta.bg}; color:${meta.color};">${meta.label}</span></td>
-                <td><strong>${escapeHtml(s.symbol)}</strong></td>
+                <td><strong>${escapeHtml(displayNseSymbol(s.symbol))}</strong></td>
                 <td style="font-size:12px; max-width:380px;">${escapeHtml(short)}<br><span style="font-size:11px; color:var(--text-secondary);">${date}</span></td>
                 <td style="font-size:12px;">${detail}</td>
                 <td style="white-space:nowrap;">
@@ -2642,7 +2645,7 @@ async function searchStockForWatchlist(query) {
             container.innerHTML = data.map(s => `
                 <div class="suggestion-item" onclick="selectWatchlistStock('${s.symbol}', '${s.name}')">
                     <strong>${s.name}</strong>
-                    <span>${s.symbol}</span>
+                    <span>${displayNseSymbol(s.symbol)}</span>
                 </div>
             `).join('');
             container.style.display = 'block';
@@ -2678,7 +2681,7 @@ async function searchStockForPortfolio(query) {
             container.innerHTML = data.map(s => `
                 <div class="suggestion-item" onclick="selectPortfolioStock('${s.symbol}', '${s.name}')">
                     <strong>${s.name}</strong>
-                    <span>${s.symbol}</span>
+                    <span>${displayNseSymbol(s.symbol)}</span>
                 </div>
             `).join('');
             container.style.display = 'block';
@@ -3002,7 +3005,7 @@ async function loadAlerts() {
                 <tbody>
                     ${data.alerts.map(a => `
                         <tr>
-                            <td><strong>${a.symbol}</strong></td>
+                            <td><strong>${displayNseSymbol(a.symbol)}</strong></td>
                             <td>${a.alert_type}</td>
                             <td>${a.target_price || '-'}</td>
                             <td><span class="badge ${a.active ? 'positive' : ''}">${a.active ? 'Active' : 'Inactive'}</span></td>
@@ -3275,7 +3278,7 @@ async function loadTrendingStocks() {
             <tbody>
                 ${data.trending.map(s => `
                     <tr>
-                        <td><strong>${s.name}</strong></td>
+                        <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                         <td>${s.news_count}</td>
                         <td><span class="badge ${s.sentiment === 'BULLISH' ? 'positive' : s.sentiment === 'BEARISH' ? 'negative' : ''}">${s.sentiment}</span></td>
                         <td>${s.sentiment_score}</td>
@@ -3518,7 +3521,7 @@ async function loadHeatmap() {
                             <div class="heatmap-stock ${stock.change >= 0 ? 'positive' : 'negative'}" 
                                  data-chart-symbol="${stock.symbol}"
                                  style="opacity: ${Math.min(Math.abs(stock.change) / 3 + 0.4, 1)}">
-                                <span class="stock-name">${stock.name}</span>
+                                <span class="stock-name">${escapeHtml(displayNseSymbol(stock.name || stock.symbol))}</span>
                                 <span class="stock-change">${fmtChg(stock.change)}%</span>
                             </div>
                         `).join('')}
@@ -4148,7 +4151,7 @@ async function loadGoldETFs() {
             <tbody>
                 ${data.etfs.map(e => `
                     <tr>
-                        <td><strong>${e.symbol}</strong></td>
+                        <td><strong>${displayNseSymbol(e.symbol)}</strong></td>
                         <td>${e.name}</td>
                         <td>$${e.price}</td>
                         <td class="${e.changePercent >= 0 ? 'positive' : 'negative'}">${e.changePercent >= 0 ? '+' : ''}${e.changePercent}%</td>
@@ -4423,7 +4426,7 @@ async function loadAlertsPro() {
                 ${data.alerts.map(a => `
                     <tr>
                         <td><strong>${a.name}</strong></td>
-                        <td>${a.symbol}</td>
+                        <td>${displayNseSymbol(a.symbol)}</td>
                         <td>${Object.entries(a.conditions).map(([k,v]) => `${k}: ${v}`).join(', ')}</td>
                         <td><span class="badge ${a.active ? 'positive' : ''}">${a.active ? 'Active' : 'Inactive'}</span></td>
                         <td><button class="btn-danger" onclick="deleteAlertPro(${a.id})">Delete</button></td>
@@ -4500,7 +4503,7 @@ async function loadUpcomingResults() {
                 <tbody>
                     ${data.results.map(r => `
                         <tr>
-                            <td><strong>${r.symbol}</strong></td>
+                            <td><strong>${displayNseSymbol(r.symbol)}</strong></td>
                             <td>${r.date}</td>
                             <td>${r.daysUntil > 0 ? r.daysUntil + ' days' : 'Today'}</td>
                             <td><span class="badge ${r.status === 'Upcoming' ? 'positive' : 'neutral'}">${r.status}</span></td>
@@ -4525,7 +4528,7 @@ async function loadBlockDeals() {
                 <tbody>
                     ${data.deals.map(d => `
                         <tr>
-                            <td><strong>${d.symbol}</strong></td>
+                            <td><strong>${displayNseSymbol(d.symbol)}</strong></td>
                             <td><span class="badge ${d.type === 'BUY' ? 'positive' : 'negative'}">${d.type}</span></td>
                             <td>${d.quantity.toLocaleString()}</td>
                             <td>₹${d.price}</td>
@@ -4552,7 +4555,7 @@ async function loadBulkDeals() {
                 <tbody>
                     ${data.deals.map(d => `
                         <tr>
-                            <td><strong>${d.symbol}</strong></td>
+                            <td><strong>${displayNseSymbol(d.symbol)}</strong></td>
                             <td><span class="badge ${d.type === 'BUY' ? 'positive' : 'negative'}">${d.type}</span></td>
                             <td>${d.quantity.toLocaleString()}</td>
                             <td>₹${d.price}</td>
@@ -4594,7 +4597,7 @@ async function runStrategy(key) {
                 <tbody>
                     ${data.results.map(s => `
                         <tr>
-                            <td><strong>${s.name}</strong></td>
+                            <td><strong>${escapeHtml(displayNseSymbol(s.name || s.symbol))}</strong></td>
                             <td>${fmtPrice(s.price)}</td>
                             <td class="${s.changePercent >= 0 ? 'positive' : 'negative'}">${fmtPct(s.changePercent)}</td>
                             <td>${s.pe || '-'}</td>
@@ -4695,7 +4698,7 @@ function showBreakoutPeriod(period) {
                 <tbody>
                     ${stocks.slice(0, 15).map(s => `
                         <tr>
-                            <td><strong>${s.symbol}</strong></td>
+                            <td><strong>${displayNseSymbol(s.symbol)}</strong></td>
                             <td>${s.exchange}</td>
                             <td>₹${s.price}</td>
                             <td>₹${s.prevHigh}</td>
@@ -4723,7 +4726,7 @@ async function loadDividendAristocrats() {
                 <tbody>
                     ${data.stocks.slice(0, 20).map(s => `
                         <tr>
-                            <td><strong>${s.symbol || s.name}</strong></td>
+                            <td><strong>${escapeHtml(displayNseSymbol(s.symbol || s.name))}</strong></td>
                             <td>${s.company || s.symbol || ''}</td>
                             <td class="positive">${s.dividendYield ? s.dividendYield + '%' : '-'}</td>
                             <td>${s.consecutiveYears || s.years || '-'} years</td>
@@ -4944,7 +4947,7 @@ async function loadStockDetail() {
     const f = data.fundamentals || {};
     container.innerHTML = `
         <div style="margin-bottom:8px;">
-            <strong style="font-size:14px;">${s.name || symbol}</strong>
+            <strong style="font-size:14px;">${escapeHtml(displayNseSymbol(s.name || symbol))}</strong>
             <span style="margin-left:8px; font-size:12px; color:var(--text-secondary);">${s.exchange || ''} | ${data.sector || ''}</span>
             <span class="badge" style="margin-left:8px;">${(data.indices || []).join(', ')}</span>
         </div>
@@ -4986,7 +4989,7 @@ async function loadUSMultibaggers() {
                 <tbody>
                     ${data.crazy.map(s => `
                         <tr>
-                            <td><strong>${s.ticker}</strong></td>
+                            <td><strong>${displayNseSymbol(s.ticker)}</strong></td>
                             <td>${s.name}</td>
                             <td>$${s.price}</td>
                             <td class="positive">+${s.ret1y}%</td>
@@ -5004,7 +5007,7 @@ async function loadUSMultibaggers() {
                 <tbody>
                     ${data.multibaggers.slice(0,10).map(s => `
                         <tr>
-                            <td><strong>${s.ticker}</strong></td>
+                            <td><strong>${displayNseSymbol(s.ticker)}</strong></td>
                             <td>${s.name}</td>
                             <td>$${s.price}</td>
                             <td class="positive">+${s.ret1y}%</td>
@@ -5833,7 +5836,7 @@ async function loadMarketDepth(symbol) {
 
         // Update symbol
         const symbolEl = document.getElementById('depthSymbol');
-        if (symbolEl) symbolEl.textContent = symbol;
+        if (symbolEl) symbolEl.textContent = displayNseSymbol(symbol);
 
         // Update bids (highest first, already sorted descending)
         const bidsContainer = document.getElementById('depthBids');
@@ -5892,7 +5895,7 @@ async function loadVolumeAlerts() {
             container.innerHTML = data.alerts.map(alert => `
                 <div class="volume-alert-item ${alert.signal.toLowerCase()}" data-live-symbol="${normalizeSymbol(alert.symbol)}">
                     <div class="alert-left">
-                        <span class="alert-symbol" data-chart-symbol="${normalizeSymbol(alert.symbol)}" style="cursor:pointer">${alert.symbol}</span>
+                        <span class="alert-symbol" data-chart-symbol="${normalizeSymbol(alert.symbol)}" style="cursor:pointer">${displayNseSymbol(alert.symbol)}</span>
                         <span class="alert-price" data-live-price>₹${alert.price}</span>
                     </div>
                     <div class="alert-center">
@@ -8418,7 +8421,7 @@ const UpstoxDesk = {
             const diff = q.vwap_diff || 0;
             const above = q.vwap > 0 && q.ltp >= q.vwap;
             return `<tr data-symbol="${sym}">
-                <td><a href="#" class="upx-symbol" data-chart-symbol="${sym}">${sym}</a></td>
+                <td><a href="#" class="upx-symbol" data-chart-symbol="${sym}">${displayNseSymbol(sym)}</a></td>
                 <td class="upx-ltp">${fmtPrice(q.ltp)}</td>
                 <td class="upx-chg ${pct >= 0 ? 'upx-up' : 'upx-down'}">${pct > 0 ? '▲' : pct < 0 ? '▼' : ''} ${Math.abs(pct).toFixed(2)}%</td>
                 <td class="upx-vwapdiff ${diff >= 0 ? 'upx-up' : 'upx-down'}">${diff >= 0 ? '+' : ''}${diff.toFixed(2)}%</td>
@@ -8560,7 +8563,7 @@ const UpstoxDesk = {
         container.innerHTML = data.breakouts.map(b => `
             <div class="upx-orb-card ${b.direction === 'UP' ? 'upx-orb-up' : 'upx-orb-down'}">
                 <div class="upx-orb-head">
-                    <span class="upx-orb-symbol">${b.symbol}</span>
+                    <span class="upx-orb-symbol">${displayNseSymbol(b.symbol)}</span>
                     <span class="upx-orb-badge">${b.direction === 'UP' ? '▲ Bullish Breakout' : '▼ Bearish Breakout'}</span>
                 </div>
                 <div class="upx-orb-rows">
@@ -8583,7 +8586,7 @@ const UpstoxDesk = {
         container.innerHTML = data.signals.map(s => `
             <div class="upx-signal-card">
                 <div class="upx-signal-head">
-                    <span class="upx-orb-symbol">${s.symbol}</span>
+                    <span class="upx-orb-symbol">${displayNseSymbol(s.symbol)}</span>
                     <span class="upx-signal-score">${s.confluence_score}/10</span>
                 </div>
                 <div class="upx-signal-bar"><div style="width:${Math.min(s.confluence_score * 10, 100)}%"></div></div>
@@ -8736,7 +8739,7 @@ async function runUpstoxBacktest() {
 
 async function openUpstoxDepth(symbol) {
     const modal = document.getElementById('upstoxDepthModal');
-    document.getElementById('depthModalSymbol').textContent = `Market Depth: ${symbol}`;
+    document.getElementById('depthModalSymbol').textContent = `Market Depth: ${displayNseSymbol(symbol)}`;
     modal.style.display = 'flex';
 
     const data = await api(`/api/upstox/quote/${symbol}`);

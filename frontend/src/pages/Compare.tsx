@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { comparisonTrend } from '@/features/research/comparisonTrend';
 import { useQueries } from '@tanstack/react-query';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -179,14 +180,14 @@ export function Compare() {
           <div className="flex flex-wrap gap-sm mb-md">
             {selectedStocks.map(({ symbol, exchange }) => (
               <div key={symbol} className="flex items-center gap-sm bg-muted/50 rounded-lg px-3 py-2 border border-border/50">
-                <span className="font-semibold font-mono text-sm">{symbol}</span>
+                <span className="font-semibold font-mono text-sm">{formatStockSymbol(symbol)}</span>
                 <Badge variant="default" size="sm" className="text-[10px]">{exchange}</Badge>
                 <Button
                   variant="ghost"
                   size="icon"
                   onClick={() => removeStock(symbol)}
                   disabled={selectedStocks.length <= 2}
-                  aria-label={`Remove ${symbol} from comparison`}
+                  aria-label={`Remove ${formatStockSymbol(symbol)} from comparison`}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
@@ -234,11 +235,11 @@ export function Compare() {
                   <YAxis domain={['auto', 'auto']} width={38} tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 11 }} />
                   <Tooltip formatter={(value: number) => value.toFixed(2)} contentStyle={{ background: 'var(--color-card)', borderColor: 'var(--color-border)' }} />
                   <Legend />
-                  {trend.symbols.map((symbol, index) => <Line key={symbol} dataKey={symbol} stroke={`var(--color-${TREND_COLORS[index]})`} strokeWidth={2} strokeDasharray={index ? `${index + 2} 3` : undefined} dot={false} isAnimationActive={false} />)}
+                  {trend.symbols.map((symbol, index) => <Line key={symbol} dataKey={symbol} name={formatStockSymbol(symbol)} stroke={`var(--color-${TREND_COLORS[index]})`} strokeWidth={2} strokeDasharray={index ? `${index + 2} 3` : undefined} dot={false} isAnimationActive={false} />)}
                 </LineChart></ResponsiveContainer>
               </div> : <p className="text-sm text-muted-foreground">Comparable history is unavailable.</p>}
               {trend.rows.length > 1 && missingTrend.length > 0 && <p className="mt-2 text-xs text-muted-foreground">
-                History unavailable for {missingTrend.join(', ')}.
+                History unavailable for {missingTrend.map(formatStockSymbol).join(', ')}.
               </p>}
             </section>
             <ResearchTableRegion label="Comparison metrics, scroll horizontally for more columns">
@@ -261,10 +262,10 @@ export function Compare() {
                     <tr key={stock.symbol} className={cn('hover:bg-muted/30 transition-colors', rowIndex % 2 === 0 && 'bg-muted/20')}>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-sm">
-                          <span className="font-semibold font-mono text-foreground">{stock.symbol}</span>
+                          <span className="font-semibold font-mono text-foreground">{formatStockSymbol(stock.symbol)}</span>
                           <Badge variant="default" size="sm" className="text-[10px]">{stock.exchange}</Badge>
                         </div>
-                        <p className="text-xs text-muted-foreground truncate max-w-[150px]">{stock.name}</p>
+                        <p className="text-xs text-muted-foreground truncate max-w-[150px]">{formatStockSymbol(stock.name)}</p>
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums text-lg font-semibold text-foreground">
                         {formatQuotePrice(stock.price)}

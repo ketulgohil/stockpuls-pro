@@ -537,15 +537,20 @@ export interface CompareResult {
 }
 
 export interface SectorPerformance {
-  sector: string;
-  changePct: number;
-  marketCap: number;
-  stocks: number;
-  advancing: number;
-  declining: number;
-  unchanged: number;
-  topGainer: { symbol: string; changePct: number };
-  topLoser: { symbol: string; changePct: number };
+  sector?: string;
+  name?: string;
+  changePct?: number;
+  change?: number;
+  marketCap?: number;
+  peRatio?: number;
+  stocks?: number;
+  stockCount?: number;
+  symbols?: string[];
+  advancing?: number;
+  declining?: number;
+  unchanged?: number;
+  topGainer?: { symbol: string; changePct: number } | null;
+  topLoser?: { symbol: string; changePct: number } | null;
 }
 
 export interface HeatmapData {

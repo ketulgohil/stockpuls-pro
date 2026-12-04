@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { Link } from 'react-router-dom';
 import { ResearchTableRegion } from '@/features/research/researchTable';
 import '@/features/research/research.css';
@@ -306,7 +307,7 @@ export function Tools() {
                 {(blockDeals.data?.deals ?? []).map((deal, index) => (
                   <tr key={deal.symbol + index} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                     <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{deal.date}</td>
-                    <td className="px-4 py-3 font-semibold text-foreground">{deal.symbol}</td>
+                    <td className="px-4 py-3 font-semibold text-foreground">{formatStockSymbol(deal.symbol)}</td>
                     <td className="px-4 py-3 text-right font-mono text-sm text-foreground">{deal.quantity ? Number(deal.quantity).toLocaleString('en-IN') : '—'}</td>
                     <td className="px-4 py-3 text-right font-mono text-sm text-foreground">{formatQuotePrice(Number(deal.price))}</td>
                     <td className="px-4 py-3 text-right font-mono text-sm text-bullish">{formatCompactCurrency(Number(deal.value))}</td>
@@ -346,7 +347,7 @@ export function Tools() {
               <tbody className="divide-y divide-border/50">
                 {MOCK_CORPORATE_ACTIONS.map((action, index) => (
                   <tr key={action.symbol + index} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                    <td className="px-4 py-3 font-semibold text-foreground">{action.symbol}</td>
+                    <td className="px-4 py-3 font-semibold text-foreground">{formatStockSymbol(action.symbol)}</td>
                     <td className="px-4 py-3">
                       <Badge variant="info" size="sm" className="text-[10px]">{action.action}</Badge>
                     </td>
@@ -409,7 +410,7 @@ export function Tools() {
                   { symbol: 'KOTAKBANK', name: 'Kotak Mahindra Bank Ltd', exchange: 'NSE', series: 'EQ', sector: 'Banking', isin: 'INE237A01028' },
                 ].filter(s => s.symbol.includes(searchQuery) || s.name.toUpperCase().includes(searchQuery)).map((stock, index) => (
                   <tr key={stock.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                    <td className="px-4 py-3 font-mono text-sm font-semibold text-foreground">{stock.symbol}</td>
+                    <td className="px-4 py-3 font-mono text-sm font-semibold text-foreground">{formatStockSymbol(stock.symbol)}</td>
                     <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
                     <td className="px-4 py-3 text-center font-mono text-sm">{stock.exchange}</td>
                     <td className="px-4 py-3 text-center font-mono text-sm">{stock.series}</td>
@@ -450,7 +451,7 @@ export function Tools() {
               <tbody className="divide-y divide-border/50">
                 {MOCK_CONTRACTS.map((contract, index) => (
                   <tr key={contract.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                    <td className="px-4 py-3 font-mono text-sm font-semibold text-foreground">{contract.symbol}</td>
+                    <td className="px-4 py-3 font-mono text-sm font-semibold text-foreground">{formatStockSymbol(contract.symbol)}</td>
                     <td className="px-4 py-3 text-sm text-foreground">{contract.name}</td>
                     <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{contract.lotSize}</td>
                     <td className="px-4 py-3 text-center font-mono text-sm text-foreground">₹{contract.tickSize.toFixed(2)}</td>
@@ -469,7 +470,7 @@ export function Tools() {
   const renderBrokerageCalculator = () => (
     <div className="space-y-lg">
       <p className="text-sm text-muted-foreground">
-        Use the <Button variant="outline" size="sm" asChild className="h-auto p-0 text-primary hover:text-primary/80"><ExternalLink className="h-3 w-3 mr-1" /><a href="/calculators">Trading Calculators</a></Button> page for a full-featured brokerage calculator with all charges.
+        Use the <Button variant="outline" size="sm" asChild className="h-auto px-2 py-0.5 text-primary hover:text-primary/80"><Link to="/calculators"><ExternalLink className="h-3 w-3 mr-1" aria-hidden="true" />Trading Calculators</Link></Button> page for a full-featured brokerage calculator with all charges.
       </p>
       <Card className="card-dashboard">
         <CardHeader className="p-0 pb-lg px-lg">

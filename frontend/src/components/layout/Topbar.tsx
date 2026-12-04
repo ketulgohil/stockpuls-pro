@@ -7,8 +7,6 @@ import {
   HelpCircle,
   TrendingUp,
   TrendingDown,
-  Wifi,
-  WifiOff,
   User,
   Shield,
   Keyboard,
@@ -50,7 +48,7 @@ function MarketIndexTicker({ indices }: { indices: MarketIndex[] }) {
         return (
           <div
             key={idx.symbol}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 "
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 whitespace-nowrap"
             title={`${idx.name}: ${idx.price} (${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}%)`}
           >
             <span className="font-sans font-medium text-muted-foreground">{idx.name}</span>
@@ -92,8 +90,6 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
     density,
     setDensity,
     chartIndexTicker,
-    wsStatus,
-    wsLatency,
   } = useAppStore();
 
   const currentNavItem = NAV_ITEMS.find(
@@ -158,34 +154,11 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
           aria-label="Search symbols, tools, and commands"
         >
           <Search className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">Quick Search...</span>
+          <span className="hidden whitespace-nowrap md:inline">Quick Search…</span>
           <kbd className="hidden md:inline-block pointer-events-none rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">
             ⌘K
           </kbd>
         </Button>
-
-        {/* WS Status Pill */}
-        <Tooltip content={`WebSocket Status: ${wsStatus} (${wsLatency}ms round-trip)`} side="bottom">
-          <div
-            className={cn(
-              'hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-mono border',
-              wsStatus === 'connected'
-                ? 'border-bullish/30 bg-bullish/10 text-bullish'
-                : 'border-destructive/30 bg-destructive/10 text-destructive'
-            )}
-            role="status"
-            aria-live="polite"
-          >
-            {wsStatus === 'connected' ? (
-              <Wifi className="h-3 w-3" />
-            ) : (
-              <WifiOff className="h-3 w-3" />
-            )}
-            <span className="text-[11px] font-medium hidden md:inline">
-              {wsStatus === 'connected' ? `${wsLatency}ms` : 'Offline'}
-            </span>
-          </div>
-        </Tooltip>
 
         {/* Density Toggle Button */}
         <Tooltip content={`Density: ${density === 'compact' ? 'Compact (Current)' : 'Comfortable'}`} side="bottom">
@@ -221,22 +194,19 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
               className="relative inline-flex items-center justify-center h-8 w-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               <Bell className="h-4 w-4" />
-              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-bullish animate-pulse" />
             </DropdownMenuTrigger>
           </Tooltip>
-          <DropdownMenuContent align="end" className="w-80">
-            <DropdownMenuLabel>Live Market Alerts</DropdownMenuLabel>
+          <DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-1rem)]">
+            <DropdownMenuLabel>Sample market alerts</DropdownMenuLabel>
             <DropdownMenuSeparator />
             <div className="p-2 space-y-2 text-xs">
               <div className="p-2 rounded bg-muted/50 border border-border/40">
                 <p className="font-semibold text-bullish">RELIANCE — Breakout Signal</p>
                 <p className="text-muted-foreground text-[11px]">RSI 68.4 with 2.8x volume surge (15m)</p>
-                <span className="text-[10px] text-muted-foreground">2 min ago</span>
               </div>
               <div className="p-2 rounded bg-muted/50 border border-border/40">
                 <p className="font-semibold text-warning">HDFCBANK — ORB Range Tested</p>
                 <p className="text-muted-foreground text-[11px]">Approaching 15m high resistance ₹1,745.00</p>
-                <span className="text-[10px] text-muted-foreground">8 min ago</span>
               </div>
             </div>
             <DropdownMenuSeparator />
@@ -260,14 +230,13 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuLabel>
               <div className="flex flex-col space-y-1">
-                <p className="text-sm font-semibold leading-none">Trader Pro</p>
-                <p className="text-xs leading-none text-muted-foreground">upstox@connected.local</p>
+                <p className="text-sm font-semibold leading-none">Workspace</p>
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem className="gap-2" onClick={() => navigate('/sentinel')}>
               <Shield className="h-4 w-4" />
-              <span>Sentinel Settings</span>
+              <span>Sentinel alerts</span>
             </DropdownMenuItem>
             <DropdownMenuItem className="gap-2" onClick={onOpenHelp}>
               <Keyboard className="h-4 w-4" />
@@ -275,11 +244,11 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
             </DropdownMenuItem>
             <DropdownMenuItem className="gap-2" onClick={() => navigate('/tools')}>
               <ExternalLink className="h-4 w-4" />
-              <span>API Credentials</span>
+              <span>Trading utilities</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="gap-2 text-destructive" onClick={() => navigate('/upstox')}>
-              <span>Disconnect Upstox</span>
+            <DropdownMenuItem className="gap-2" onClick={() => navigate('/upstox')}>
+              <span>Open Upstox</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

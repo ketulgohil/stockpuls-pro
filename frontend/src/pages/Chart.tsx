@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { useAppStore } from '@/stores/useAppStore';
 import * as React from 'react';
 import {
@@ -254,7 +255,7 @@ export function Chart() {
   const [showAlerts, setShowAlerts] = React.useState(false);
   const [monitorAlerts, setMonitorAlerts] = React.useState(false);
   const [showAlertAudit, setShowAlertAudit] = React.useState(false);
-  const [symbolInput, setSymbolInput] = React.useState(symbol);
+  const [symbolInput, setSymbolInput] = React.useState(formatStockSymbol(symbol));
   const [crosshair, setCrosshair] = React.useState<CrosshairInfo | null>(null);
   const drawingPointerStart = useRef<{ x: number; y: number } | null>(null);
   const [selectedDrawingId, setSelectedDrawingId] = React.useState<string | null>(null);
@@ -333,7 +334,7 @@ export function Chart() {
   }, [workspace]);
   React.useLayoutEffect(persistWorkspace, [persistWorkspace]);
   React.useEffect(() => {
-    setSymbolInput(symbol);
+    setSymbolInput(formatStockSymbol(symbol));
     setWorkspace(previous => previous.symbol === symbol && previous.resolution === timeframe ? previous : { ...previous, symbol, resolution: timeframe });
     setCrosshair(null);
     setDraft([]);
@@ -350,7 +351,7 @@ export function Chart() {
   const [searchIndex, setSearchIndex] = React.useState(-1);
   const symbolResultsId = React.useId();
   const chooseSymbol = symbolInput.trim().toUpperCase();
-  const searching = chooseSymbol.length >= 2 && chooseSymbol !== symbol;
+  const searching = chooseSymbol.length >= 2 && chartInstrumentKey(chooseSymbol) !== instrument;
   const symbolQuery = useQuery({
     queryKey: ['chart-symbol-search', chooseSymbol],
     enabled: searchOpen && searching,
@@ -1280,6 +1281,7 @@ export function Chart() {
   const handleSymbolChange = (value: string) => {
     const next = normalizeChartSymbol(value);
     if (!next) return;
+    setSymbolInput(formatStockSymbol(next));
     setWorkspace(previous => ({
       ...previous, symbol: next, recent: [next, ...previous.recent.filter(item => item !== next)].slice(0, 10),
       paneSymbols: sanitizePaneSymbols((previous.paneSymbols ?? []).map(item =>
@@ -1480,7 +1482,8 @@ export function Chart() {
                 if (event.key === 'Enter') {
                   if (searchOpen && searching && symbolQuery.isFetching && !activeSuggestion) return;
                   const exact = suggestions.find(item => chartInstrumentKey(item.symbol) === chartInstrumentKey(chooseSymbol));
-                  handleSymbolChange(activeSuggestion?.symbol ?? exact?.symbol ?? (searching ? suggestions[0]?.symbol : undefined) ?? symbolInput);
+                  const typedSymbol = chartInstrumentKey(chooseSymbol) === instrument ? symbol : symbolInput;
+                  handleSymbolChange(activeSuggestion?.symbol ?? exact?.symbol ?? (searching ? suggestions[0]?.symbol : undefined) ?? typedSymbol);
                 }
                 if (event.key === 'Escape' && searchOpen) {
                   event.stopPropagation();
@@ -1505,12 +1508,12 @@ export function Chart() {
                 <div id={symbolResultsId} role="listbox" aria-label="Symbol suggestions">
                   {suggestions.map((item, index) => (
                     <div key={item.symbol} id={`${symbolResultsId}-${index}`} role="option" aria-selected={index === searchIndex}
-                      aria-label={[item.symbol, item.name, item.exchange].filter(Boolean).join(", ")}
+                      aria-label={[formatStockSymbol(item.symbol), item.name && formatStockSymbol(item.name), item.exchange].filter(Boolean).join(", ")}
                       className={cn('cursor-pointer px-3 py-2 text-left hover:bg-muted', index === searchIndex && 'bg-muted')}
                       onPointerDown={event => event.preventDefault()} onClick={() => handleSymbolChange(item.symbol)}>
-                      <span className="font-mono text-sm">{item.symbol}</span>
+                      <span className="font-mono text-sm">{formatStockSymbol(item.symbol)}</span>
                       {item.exchange && <span className="ml-2 text-xs text-muted-foreground">{item.exchange}</span>}
-                      {item.name && <span className="block text-xs text-muted-foreground">{item.name}</span>}
+                      {item.name && <span className="block text-xs text-muted-foreground">{formatStockSymbol(item.name)}</span>}
                     </div>
                   ))}
                 </div>
@@ -1567,6 +1570,7 @@ export function Chart() {
             <ChartToolButton label="Layouts" icon={<LayoutGrid />} aria-expanded={showLayouts}
               onClick={() => setShowLayouts(value => !value)} />
             <ChartToolButton label={replaying ? 'Return to live' : 'Bar Replay'} icon={replaying ? <Radio /> : <Rewind />}
+              aria-pressed={replaying}
               disabled={!replaying && historyBars.length < 2} onClick={() => {
                 setReplayIndex(replaying ? null : Math.max(0, historyBars.length - 30));
                 setReplayPlaying(false); fittedScope.current = '';
@@ -1603,7 +1607,7 @@ export function Chart() {
             <input className="w-24 bg-card border rounded px-1" aria-label="Compare symbol" placeholder="Symbol" value={compareInput}
               onChange={event => setCompareInput(event.target.value)} />
             <Button type="submit" variant="ghost" size="sm" disabled={replaying}>Compare</Button>
-            {compareSymbol && <Button variant="ghost" size="sm" onClick={() => { setCompareSymbol(''); setCompareInput(''); }}>Remove {compareSymbol}</Button>}
+            {compareSymbol && <Button variant="ghost" size="sm" onClick={() => { setCompareSymbol(''); setCompareInput(''); }}>Remove {formatStockSymbol(compareSymbol)}</Button>}
           </form>
           {compareSymbol && <Button size="sm" variant="ghost" aria-pressed={comparePane} onClick={() => setComparePane(value => !value)}>{comparePane ? 'Use overlay' : 'Separate chart'}</Button>}
           <Button size="sm" variant="ghost" aria-pressed={strategyOverlay} onClick={() => setStrategyOverlay(value => !value)}>ORB levels</Button>
@@ -1711,7 +1715,7 @@ export function Chart() {
       )}
       {showAlerts && (
         <section className="bg-card border-b p-2 flex flex-wrap gap-2 items-center" aria-label="Chart alerts">
-          <strong>Alerts for {symbol}</strong>
+          <strong>Alerts for {formatStockSymbol(symbol)}</strong>
           <Button size="sm" variant="ghost" aria-pressed={monitorAlerts} disabled={replaying} onClick={() => setMonitorAlerts(value => !value)}>
             {monitorAlerts ? 'Stop monitoring while open' : 'Monitor while open'}
           </Button>
@@ -1719,7 +1723,7 @@ export function Chart() {
           <Button size="sm" variant="outline" disabled={replaying || alertsNeedKey || checkAlerts.isPending} onClick={() => checkAlerts.mutate()}>Check alerts now</Button>
           <Button size="sm" disabled={replaying || saveAlert.isPending} onClick={() => openPriceAlert(quote?.price ?? chartData.at(-1)?.close ?? 0)}>New price alert</Button>
           {alertDraft && <form className="flex flex-wrap gap-2 items-center" onSubmit={event => { event.preventDefault(); if (!replaying && !alertsNeedKey && !saveAlert.isPending) saveAlert.mutate(alertDraft); }}>
-            <span>{alertDraft.symbol}</span>
+            <span>{formatStockSymbol(alertDraft.symbol)}</span>
             <select aria-label="Alert condition" value={alertDraft.direction} onChange={event => setAlertDraft({ ...alertDraft, direction: event.target.value, price: event.target.value.startsWith('rsi_') ? 70 : alertDraft.price })}>
               <option value="above">At or above</option><option value="below">At or below</option>
               <option value="cross_above">Crosses above</option><option value="cross_below">Crosses below</option>
@@ -1747,7 +1751,7 @@ export function Chart() {
             <Button size="sm" type="submit" disabled={saveAlert.isPending || replaying || alertsNeedKey}>{saveAlert.isPending ? 'Saving alert…' : 'Save alert'}</Button>
             <Button size="sm" variant="ghost" type="button" onClick={() => setAlertDraft(null)}>Cancel</Button>
           </form>}
-          {alertsNeedKey && <AlertApiAccess<AlertRule> onConnect={rules => {
+          {alertsNeedKey && <AlertApiAccess<{ rules: AlertRule[] }> onConnect={rules => {
             saveAlert.reset();
             deleteAlert.reset();
             pauseAlert.reset();
@@ -1766,7 +1770,7 @@ export function Chart() {
           </div>)}
           {showAlertAudit && <div className="w-full max-h-32 overflow-auto" aria-label="Alert audit history">
             {alertAudit.isError ? 'History unavailable' : alertAudit.data?.events?.length
-              ? alertAudit.data.events.slice(-20).reverse().map((item, index) => <p key={index}>{item.symbol} · {item.event} · {IST_CLOCK_SECONDS.format(new Date(item.time))} IST</p>)
+              ? alertAudit.data.events.slice(-20).reverse().map((item, index) => <p key={index}>{formatStockSymbol(item.symbol)} · {item.event} · {IST_CLOCK_SECONDS.format(new Date(item.time))} IST</p>)
               : 'No audit events'}
           </div>}
         </section>
@@ -1791,7 +1795,7 @@ export function Chart() {
           {contextTab !== 'watchlist' && <div className="p-2 max-h-56 overflow-auto">
             {contextTab === 'news' ? news.isPending ? 'Loading news…' : news.data?.news?.length ? news.data.news.map((item, index) => <p key={index}>{item.title}</p>) : 'No news available'
               : details.isPending ? 'Loading details…' : details.data ? <>
-                <p>{details.data.name ?? symbol} · {details.data.sector ?? 'Sector unavailable'}</p>
+                <p>{formatStockSymbol(details.data.name ?? symbol)} · {details.data.sector ?? 'Sector unavailable'}</p>
                 {contextTab === 'details' && !replaying && <p>Day high {formatQuotePrice(quote?.dayHigh)} · Day low {formatQuotePrice(quote?.dayLow)}</p>}
                 {contextTab === 'fundamentals' && <p>Market cap {formatQuotePrice(details.data.marketCap)} · P/E {details.data.pe ?? '—'} · ROE {details.data.roe ?? '—'}</p>}
               </> : 'Details unavailable'}
@@ -1815,7 +1819,7 @@ export function Chart() {
               <input aria-label="New group name" placeholder="Group name" className="border rounded w-32" value={groupName} onChange={event => setGroupName(event.target.value)} />
               <Button type="submit" size="sm">Create group</Button>
               {customGroup && <Button type="button" size="sm" onClick={() => setWorkspace(previous => ({ ...previous, groups: previous.groups.map(group =>
-                group.id === customGroup.id ? { ...group, symbols: [...new Set([...group.symbols, symbol])] } : group) }))}>Add {symbol}</Button>}
+                group.id === customGroup.id ? { ...group, symbols: [...new Set([...group.symbols, symbol])] } : group) }))}>Add {formatStockSymbol(symbol)}</Button>}
             </form>
             {contextGroup === 'my' && !watchRows.length && <p className="p-2">{watchlistQuery.isPending ? 'Loading watchlist…' : watchlistQuery.error instanceof ApiError && watchlistQuery.error.status === 401 ? 'Sign in to load My Watchlist, or choose Quick list.' : watchlistQuery.isError ? 'Watchlist unavailable' : 'Watchlist is empty'}</p>}
             {watchRows.length > 0 && (
@@ -1860,15 +1864,15 @@ export function Chart() {
               onClick={() => setWorkspace(previous => ({ ...previous, priceLine: !previous.priceLine }))} />
             <ChartToolButton label="Snap to OHLC" icon={<Magnet />} side="right" aria-pressed={magnet} onClick={() => setMagnet(value => !value)} />
           </div>
-          <select aria-label="Advanced drawing tool" className="border rounded bg-card max-w-24" value={activeTool && !['horizontal', 'trend', 'alert'].includes(activeTool) ? activeTool : ''}
+          <select aria-label="Advanced drawing tool" className="border rounded bg-card w-full" value={activeTool && !['horizontal', 'trend', 'alert'].includes(activeTool) ? activeTool : ''}
             onChange={event => { setDraft([]); setKeyboardPoint(null); setActiveTool(event.target.value ? event.target.value as DrawKind : null); if (event.target.value !== 'text') setDrawSheetOpen(false); }}>
             <option value="">More tools</option>
             <option value="channel">Channel</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option>
             <option value="fibonacci">Fibonacci</option><option value="vertical">Vertical line</option>
             <option value="text">Text annotation</option><option value="measure">Measure</option>
           </select>
-          {activeTool === 'text' && <input aria-label="Annotation text" maxLength={120} className="border rounded max-w-24" value={annotation} onChange={event => setAnnotation(event.target.value)} />}
-          {activeTool && <Button size="sm" variant="ghost" onClick={() => containerRef.current?.focus({ preventScroll: true })}>Focus chart</Button>}
+          {activeTool === 'text' && <input aria-label="Annotation text" maxLength={120} className="border rounded w-full" value={annotation} onChange={event => setAnnotation(event.target.value)} />}
+          {activeTool && <Button size="sm" variant="ghost" className="w-full" onClick={() => containerRef.current?.focus({ preventScroll: true })}>Focus chart</Button>}
           {(drawings.length > 0 || undo.length > 0 || redo.length > 0) && <details>
             <summary>Drawings</summary>
             <div className="chart-drawing-list bg-card border rounded p-2">

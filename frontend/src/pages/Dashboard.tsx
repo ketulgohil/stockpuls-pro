@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { useLivePortfolio } from '@/api/livePortfolio';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
@@ -108,7 +109,7 @@ function MarketMoversSection() {
             {!data.length && <TableRow><TableCell colSpan={5}>Market movers unavailable</TableCell></TableRow>}
             {data.map((row) => (
               <TableRow key={row.symbol} hover>
-                <TableCell className="font-semibold text-foreground px-lg py-md">{row.symbol}</TableCell>
+                <TableCell className="font-semibold text-foreground px-lg py-md">{formatStockSymbol(row.symbol)}</TableCell>
                 <TableCell className="font-mono px-lg py-md">{row.ltp}</TableCell>
                 <TableCell className={`font-mono font-semibold px-lg py-md ${row.positive ? 'text-bullish' : 'text-bearish'}`}>
                   {row.change}
@@ -178,7 +179,7 @@ function SentinelFeedSection() {
               <span className="text-xs font-semibold">{alert.type}</span>
               <span className="text-[10px] text-muted-foreground font-mono">{alert.time}</span>
             </div>
-            <p className="text-sm font-semibold text-foreground">{alert.symbol}</p>
+            <p className="text-sm font-semibold text-foreground">{formatStockSymbol(alert.symbol)}</p>
             <p className="text-xs text-muted-foreground">{alert.message}</p>
           </div>
         ))}

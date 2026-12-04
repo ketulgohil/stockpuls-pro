@@ -4,10 +4,18 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 interface Props<Rule> {
-  onConnect: (rules: { rules: Rule[] }) => void;
+  onConnect: (rules: Rule) => void;
+  endpoint?: string;
+  submitLabel?: string;
+  ariaLabel?: string;
 }
 
-export function AlertApiAccess<Rule>({ onConnect }: Props<Rule>) {
+export function AlertApiAccess<Rule = { rules: unknown[] }>({
+  onConnect,
+  endpoint = '/alerts/rules',
+  submitLabel = 'Connect alerts',
+  ariaLabel = 'Connect alert API',
+}: Props<Rule>) {
   const [key, setKey] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -18,7 +26,7 @@ export function AlertApiAccess<Rule>({ onConnect }: Props<Rule>) {
     setPending(true);
     setError('');
     try {
-      const result = await api.get<{ rules: Rule[] }>('/alerts/rules', {
+      const result = await api.get<Rule>(endpoint, {
         skipAuth: true, headers: { Authorization: `Bearer ${credential}` },
       });
       localStorage.setItem('auth_token', credential);
@@ -34,7 +42,7 @@ export function AlertApiAccess<Rule>({ onConnect }: Props<Rule>) {
   }
 
   return (
-    <form className="w-full space-y-2 rounded border border-border p-2" aria-label="Connect alert API"
+    <form className="w-full space-y-2 rounded border border-border p-2" aria-label={ariaLabel}
       onSubmit={event => {
         event.preventDefault();
         void connect();
@@ -46,7 +54,7 @@ export function AlertApiAccess<Rule>({ onConnect }: Props<Rule>) {
             disabled={pending} />
         </div>
         <Button size="sm" type="submit" disabled={!key.trim() || pending}>
-          {pending ? 'Checking key…' : 'Connect alerts'}
+          {pending ? 'Checking key…' : submitLabel}
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">

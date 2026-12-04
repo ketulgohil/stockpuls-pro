@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { OrderStateBadge, TradeModeBadge } from '@/features/trading/tradeLabels';
 import { useOrdersStore } from '@/stores/paper-trading/useOrdersStore';
@@ -212,7 +213,7 @@ export function OrderTerminal() {
                       )}
                     >
                       <div>
-                        <p className="font-semibold font-mono">{sym.symbol}</p>
+                        <p className="font-semibold font-mono">{formatStockSymbol(sym.symbol)}</p>
                         <p className="text-xs text-muted-foreground">{sym.name}</p>
                       </div>
                       <div className="text-right">
@@ -396,7 +397,7 @@ export function OrderTerminal() {
           {form.formState.errors.root && <p className="text-sm text-destructive" role="alert">{form.formState.errors.root.message}</p>}
           <Button type="submit" size="lg" disabled={!canAfford || !symbolData || reviewedOrder !== null}>Review paper order</Button>
           {lastOrder && <p className="flex flex-wrap items-center gap-2 text-sm" role="status">
-            Paper order {lastOrder.id.slice(-8)} · {lastOrder.symbol} <OrderStateBadge status={lastOrder.status} />
+            Paper order {lastOrder.id.slice(-8)} · {formatStockSymbol(lastOrder.symbol)} <OrderStateBadge status={lastOrder.status} />
           </p>}
         </CardFooter>
       </form>
@@ -413,13 +414,13 @@ export function OrderTerminal() {
                 <th scope="col" className="p-2 text-left">State</th><th scope="col" className="p-2" aria-label="Actions" />
               </tr></thead>
               <tbody>{orders.map(order => <tr className="border-b border-border" key={order.id}>
-                <th scope="row" className="p-2 text-left font-mono">{order.symbol}</th>
+                <th scope="row" className="p-2 text-left font-mono">{formatStockSymbol(order.symbol)}</th>
                 <td className="p-2">{order.side} · {order.type}</td>
                 <td className="p-2 text-right">{order.filledQuantity} / {order.quantity}</td>
                 <td className="p-2 text-right">{formatQuotePrice(order.price)}</td>
                 <td className="p-2"><OrderStateBadge status={order.status} /></td>
                 <td className="p-2 text-right">{(order.status === 'PENDING' || order.status === 'OPEN') &&
-                  <Button type="button" variant="outline" size="sm" aria-label={`Cancel ${order.symbol} paper order`} onClick={() => setPendingCancel(order.id)}>Cancel</Button>}</td>
+                  <Button type="button" variant="outline" size="sm" aria-label={`Cancel ${formatStockSymbol(order.symbol)} paper order`} onClick={() => setPendingCancel(order.id)}>Cancel</Button>}</td>
               </tr>)}</tbody>
             </table>
           </div>
@@ -429,7 +430,7 @@ export function OrderTerminal() {
     <ConfirmDialog
       open={reviewedOrder !== null} title="Confirm paper order" confirmLabel="Place paper order"
       description={reviewedOrder && <>
-        <p>{reviewedOrder.side} {reviewedOrder.quantity} {reviewedOrder.symbol} · {reviewedOrder.type}</p>
+        <p>{reviewedOrder.side} {reviewedOrder.quantity} {formatStockSymbol(reviewedOrder.symbol)} · {reviewedOrder.type}</p>
         <p>Review price {formatQuotePrice(reviewedOrder.price)} · Gross value {formatQuotePrice(reviewedOrder.quantity * reviewedOrder.price)}</p>
         {reviewedOrder.triggerPrice !== undefined && <p>Trigger price {formatQuotePrice(reviewedOrder.triggerPrice)}</p>}
         <p className="mt-2">This order uses the paper simulator.</p>

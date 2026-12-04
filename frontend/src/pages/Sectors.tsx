@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { formatQuoteChange } from '@/api/liveQuotes';
 import { formatResearchMarketCap } from '@/features/research/format';
 import '@/features/research/research.css';
@@ -10,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/cn';
 import { useQuery } from '@tanstack/react-query';
-import { queries } from '@/api/endpoints';
+import { queries, type SectorPerformance } from '@/api/endpoints';
 
 interface Sector {
   id: string;
@@ -19,9 +20,14 @@ interface Sector {
   marketCap: number;
   peRatio: number;
   stocksCount: number;
+  advancing: number | null;
+  declining: number | null;
+  unchanged: number;
   topStock: string;
-  topStockChange: number;
+  topStockChange?: number;
   topStockSymbol: string;
+  topLoser: string | null;
+  topLoserChange: number | null;
   description: string;
 }
 
@@ -46,9 +52,49 @@ export function Sectors() {
   const [sortBy, setSortBy] = useState<'performance' | 'marketCap' | 'name'>('performance');
 
   const { data: sectors = [], isLoading, error, refetch, dataUpdatedAt } = useQuery({
-    ...(queries.sectors() as unknown as { queryKey: readonly unknown[]; queryFn: () => Promise<Sector[]> }),
+    ...queries.sectors(),
+    select: (data: SectorPerformance[]): Sector[] => data.map(s => {
+      const name = s.sector || s.name || 'Unknown';
+      const performance = Number(s.changePct ?? s.change ?? 0);
+      const stocksCount = Number(s.stocks ?? s.stockCount ?? s.symbols?.length ?? 0);
+      const advancing = typeof s.advancing === 'number' ? s.advancing : null;
+      const declining = typeof s.declining === 'number' ? s.declining : null;
+      const unchanged = typeof s.unchanged === 'number' ? s.unchanged : 0;
+      const fallbackTop = s.symbols?.[0] ? formatStockSymbol(s.symbols[0]) : 'N/A';
+      const topStockSymbol = s.topGainer?.symbol || fallbackTop;
+      const topStockChange = typeof s.topGainer?.changePct === 'number' ? s.topGainer.changePct : undefined;
+      const description =
+        advancing !== null && declining !== null
+          ? `Adv: ${advancing}, Dec: ${declining}`
+          : s.symbols?.length
+            ? s.symbols.slice(0, 3).map(sym => formatStockSymbol(sym)).join(', ')
+            : `${stocksCount} stocks`;
+
+      return {
+        id: name,
+        name,
+        performance,
+        marketCap: Number(s.marketCap ?? 0),
+        peRatio: Number(s.peRatio ?? 0),
+        stocksCount,
+        advancing,
+        declining,
+        unchanged,
+        topStock: topStockSymbol,
+        topStockChange,
+        topStockSymbol,
+        topLoser: s.topLoser?.symbol ?? null,
+        topLoserChange: typeof s.topLoser?.changePct === 'number' ? s.topLoser.changePct : null,
+        description,
+      };
+    }),
     refetchInterval: 60000,
   });
+
+  const rankById = useMemo(() => {
+    const ranked = [...sectors].sort((a, b) => b.performance - a.performance);
+    return new Map(ranked.map((s, idx) => [s.id, idx + 1]));
+  }, [sectors]);
 
   const filteredSectors = useMemo(() => {
     let result = [...sectors];
@@ -62,7 +108,7 @@ export function Sectors() {
       );
     }
 
-    result.sort((a, b) => sortBy === 'name' ? a.name.localeCompare(b.name) : b[sortBy] - a[sortBy]);
+    result.sort((a, b) => sortBy === 'name' ? a.name.localeCompare(b.name) : (b[sortBy] ?? -Infinity) - (a[sortBy] ?? -Infinity));
 
     return result;
   }, [sectors, searchQuery, sortBy]);
@@ -186,35 +232,41 @@ export function Sectors() {
                   {/* Top Stock */}
                   <div className="flex items-center justify-between p-sm bg-muted/30 rounded-lg border border-border/50">
                     <div className="flex items-center gap-sm min-w-0">
-                      <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0', sector.topStockChange >= 0 ? 'bg-bullish/10' : 'bg-bearish/10')}>
-                        {sector.topStockChange >= 0 ? (
-                          <TrendingUp className={cn('h-4 w-4', sector.topStockChange >= 0 ? 'text-bullish' : 'text-bearish')} aria-hidden="true" />
+                      <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0', (sector.topStockChange ?? 0) >= 0 ? 'bg-bullish/10' : 'bg-bearish/10')}>
+                        {(sector.topStockChange ?? 0) >= 0 ? (
+                          <TrendingUp className={cn('h-4 w-4', (sector.topStockChange ?? 0) >= 0 ? 'text-bullish' : 'text-bearish')} aria-hidden="true" />
                         ) : (
-                          <TrendingDown className={cn('h-4 w-4', sector.topStockChange >= 0 ? 'text-bullish' : 'text-bearish')} aria-hidden="true" />
+                          <TrendingDown className={cn('h-4 w-4', (sector.topStockChange ?? 0) >= 0 ? 'text-bullish' : 'text-bearish')} aria-hidden="true" />
                         )}
                       </div>
                       <div className="min-w-0">
-                        <p className="font-medium text-foreground truncate">{sector.topStock}</p>
-                        <p className="text-xs text-muted-foreground font-mono">{sector.topStockSymbol}</p>
+                        <p className="font-medium text-foreground truncate">{formatStockSymbol(sector.topStock)}</p>
+                        <p className="text-xs text-muted-foreground font-mono">{formatStockSymbol(sector.topStockSymbol)}</p>
                       </div>
                     </div>
                     <div className="text-right">
-                      <p className={cn('font-semibold font-mono text-sm', getPerformanceColor(sector.topStockChange))}>
+                      <p className={cn('font-semibold font-mono text-sm', getPerformanceColor(sector.topStockChange ?? 0))}>
                         {formatQuoteChange(sector.topStockChange)}
                       </p>
-                      <p className="text-[10px] text-muted-foreground">Top Performer</p>
+                      <p className="text-[10px] text-muted-foreground">{sector.topStockChange === undefined ? 'Sector member' : 'Top Performer'}</p>
                     </div>
                   </div>
 
                   {/* Metrics Grid */}
                   <div className="grid grid-cols-2 gap-sm text-xs">
                     <div>
-                      <p className="text-muted-foreground">Market Cap</p>
-                      <p className="font-mono text-foreground">{formatResearchMarketCap(sector.marketCap)}</p>
+                      <p className="text-muted-foreground">{sector.marketCap > 0 ? 'Market Cap' : 'Top Laggard'}</p>
+                      <p className="font-mono text-foreground">
+                        {sector.marketCap > 0
+                          ? formatResearchMarketCap(sector.marketCap)
+                          : sector.topLoser
+                            ? `${sector.topLoser} (${formatQuoteChange(sector.topLoserChange ?? 0)})`
+                            : '—'}
+                      </p>
                     </div>
                     <div>
                       <p className="text-muted-foreground">P/E Ratio</p>
-                      <p className="font-mono text-foreground">{sector.peRatio.toFixed(1)}x</p>
+                      <p className="font-mono text-foreground">{sector.peRatio > 0 ? `${sector.peRatio.toFixed(1)}x` : '—'}</p>
                     </div>
                     <div>
                       <p className="text-muted-foreground">Stocks</p>
@@ -222,19 +274,26 @@ export function Sectors() {
                     </div>
                     <div>
                       <p className="text-muted-foreground">Rank</p>
-                      <p className="font-mono text-foreground">#{sectors.findIndex(s => s.id === sector.id) + 1}</p>
+                      <p className="font-mono text-foreground">#{rankById.get(sector.id) ?? '—'}</p>
                     </div>
                   </div>
 
-                  {/* Sparkline Placeholder */}
-                  <div className="h-16 relative pt-2">
-                    <canvas
-                      className="w-full h-full"
-                      aria-label={`${sector.name} performance sparkline`}
-                      width={300}
-                      height={64}
-                    />
-                  </div>
+                  {/* Breadth Bar */}
+                  {sector.advancing !== null && sector.declining !== null && (sector.advancing + sector.declining + sector.unchanged) > 0 && (() => {
+                    const total = sector.advancing + sector.declining + sector.unchanged;
+                    const advPct = (sector.advancing / total) * 100;
+                    const unchPct = (sector.unchanged / total) * 100;
+                    const decPct = (sector.declining / total) * 100;
+                    return (
+                      <div className="pt-1 space-y-1" aria-label={`${sector.name} breadth: ${sector.advancing} advancing, ${sector.declining} declining`}>
+                        <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden flex">
+                          {advPct > 0 && <div className="bg-bullish h-full" style={{ width: `${advPct}%` }} />}
+                          {unchPct > 0 && <div className="bg-muted-foreground/40 h-full" style={{ width: `${unchPct}%` }} />}
+                          {decPct > 0 && <div className="bg-bearish h-full" style={{ width: `${decPct}%` }} />}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </CardBody>
               </Card>
             ))
@@ -273,7 +332,6 @@ export function Sectors() {
               </div>
               <div className="text-center p-md bg-info/5 rounded-lg border border-info/10">
                 <div className="text-2xl font-bold font-mono text-info">
-                  {sectors.reduce((sum, s) => sum + s.performance, 0) / sectors.length > 0 ? '+' : ''}
                   {formatQuoteChange(sectors.reduce((sum, s) => sum + s.performance, 0) / (sectors.length || 1))}
                 </div>
                 <div className="text-xs text-muted-foreground mt-xs">Avg Performance</div>

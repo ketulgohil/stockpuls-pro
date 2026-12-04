@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import '@/features/trading/trading.css';
 import { TradeModeBadge, OrderStateBadge } from '@/features/trading/tradeLabels';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
@@ -160,7 +161,7 @@ export function TraderDesk() {
                 <tbody className="divide-y divide-border/50">
                   {SCANNER_RESULTS.map((stock, index) => (
                     <tr key={stock.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{stock.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(stock.symbol)}</td>
                       <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[stock.symbol]?.price)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quotes.data?.[stock.symbol]?.change ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatQuoteChange(quotes.data?.[stock.symbol]?.changePercent)}</td>
@@ -214,7 +215,7 @@ export function TraderDesk() {
                 <tbody className="divide-y divide-border/50">
                   {ENTRY_TRIGGERS.map((trigger, index) => (
                     <tr key={trigger.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{trigger.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(trigger.symbol)}</td>
                       <td className="px-4 py-3 text-sm text-foreground">{trigger.condition}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge
@@ -274,7 +275,7 @@ export function TraderDesk() {
                 <tbody className="divide-y divide-border/50">
                   {EXIT_LEVELS.map((exit, index) => (
                     <tr key={exit.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{exit.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(exit.symbol)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(exit.entry)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target1)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target2)}</td>
@@ -320,7 +321,7 @@ export function TraderDesk() {
                 <tbody className="divide-y divide-border/50">
                   {POSITION_SIZING.map((pos, index) => (
                     <tr key={pos.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{pos.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(pos.symbol)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(pos.capital)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm">{pos.riskPerTrade}%</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm text-warning">{formatCompactCurrency(pos.riskAmount)}</td>
@@ -396,7 +397,7 @@ export function TraderDesk() {
                   {PENDING_ORDERS.map((order, index) => (
                     <tr key={order.id} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                       <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{order.id}</td>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{order.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(order.symbol)}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant={order.type === 'BUY' ? 'success' : 'destructive'} size="sm" dot>{order.type}</Badge>
                       </td>
@@ -447,7 +448,7 @@ export function TraderDesk() {
                   {HISTORICAL_TRADES.map((trade, index) => (
                     <tr key={trade.date} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                       <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{trade.date}</td>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{trade.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(trade.symbol)}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant={trade.side === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{trade.side}</Badge>
                       </td>
@@ -493,7 +494,7 @@ export function TraderDesk() {
                   {INSTITUTIONAL_FLOWS.map((flow, index) => (
                     <tr key={index} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                       <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{flow.date}</td>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{flow.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(flow.symbol)}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant={flow.type.includes('BUY') ? 'success' : 'destructive'} size="sm" dot>{flow.type}</Badge>
                       </td>
@@ -538,7 +539,7 @@ export function TraderDesk() {
                 <tbody className="divide-y divide-border/50">
                   {ANALYST_CONSENSUS.map((analyst, index) => (
                     <tr key={analyst.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{analyst.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(analyst.symbol)}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="success" size="sm" dot>{analyst.rating}</Badge>
                       </td>
@@ -581,7 +582,7 @@ export function TraderDesk() {
                     </div>
                     <div>
                       <p className="font-medium text-foreground flex items-center gap-sm">
-                        <span className="font-mono text-muted-foreground">{alert.symbol}</span>
+                        <span className="font-mono text-muted-foreground">{formatStockSymbol(alert.symbol)}</span>
                         <Badge variant="default" size="sm" className="text-[10px]">{alert.type}</Badge>
                       </p>
                       <p className="text-sm text-muted-foreground">{alert.message}</p>

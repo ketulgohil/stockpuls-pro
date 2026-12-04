@@ -17,6 +17,10 @@
   flex-wrap: wrap;
 }
 
+.trading-workspace .paper-trading-tabs {
+  flex-wrap: nowrap;
+}
+
 .trading-table {
   position: relative;
   max-width: 100%;

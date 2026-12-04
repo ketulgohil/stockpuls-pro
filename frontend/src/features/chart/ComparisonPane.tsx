@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { chartPalette } from '@/styles/terminalTheme';
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { ColorType, createChart, type IChartApi, type ISeriesApi, type SeriesType, type Time } from 'lightweight-charts';
@@ -102,9 +103,9 @@ export function ComparisonPane({ symbol, main, timeline, comparison, crosshair, 
     return () => { if (seriesRef.current === series) series.removePriceLine(line); };
   }, [quote, main, paneId, kind, theme]);
 
-  return <section aria-label={`${symbol} synchronized chart`} className="min-w-0 shrink-0 border border-border rounded-md bg-card">
+  return <section aria-label={`${formatStockSymbol(symbol)} synchronized chart`} className="min-w-0 shrink-0 border border-border rounded-md bg-card">
     <div className="flex flex-wrap items-center justify-between gap-x-2 border-b px-2 text-xs">
-      <span className="py-2 font-semibold">{symbol} · synchronized to main chart</span>
+      <span className="py-2 font-semibold">{formatStockSymbol(symbol)} · synchronized to main chart</span>
       {actions}
     </div>
     <div ref={elementRef} className={kind === 'candles' ? 'h-56' : 'h-48'} />

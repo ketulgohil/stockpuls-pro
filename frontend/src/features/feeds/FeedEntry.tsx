@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import type { ReactNode } from 'react';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 
@@ -31,7 +32,7 @@ export function FeedEntry({ instrument, title, reason, metadata, status, actions
 }) {
   return (
     <article className="feed-entry">
-      {instrument && <p className="feed-instrument">{instrument}</p>}
+      {instrument && <p className="feed-instrument">{formatStockSymbol(instrument)}</p>}
       <h2 className="text-base font-semibold text-foreground">{title}</h2>
       {reason && <p className="text-sm leading-relaxed text-muted-foreground">{reason}</p>}
       {(metadata || status) && <div className="feed-meta">

@@ -1,10 +1,14 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { formatResearchPriceChange } from '@/features/research/format';
 import '@/features/trading/trading.css';
 import { TradeModeBadge } from '@/features/trading/tradeLabels';
 import { useLivePortfolio } from '@/api/livePortfolio';
+import { api, ApiError } from '@/api/client';
+import { AlertApiAccess } from '@/features/chart/AlertApiAccess';
 
 import { useState, useCallback, useMemo } from 'react';
-import { Briefcase, TrendingUp, TrendingDown, DollarSign, PieChart, BarChart2, RefreshCw, Loader2, AlertTriangle, Search } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Briefcase, TrendingUp, TrendingDown, DollarSign, PieChart, BarChart2, RefreshCw, Loader2, AlertTriangle, Search, Plus, Trash2 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -61,12 +65,98 @@ const formatNumber = (value: number): string => {
 };
 
 export function Portfolio() {
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [sortConfig, setSortConfig] = useState<{ key: keyof Holding; direction: 'asc' | 'desc' }>({ key: 'weight', direction: 'desc' });
+  const [addOpen, setAddOpen] = useState(false);
+  const [addSymbol, setAddSymbol] = useState('');
+  const [addQty, setAddQty] = useState('');
+  const [addPrice, setAddPrice] = useState('');
+  const [addError, setAddError] = useState('');
+  const [sellTarget, setSellTarget] = useState<Holding | null>(null);
+  const [sellQty, setSellQty] = useState('');
+  const [sellPrice, setSellPrice] = useState('');
+  const [sellError, setSellError] = useState('');
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
   const portfolio = useLivePortfolio();
   const isLoading = portfolio.isPending;
   const lastUpdated = portfolio.dataUpdatedAt ? new Date(portfolio.dataUpdatedAt) : null;
   const fetchData = () => { void portfolio.refetch(); };
+
+  const addHoldingMutation = useMutation({
+    mutationFn: (payload: { symbol: string; quantity: number; buy_price: number }) =>
+      api.post('/portfolio', payload),
+    onSuccess: () => {
+      setAddSymbol('');
+      setAddQty('');
+      setAddPrice('');
+      setAddError('');
+      setAddOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['live-portfolio'] });
+    },
+    onError: (err) => {
+      setAddError(err instanceof ApiError ? err.message : 'Failed to add holding.');
+    },
+  });
+
+  const sellHoldingMutation = useMutation({
+    mutationFn: ({ symbol, quantity, price }: { symbol: string; quantity: number; price: number | null }) =>
+      api.post(`/portfolio/${encodeURIComponent(symbol)}/sell`, { quantity, price }),
+    onSuccess: () => {
+      setSellTarget(null);
+      setSellQty('');
+      setSellPrice('');
+      setSellError('');
+      void queryClient.invalidateQueries({ queryKey: ['live-portfolio'] });
+    },
+    onError: (err) => {
+      setSellError(err instanceof ApiError ? err.message : 'Failed to sell holding.');
+    },
+  });
+
+  const removeHoldingMutation = useMutation({
+    mutationFn: (symbol: string) => api.delete(`/portfolio/${encodeURIComponent(symbol)}`),
+    onSuccess: () => {
+      setConfirmRemove(null);
+      setActionError('');
+      void queryClient.invalidateQueries({ queryKey: ['live-portfolio'] });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : 'Failed to remove holding.');
+    },
+  });
+
+  function handleAddSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = addSymbol.trim().toUpperCase();
+    const symbol = raw.includes('.') ? raw : `${raw}.NS`;
+    const quantity = Number(addQty);
+    const buy_price = Number(addPrice);
+    if (!raw || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(buy_price) || buy_price <= 0) {
+      setAddError('Enter a valid symbol, quantity (> 0), and buy price (> 0).');
+      return;
+    }
+    setAddError('');
+    addHoldingMutation.mutate({ symbol, quantity, buy_price });
+  }
+
+  function handleSellSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!sellTarget) return;
+    const quantity = Number(sellQty);
+    const parsedPrice = sellPrice.trim() ? Number(sellPrice) : null;
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > sellTarget.quantity) {
+      setSellError(`Quantity must be between 0 and ${sellTarget.quantity}.`);
+      return;
+    }
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice <= 0)) {
+      setSellError('Sell price must be greater than 0, or leave blank for live price.');
+      return;
+    }
+    setSellError('');
+    sellHoldingMutation.mutate({ symbol: sellTarget.symbol, quantity, price: parsedPrice });
+  }
   const holdings = useMemo((): Holding[] => {
     const total = portfolio.data?.summary.totalValue || 0;
     return (portfolio.data?.holdings ?? []).flatMap(row => {
@@ -112,7 +202,7 @@ export function Portfolio() {
       .map(([sector, data]) => ({
         sector,
         value: data.value,
-        percentage: (data.value / totalValue) * 100,
+        percentage: totalValue > 0 ? (data.value / totalValue) * 100 : 0,
         color: SECTOR_COLORS[sector] || 'var(--color-chart-text-muted)',
         holdings: data.holdings,
       }))
@@ -167,6 +257,10 @@ export function Portfolio() {
         </div>
         <div className="flex items-center gap-sm flex-wrap">
           <TradeModeBadge mode="marked" />
+          <Button size="sm" onClick={() => { setAddOpen(v => !v); setAddError(''); }}>
+            <Plus className="h-4 w-4" />
+            Add holding
+          </Button>
           <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
             <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
             Refresh
@@ -177,12 +271,128 @@ export function Portfolio() {
         </div>
       </div>
 
-      {portfolio.isError && <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card p-3">
-        <p role="status" className="text-sm text-warning">
-          {portfolio.data ? 'Latest refresh failed. Showing the last available portfolio snapshot.' : 'Portfolio unavailable. Check your connection or API key.'}
-        </p>
-        <Button variant="outline" size="sm" onClick={fetchData}>Retry portfolio</Button>
+      {portfolio.isError && <div className="space-y-3 rounded-md border border-border bg-card p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="text-sm text-warning">
+            {portfolio.data
+              ? 'Latest refresh failed. Showing the last available portfolio snapshot.'
+              : portfolio.error instanceof ApiError && portfolio.error.status === 401
+                ? 'Portfolio requires your StockPulse API key (APP_API_KEY).'
+                : 'Portfolio unavailable. Check your connection or API key.'}
+          </p>
+          <Button variant="outline" size="sm" onClick={fetchData}>Retry portfolio</Button>
+        </div>
+        {portfolio.error instanceof ApiError && portfolio.error.status === 401 && (
+          <AlertApiAccess
+            endpoint="/portfolio/live-pnl"
+            submitLabel="Connect portfolio"
+            ariaLabel="Connect portfolio API"
+            onConnect={() => { void portfolio.refetch(); }}
+          />
+        )}
       </div>}
+      {addOpen && (
+        <Card className="card-dashboard">
+          <CardHeader className="p-0 pb-md px-lg">
+            <CardTitle className="text-base font-semibold">Add Holding</CardTitle>
+          </CardHeader>
+          <CardBody className="p-0 px-lg pb-lg pt-0">
+            <form onSubmit={handleAddSubmit} className="flex flex-wrap items-end gap-3">
+              <div className="w-40">
+                <Input
+                  label="Symbol (e.g. RELIANCE)"
+                  placeholder="RELIANCE"
+                  value={addSymbol}
+                  onChange={e => { setAddSymbol(e.target.value); setAddError(''); }}
+                  required
+                />
+              </div>
+              <div className="w-28">
+                <Input
+                  label="Quantity"
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  placeholder="10"
+                  value={addQty}
+                  onChange={e => { setAddQty(e.target.value); setAddError(''); }}
+                  required
+                />
+              </div>
+              <div className="w-36">
+                <Input
+                  label="Buy Price (₹)"
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  placeholder="2500"
+                  value={addPrice}
+                  onChange={e => { setAddPrice(e.target.value); setAddError(''); }}
+                  required
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="submit" size="sm" disabled={addHoldingMutation.isPending}>
+                  {addHoldingMutation.isPending ? 'Adding…' : 'Save holding'}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setAddOpen(false)}>
+                  Cancel
+                </Button>
+              </div>
+              {addError && <p role="alert" className="w-full text-sm text-destructive">{addError}</p>}
+            </form>
+          </CardBody>
+        </Card>
+      )}
+
+      {sellTarget && (
+        <Card className="card-dashboard border-warning/40">
+          <CardHeader className="p-0 pb-md px-lg">
+            <CardTitle className="text-base font-semibold">
+              Sell {formatStockSymbol(sellTarget.symbol)} (Available: {formatNumber(sellTarget.quantity)})
+            </CardTitle>
+          </CardHeader>
+          <CardBody className="p-0 px-lg pb-lg pt-0">
+            <form onSubmit={handleSellSubmit} className="flex flex-wrap items-end gap-3">
+              <div className="w-32">
+                <Input
+                  label="Sell Quantity"
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  max={sellTarget.quantity}
+                  value={sellQty}
+                  onChange={e => { setSellQty(e.target.value); setSellError(''); }}
+                  required
+                />
+              </div>
+              <div className="w-44">
+                <Input
+                  label="Sell Price (₹, optional)"
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  placeholder="Live price"
+                  value={sellPrice}
+                  onChange={e => { setSellPrice(e.target.value); setSellError(''); }}
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="submit" size="sm" disabled={sellHoldingMutation.isPending}>
+                  {sellHoldingMutation.isPending ? 'Recording sale…' : 'Confirm sell'}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setSellTarget(null)}>
+                  Cancel
+                </Button>
+              </div>
+              {sellError && <p role="alert" className="w-full text-sm text-destructive">{sellError}</p>}
+            </form>
+          </CardBody>
+        </Card>
+      )}
+
+      {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
+
       {unmarked > 0 && <p role="status" className="text-sm text-warning">{unmarked} {unmarked === 1 ? 'holding has' : 'holdings have'} no quote. The values and exposure below cover priced holdings.</p>}
       {(portfolio.data || !portfolio.isError) && <>
       {/* Summary KPI Cards */}
@@ -215,30 +425,8 @@ export function Portfolio() {
         />
       </div>
 
-      {/* Sector Exposure & Holdings Table */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-md">
-        {/* Sector Exposure */}
-        <Card className="card-dashboard lg:col-span-1">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold flex items-center gap-sm">
-              <PieChart className="h-4 w-4 text-primary" />
-              Sector Exposure
-            </CardTitle>
-          </CardHeader>
-          <CardBody className="p-0 px-lg pb-lg pt-0">
-            <div className="space-y-sm">
-              {sectorExposure.map((sector) => (
-                <SectorRow key={sector.sector} sector={sector} />
-              ))}
-            </div>
-            <div className="pt-md border-t border-border/50 text-sm text-muted-foreground">
-              <p>Total: {formatCompactCurrency(sectorExposure.reduce((sum, s) => sum + s.value, 0))}</p>
-            </div>
-          </CardBody>
-        </Card>
-
-        {/* Holdings Table */}
-        <Card className="card-dashboard lg:col-span-2">
+      {/* Holdings Table */}
+      <Card className="card-dashboard">
           <CardHeader className="p-0 pb-lg px-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-sm">
             <CardTitle className="text-base font-semibold flex items-center gap-sm">
               <BarChart2 className="h-4 w-4 text-primary" />
@@ -278,7 +466,6 @@ export function Portfolio() {
                           Symbol {sortConfig.key === 'symbol' && (sortConfig.direction === 'asc' ? '▲' : '▼')}
                         </button>
                       </th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Name</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Qty</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Avg Price</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">LTP</th>
@@ -292,15 +479,13 @@ export function Portfolio() {
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Day Chg</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Weight</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Sector</th>
+                      <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/50">
                     {filteredHoldings.map((holding, index) => (
                       <tr key={holding.id} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                        <td className="px-4 py-3 font-semibold text-foreground font-mono">{holding.symbol}</td>
-                        <td className="px-4 py-3">
-                          <p className="text-sm font-medium text-foreground truncate max-w-[180px]">{holding.name}</p>
-                        </td>
+                        <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(holding.symbol)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatNumber(holding.quantity)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatCompactCurrency(holding.avgPrice)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatCompactCurrency(holding.currentPrice)}</td>
@@ -322,6 +507,46 @@ export function Portfolio() {
                             {holding.sector}
                           </Badge>
                         </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setSellTarget(holding);
+                                setSellQty(String(holding.quantity));
+                                setSellPrice(String(holding.currentPrice));
+                                setSellError('');
+                              }}
+                            >
+                              Sell
+                            </Button>
+                            {confirmRemove === holding.symbol ? (
+                              <>
+                                <Button
+                                  variant="destructive"
+                                  size="sm"
+                                  disabled={removeHoldingMutation.isPending}
+                                  onClick={() => removeHoldingMutation.mutate(holding.symbol)}
+                                >
+                                  Confirm
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => setConfirmRemove(null)}>
+                                  Cancel
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Remove ${formatStockSymbol(holding.symbol)}`}
+                                onClick={() => setConfirmRemove(holding.symbol)}
+                              >
+                                <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
+                              </Button>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -330,7 +555,26 @@ export function Portfolio() {
             )}
           </CardBody>
         </Card>
-      </div>
+
+      {/* Sector Exposure */}
+      <Card className="card-dashboard">
+        <CardHeader className="p-0 pb-lg px-lg">
+          <CardTitle className="text-base font-semibold flex items-center gap-sm">
+            <PieChart className="h-4 w-4 text-primary" />
+            Sector Exposure
+          </CardTitle>
+        </CardHeader>
+        <CardBody className="p-0 px-lg pb-lg pt-0">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-md">
+            {sectorExposure.map((sector) => (
+              <SectorRow key={sector.sector} sector={sector} />
+            ))}
+          </div>
+          <div className="pt-md mt-md border-t border-border/50 text-sm text-muted-foreground">
+            <p>Total: {formatCompactCurrency(sectorExposure.reduce((sum, s) => sum + s.value, 0))}</p>
+          </div>
+        </CardBody>
+      </Card>
 
       {/* Summary Details */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-md">
@@ -354,7 +598,7 @@ export function Portfolio() {
           </CardHeader>
           <CardBody className="space-y-2 p-4 pt-0 text-sm">
             <div className="flex flex-wrap justify-between gap-2"><span className="text-muted-foreground">Largest holding</span>
-              <span>{largest ? `${largest.symbol} · ${largest.weight.toFixed(1)}%` : '—'}</span></div>
+              <span>{largest ? `${formatStockSymbol(largest.symbol)} · ${largest.weight.toFixed(1)}%` : '—'}</span></div>
             <div className="flex flex-wrap justify-between gap-2"><span className="text-muted-foreground">Largest sector</span>
               <span>{sectorExposure[0] ? `${sectorExposure[0].sector} · ${sectorExposure[0].percentage.toFixed(1)}%` : '—'}</span></div>
           </CardBody>
@@ -368,14 +612,14 @@ export function Portfolio() {
 function KPICard({ title, value, subtitle, icon: Icon, color }: { title: string; value: string; subtitle?: string; icon: typeof TrendingUp; color: string }) {
   return (
     <Card className="card-dashboard">
-      <CardBody className="p-lg">
+      <CardBody className="p-3 sm:p-lg">
         <div className="flex items-start justify-between">
           <div>
             <p className="text-xs text-muted-foreground uppercase tracking-wide mb-xs">{title}</p>
-            <p className="font-bold font-mono text-xl text-foreground">{value}</p>
+            <p className="font-bold font-mono text-base text-foreground whitespace-nowrap sm:text-xl">{value}</p>
             {subtitle && <p className={cn('text-sm mt-xs', color)}>{subtitle}</p>}
           </div>
-          <Icon className={cn('h-6 w-6', color)} aria-hidden="true" />
+          <Icon className={cn('hidden h-6 w-6 shrink-0 sm:block', color)} aria-hidden="true" />
         </div>
       </CardBody>
     </Card>

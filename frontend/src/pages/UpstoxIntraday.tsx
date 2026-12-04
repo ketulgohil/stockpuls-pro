@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import '@/features/trading/trading.css';
 import { TradeModeBadge, PositionStateBadge } from '@/features/trading/tradeLabels';
 import { useQuery } from '@tanstack/react-query';
@@ -193,7 +194,7 @@ export function UpstoxIntraday() {
     const mark = quotes.data?.[position.symbol.toUpperCase()]?.price ?? NaN;
     const pnl = (mark - position.entry_price) * position.quantity;
     return {
-      symbol: position.symbol, name: position.symbol, side: 'LONG', qty: position.quantity,
+      symbol: position.symbol, name: formatStockSymbol(position.symbol), side: 'LONG', qty: position.quantity,
       entryPrice: position.entry_price, currentPrice: mark, pnl, pnlPct: pnl / (position.entry_price * position.quantity) * 100,
       dayPnl: NaN, unrealizedPnl: pnl, stopLoss: position.stop_loss, target: position.target,
       entryTime: position.opened_at ?? '—', setup: 'Paper position',
@@ -249,8 +250,8 @@ export function UpstoxIntraday() {
                     const orb30Badge = getORBStatusBadge(stock.orb30Status);
                     return (
                       <tr key={stock.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                        <td className="px-4 py-3 font-semibold text-foreground font-mono">{stock.symbol}</td>
-                        <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
+                        <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(stock.symbol)}</td>
+                        <td className="px-4 py-3 text-sm text-foreground">{formatStockSymbol(stock.name)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[stock.symbol]?.price)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quotes.data?.[stock.symbol]?.changePercent ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatQuoteChange(quotes.data?.[stock.symbol]?.changePercent)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-sm font-bold text-primary">{stock.volRatio.toFixed(1)}x</td>
@@ -317,7 +318,7 @@ export function UpstoxIntraday() {
                 <tbody className="divide-y divide-border/50">
                   {MOCK_ORB.map((orb, index) => (
                     <tr key={orb.symbol} className={cn(index % 2 === 0 ? 'bg-muted/20' : '', orb.breakout15m && 'bg-bullish/5', orb.breakout30m && 'bg-bullish/10')}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{orb.symbol}</td>
+                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(orb.symbol)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[orb.symbol]?.price)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(orb.orb15High)}</td>
                       <td className="px-4 py-3 text-right tabular-nums text-sm text-bearish">{formatCompactCurrency(orb.orb15Low)}</td>
@@ -389,11 +390,11 @@ export function UpstoxIntraday() {
                         </div>
                         <div>
                           <p className="font-bold text-foreground flex items-center gap-sm">
-                            <span className="font-mono">{signal.symbol}</span>
+                            <span className="font-mono">{formatStockSymbol(signal.symbol)}</span>
                             <Badge variant="default" size="sm" className="text-[10px]">{signal.type}</Badge>
                             <Badge variant="default" size="sm" className="text-[10px] text-primary font-bold">{signal.score}</Badge>
                           </p>
-                          <p className="text-xs text-muted-foreground">{signal.name} • {signal.time}</p>
+                          <p className="text-xs text-muted-foreground">{formatStockSymbol(signal.name)} • {signal.time}</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-md text-sm font-mono">
@@ -478,7 +479,7 @@ export function UpstoxIntraday() {
                   <tbody className="divide-y divide-border/50">
                     {positions.map((pos, index) => (
                       <tr key={pos.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                        <td className="px-4 py-3 font-semibold text-foreground font-mono">{pos.symbol}</td>
+                        <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(pos.symbol)}</td>
                         <td className="px-4 py-3 text-center">
                           <Badge variant={pos.side === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{pos.side}</Badge>
                         </td>

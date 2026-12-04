@@ -1,3 +1,4 @@
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
 import { formatResearchPriceChange, formatResearchVolume } from '@/features/research/format';
 import '@/features/research/research.css';
@@ -108,7 +109,7 @@ export function Market() {
                   <div className="flex items-start justify-between">
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-muted-foreground truncate">{index.name}</p>
-                      <h3 className="text-lg font-bold font-mono text-foreground mt-0.5">{index.symbol}</h3>
+                      <h3 className="text-lg font-bold font-mono text-foreground mt-0.5">{formatStockSymbol(index.symbol)}</h3>
                       <p className="text-xl font-bold font-mono mt-1">
                         ₹{index.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </p>
@@ -176,7 +177,7 @@ export function Market() {
                   </TableCell></TableRow>}
                   {sortedIndices.map((index) => (
                     <TableRow key={index.symbol} hover>
-                      <TableCell className="font-semibold text-foreground">{index.symbol}</TableCell>
+                      <TableCell className="font-semibold text-foreground">{formatStockSymbol(index.symbol)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatQuotePrice(index.price)}</TableCell>
                       <TableCell className={cn('text-right tabular-nums', index.change >= 0 ? 'text-bullish' : 'text-bearish')}>
                         {formatResearchPriceChange(index.change)}
@@ -184,7 +185,7 @@ export function Market() {
                       <TableCell className={cn('text-right tabular-nums font-semibold', index.changePct >= 0 ? 'text-bullish' : 'text-bearish')}>
                         {formatQuoteChange(index.changePct)}
                       </TableCell>
-                      <TableCell className="font-mono text-xs text-muted-foreground">
+                      <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
                         {formatQuotePrice(index.high)} / {formatQuotePrice(index.low)}
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-muted-foreground">{formatResearchVolume(index.volume)}</TableCell>
@@ -268,19 +269,21 @@ export function Market() {
                 <CardTitle className="text-base font-semibold">52-Week Highs / Lows</CardTitle>
               </CardHeader>
               <CardBody className="p-4 space-y-3">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="p-3 rounded-lg bg-bullish/10 border border-bullish/20">
-                    <p className="text-xs text-muted-foreground">New 52W Highs</p>
-                    <p className="text-xl font-bold font-mono text-bullish">{MARKET_BREADTH.newHighs}</p>
+                {[
+                  { label: 'New 52-week highs', count: MARKET_BREADTH.newHighs, color: 'bg-bullish' },
+                  { label: 'New 52-week lows', count: MARKET_BREADTH.newLows, color: 'bg-bearish' },
+                ].map(({ label, count, color }) => (
+                  <div key={label}>
+                    <div className="mb-1 flex justify-between gap-2 text-sm">
+                      <span>{label}</span>
+                      <span className="font-mono tabular-nums">{count}</span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded bg-muted" aria-hidden="true">
+                      <div className={cn('h-full', color)}
+                        style={{ width: `${100 * count / Math.max(MARKET_BREADTH.newHighs, MARKET_BREADTH.newLows, 1)}%` }} />
+                    </div>
                   </div>
-                  <div className="p-3 rounded-lg bg-bearish/10 border border-bearish/20">
-                    <p className="text-xs text-muted-foreground">New 52W Lows</p>
-                    <p className="text-xl font-bold font-mono text-bearish">{MARKET_BREADTH.newLows}</p>
-                  </div>
-                </div>
-                <div className="h-32 bg-muted/30 rounded flex items-center justify-center text-muted-foreground text-sm">
-                  Breadth chart placeholder - A/D Line, McClellan Oscillator
-                </div>
+                ))}
               </CardBody>
             </Card>
 
@@ -294,33 +297,19 @@ export function Market() {
                     <p className="text-xs text-muted-foreground">Current VIX</p>
                     <h3 className="text-3xl font-bold font-mono text-foreground">{vix?.price ?? '—'}</h3>
                   </div>
-                  <div className="text-right">
-                    <Badge variant={(vix?.changePercent ?? 0) <= 0 ? 'success' : 'destructive'} size="sm">
-                      {(vix?.changePercent ?? 0) >= 0 ? '+' : ''}{(vix?.changePercent ?? 0).toFixed(2)}%
-                    </Badge>
-                    <p className="text-xs text-muted-foreground mt-1">Percentile: —</p>
-                  </div>
+                  {vix && <Badge variant={vix.changePercent <= 0 ? 'success' : 'destructive'} size="sm">
+                    {formatQuoteChange(vix.changePercent)}
+                  </Badge>}
                 </div>
-                <div className="grid grid-cols-4 gap-4 text-center">
-                  <div className="p-2 rounded bg-muted/50">
-                    <p className="text-xs text-muted-foreground">High</p>
+                <div className="grid grid-cols-2 gap-4 text-center">
+                  <div className="rounded bg-muted/50 p-2">
+                    <p className="text-xs text-muted-foreground">Day high</p>
                     <p className="font-mono font-semibold">{vix?.dayHigh ?? '—'}</p>
                   </div>
-                  <div className="p-2 rounded bg-muted/50">
-                    <p className="text-xs text-muted-foreground">Low</p>
+                  <div className="rounded bg-muted/50 p-2">
+                    <p className="text-xs text-muted-foreground">Day low</p>
                     <p className="font-mono font-semibold">{vix?.dayLow ?? '—'}</p>
                   </div>
-                  <div className="p-2 rounded bg-muted/50">
-                    <p className="text-xs text-muted-foreground">Mean</p>
-                    <p className="font-mono font-semibold">15.2</p>
-                  </div>
-                  <div className="p-2 rounded bg-muted/50">
-                    <p className="text-xs text-muted-foreground">Percentile</p>
-                    <p className="font-mono font-semibold">—</p>
-                  </div>
-                </div>
-                <div className="h-24 bg-muted/30 rounded flex items-center justify-center text-muted-foreground text-sm">
-                  VIX term structure & historical percentile chart
                 </div>
               </CardBody>
             </Card>

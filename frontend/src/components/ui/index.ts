@@ -61,6 +61,8 @@ export { Textarea } from './textarea';
 export type { TextareaProps } from './textarea';
 export { Tooltip } from './tooltip';
 export type { TooltipProps } from './tooltip';
+export { ConfirmDialog } from './confirm-dialog';
+export type { ConfirmDialogProps } from './confirm-dialog';
 export {
   DropdownMenu,
   DropdownMenuTrigger,

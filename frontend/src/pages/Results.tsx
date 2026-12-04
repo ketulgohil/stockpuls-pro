@@ -1,6 +1,11 @@
+import { FeedStatus } from '@/features/feeds/FeedEntry';
+import '@/features/feeds/feeds.css';
+import { ResearchSortHeader, ResearchTableRegion } from '@/features/research/researchTable';
+import '@/features/research/research.css';
+import { formatQuoteChange, formatQuotePrice } from '@/api/liveQuotes';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
-import { FileSpreadsheet, Loader2, Calendar, TrendingUp, TrendingDown, RefreshCw, Filter, Search, Target, DollarSign, AlertTriangle, ExternalLink } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { FileSpreadsheet, Calendar, TrendingUp, TrendingDown, Filter, Search, Target, DollarSign, ExternalLink } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -394,18 +399,17 @@ const SORT_OPTIONS: { value: SortKey; label: string }[] = [
 ];
 
 const formatDate = (dateStr: string): string => {
-  return new Date(dateStr).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  return new Date(dateStr).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
 };
 
 
 const formatPercent = (value: number | null): string => {
   if (value === null) return '—';
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
+  return formatQuoteChange(value);
 };
 
 const formatEPS = (eps: number | null): string => {
-  if (eps === null) return '—';
-  return `₹${eps.toFixed(2)}`;
+  return formatQuotePrice(eps);
 };
 
 const getStatusBadge = (status: ResultStatus): { variant: BadgeProps['variant']; label: string; icon: typeof TrendingUp } => {
@@ -426,36 +430,12 @@ const getSurpriseColor = (surprise: number | null): string => {
 };
 
 export function Results() {
-  const [results, setResults] = useState<QuarterlyResult[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<ResultStatus>('all');
   const [periodFilter, setPeriodFilter] = useState<ResultPeriod | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortConfig, setSortConfig] = useState<{ key: SortKey; direction: SortDirection }>({ key: 'reportDate', direction: 'asc' });
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setResults(MOCK_RESULTS);
-      setLastUpdated(new Date());
-    } catch {
-      setError('Failed to load results data. Please try again.');
-      setResults([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
   const filteredResults = useMemo(() => {
-    let result = [...results];
+    let result = [...MOCK_RESULTS];
 
     if (statusFilter !== 'all') {
       result = result.filter(r => r.status === statusFilter);
@@ -480,39 +460,39 @@ export function Results() {
       const direction = sortConfig.direction === 'asc' ? 1 : -1;
 
       if (aVal === null && bVal === null) return 0;
-      if (aVal === null) return 1 * direction;
-      if (bVal === null) return -1 * direction;
+      if (aVal === null) return 1;
+      if (bVal === null) return -1;
 
       if (typeof aVal === 'number' && typeof bVal === 'number') {
-        return (aVal - bVal) * direction;
+        return (aVal - bVal) * direction || a.id.localeCompare(b.id);
       }
       if (typeof aVal === 'string' && typeof bVal === 'string' && !isNaN(Date.parse(aVal)) && !isNaN(Date.parse(bVal))) {
-        return (new Date(aVal).getTime() - new Date(bVal).getTime()) * direction;
+        return (new Date(aVal).getTime() - new Date(bVal).getTime()) * direction || a.id.localeCompare(b.id);
       }
-      return String(aVal).localeCompare(String(bVal)) * direction;
+      return String(aVal).localeCompare(String(bVal)) * direction || a.id.localeCompare(b.id);
     });
 
     return result;
-  }, [results, statusFilter, periodFilter, searchQuery, sortConfig]);
+  }, [statusFilter, periodFilter, searchQuery, sortConfig]);
 
-  const handleSort = useCallback((key: SortKey) => {
+  const handleSort = (key: SortKey) => {
     setSortConfig(prev => ({
       key,
-      direction: prev.key === key && prev.direction === 'desc' ? 'asc' : 'desc',
+      direction: prev.key === key ? prev.direction === 'asc' ? 'desc' : 'asc' : key === 'company' || key === 'reportDate' ? 'asc' : 'desc',
     }));
-  }, []);
+  };
 
-  const beatCount = results.filter(r => r.status === 'beat').length;
-  const missCount = results.filter(r => r.status === 'miss').length;
-  const inlineCount = results.filter(r => r.status === 'inline').length;
-  const upcomingCount = results.filter(r => r.status === 'upcoming').length;
-  const avgSurprise = results
+  const beatCount = MOCK_RESULTS.filter(r => r.status === 'beat').length;
+  const missCount = MOCK_RESULTS.filter(r => r.status === 'miss').length;
+  const inlineCount = MOCK_RESULTS.filter(r => r.status === 'inline').length;
+  const upcomingCount = MOCK_RESULTS.filter(r => r.status === 'upcoming').length;
+  const avgSurprise = MOCK_RESULTS
     .filter(r => r.surprisePercent !== null)
     .reduce((sum, r) => sum + (r.surprisePercent || 0), 0) /
-    results.filter(r => r.surprisePercent !== null).length;
+    MOCK_RESULTS.filter(r => r.surprisePercent !== null).length;
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="feed-workspace space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -521,18 +501,10 @@ export function Results() {
             Quarterly Results
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Earnings schedule, result surprises, historical profit trends, and post-earnings drift analytics
+            Sample earnings dates, reported EPS, and surprises. Exchange filings are linked below.
           </p>
         </div>
-        <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
-            <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
-            Refresh
-          </Button>
-          <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
-          </span>
-        </div>
+        <FeedStatus variant="info">Sample results</FeedStatus>
       </div>
 
       {/* Summary Stats */}
@@ -552,7 +524,8 @@ export function Results() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
               <Input
                 type="text"
-                placeholder="Search company, symbol, sector..."
+                aria-label="Search company, symbol, or sector"
+                placeholder="Search company, symbol, or sector…"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 className="pl-10 h-9"
@@ -566,6 +539,7 @@ export function Results() {
                   variant={statusFilter === filter.value ? 'primary' : 'outline'}
                   size="sm"
                   onClick={() => setStatusFilter(filter.value)}
+                  aria-pressed={statusFilter === filter.value}
                   className="transition-colors"
                 >
                   {filter.label}
@@ -580,6 +554,7 @@ export function Results() {
                   variant={periodFilter === filter.value ? 'primary' : 'outline'}
                   size="sm"
                   onClick={() => setPeriodFilter(filter.value)}
+                  aria-pressed={periodFilter === filter.value}
                   className="transition-colors"
                 >
                   {filter.label}
@@ -597,7 +572,8 @@ export function Results() {
                   { value: `${opt.value}-desc`, label: `${opt.label} ↓` },
                   { value: `${opt.value}-asc`, label: `${opt.label} ↑` },
                 ])}
-                placeholder="Sort by..."
+                aria-label="Sort results"
+                placeholder="Sort by…"
                 size="sm"
                 className="w-40"
               />
@@ -606,60 +582,32 @@ export function Results() {
         </CardBody>
       </Card>
 
-      {error && (
-        <Card className="card-dashboard border-destructive/30">
-          <CardBody className="p-lg flex items-center gap-md">
-            <AlertTriangle className="h-5 w-5 text-destructive flex-shrink-0" />
-            <p className="text-sm text-destructive">{error}</p>
-            <Button variant="ghost" size="sm" onClick={fetchData} className="ml-auto">Retry</Button>
-          </CardBody>
-        </Card>
-      )}
-
-      {/* Results Table */}
-      {!error && (
         <Card className="card-dashboard">
           <CardHeader className="p-0 pb-lg px-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-sm">
             <CardTitle className="text-base font-semibold flex items-center gap-sm">
               <FileSpreadsheet className="h-4 w-4 text-primary" />
-              Results Calendar ({filteredResults.length} entries)
+              Sample results calendar ({filteredResults.length} entries)
             </CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            {isLoading ? (
-              <div className="h-[400px] flex items-center justify-center">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
-              </div>
-            ) : filteredResults.length === 0 ? (
+            {filteredResults.length === 0 ? (
               <div className="h-[400px] flex flex-col items-center justify-center text-center">
                 <Filter className="h-12 w-12 text-muted-foreground/50 mb-md" aria-hidden="true" />
                 <p className="text-muted-foreground">No results match your filter</p>
                 <p className="text-xs text-muted-foreground/70 mt-xs">Try adjusting your filters</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full" role="table">
+              <ResearchTableRegion label="Sample results, scroll for more columns">
+                <table className="w-full text-sm" aria-label="Sample quarterly results">
                   <thead>
                     <tr className="border-b border-border bg-muted/30">
-                      <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                        <button onClick={() => handleSort('company')} className="flex items-center gap-1 hover:text-foreground transition-colors">
-                          Company {sortConfig.key === 'company' && (sortConfig.direction === 'asc' ? '▲' : '▼')}
-                        </button>
-                      </th>
+                      <ResearchSortHeader direction={sortConfig.key === 'company' ? sortConfig.direction : undefined} onSort={() => handleSort('company')}>Instrument</ResearchSortHeader>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Period</th>
-                      <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                        <button onClick={() => handleSort('reportDate')} className="flex items-center gap-1 hover:text-foreground transition-colors justify-center">
-                          Report Date {sortConfig.key === 'reportDate' && (sortConfig.direction === 'asc' ? '▲' : '▼')}
-                        </button>
-                      </th>
+                      <ResearchSortHeader direction={sortConfig.key === 'reportDate' ? sortConfig.direction : undefined} onSort={() => handleSort('reportDate')}>Report date</ResearchSortHeader>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Time</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Consensus EPS</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Actual EPS</th>
-                      <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                        <button onClick={() => handleSort('surprisePercent')} className="flex items-center gap-1 hover:text-foreground transition-colors justify-center">
-                          Surprise % {sortConfig.key === 'surprisePercent' && (sortConfig.direction === 'asc' ? '▲' : '▼')}
-                        </button>
-                      </th>
+                      <ResearchSortHeader numeric direction={sortConfig.key === 'surprisePercent' ? sortConfig.direction : undefined} onSort={() => handleSort('surprisePercent')}>EPS surprise %</ResearchSortHeader>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Status</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Revenue Surprise</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">YoY EPS</th>
@@ -674,23 +622,23 @@ export function Results() {
                         <tr key={result.id} className={cn(index % 2 === 0 ? 'bg-muted/20' : '', result.status === 'upcoming' && 'bg-info/5')}>
                           <td className="px-4 py-3">
                             <div>
-                              <p className="font-semibold text-foreground truncate max-w-[180px]">{result.company}</p>
-                              <p className="text-xs font-mono text-muted-foreground">{result.symbol}</p>
+                              <p className="font-semibold font-mono text-foreground">{result.symbol}</p>
+                              <p className="text-xs text-muted-foreground truncate max-w-[180px]">{result.company}</p>
                             </div>
                           </td>
-                          <td className="px-4 py-3 text-center font-mono text-sm">
+                          <td className="px-4 py-3 text-right tabular-nums text-sm">
                             <Badge variant="default" size="sm" className="text-[10px]">
                               {result.period} {result.fiscalYear}
                             </Badge>
                           </td>
-                          <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatDate(result.reportDate)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatDate(result.reportDate)}</td>
                           <td className="px-4 py-3 text-center">
                             <Badge variant="default" size="sm" className="text-[10px]">
                               {result.reportTime === 'pre-market' ? 'Pre-Market' : result.reportTime === 'post-market' ? 'Post-Market' : 'During Market'}
                             </Badge>
                           </td>
-                          <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatEPS(result.consensusEPS)}</td>
-                          <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatEPS(result.actualEPS)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatEPS(result.consensusEPS)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatEPS(result.actualEPS)}</td>
                           <td className="px-4 py-3 text-center">
                             {result.surprisePercent !== null ? (
                               <span className={cn('font-bold font-mono text-sm', getSurpriseColor(result.surprisePercent))}>
@@ -732,11 +680,10 @@ export function Results() {
                     })}
                   </tbody>
                 </table>
-              </div>
+              </ResearchTableRegion>
             )}
           </CardBody>
         </Card>
-      )}
 
       {/* Quick Links */}
       <Card className="card-dashboard">

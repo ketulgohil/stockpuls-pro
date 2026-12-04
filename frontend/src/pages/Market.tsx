@@ -1,3 +1,7 @@
+import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
+import { formatResearchPriceChange, formatResearchVolume } from '@/features/research/format';
+import '@/features/research/research.css';
+import { formatQuoteChange, formatQuotePrice, MARKET_INDEX_LABELS, useLiveQuotes } from '@/api/liveQuotes';
 
 import * as React from 'react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
@@ -6,35 +10,12 @@ import { Table, TableHeader, TableRow, TableHeaderCell, TableCell } from '@/comp
 import { Activity, TrendingUp, TrendingDown, DollarSign, ArrowUpRight, PieChart, BarChart2, Gauge } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 
-interface MarketIndex {
-  symbol: string;
-  name: string;
-  price: number;
-  change: number;
-  changePct: number;
-  volume: string;
-  high: number;
-  low: number;
-  signal: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
-}
-
 interface SectorData {
   name: string;
   change: number;
   stocks: number;
   leaders: string[];
 }
-
-const MARKET_INDICES: MarketIndex[] = [
-  { symbol: 'NIFTY50', name: 'NIFTY 50', price: 24180.80, change: 129.45, changePct: 0.54, volume: '2.1B', high: 24210.30, low: 24050.10, signal: 'BULLISH' },
-  { symbol: 'BANKNIFTY', name: 'BANK NIFTY', price: 52140.25, change: 404.80, changePct: 0.78, volume: '1.8B', high: 52195.50, low: 51735.40, signal: 'BULLISH' },
-  { symbol: 'NIFTYIT', name: 'NIFTY IT', price: 38520.10, change: -285.60, changePct: -0.74, volume: '890M', high: 38805.70, low: 38410.20, signal: 'BEARISH' },
-  { symbol: 'NIFTYPHARMA', name: 'NIFTY PHARMA', price: 19840.50, change: 198.20, changePct: 1.01, volume: '560M', high: 19890.30, low: 19642.10, signal: 'BULLISH' },
-  { symbol: 'NIFTYAUTO', name: 'NIFTY AUTO', price: 21450.75, change: 312.40, changePct: 1.48, volume: '1.2B', high: 21480.90, low: 21138.50, signal: 'BULLISH' },
-  { symbol: 'NIFTYFMCG', name: 'NIFTY FMCG', price: 54320.15, change: -89.30, changePct: -0.16, volume: '445M', high: 54409.80, low: 54210.50, signal: 'NEUTRAL' },
-  { symbol: 'NIFTYMETAL', name: 'NIFTY METAL', price: 8945.30, change: 156.70, changePct: 1.78, volume: '1.5B', high: 8980.20, low: 8788.60, signal: 'BULLISH' },
-  { symbol: 'NIFTYREALTY', name: 'NIFTY REALTY', price: 1023.40, change: -12.80, changePct: -1.24, volume: '320M', high: 1036.20, low: 1021.10, signal: 'BEARISH' },
-];
 
 const SECTOR_DATA: SectorData[] = [
   { name: 'Auto', change: 1.48, stocks: 15, leaders: ['TATAMOTORS', 'M&M', 'MARUTI'] },
@@ -60,28 +41,36 @@ const FII_DII_FLOWS = {
   dii: { equity: -892.40, debt: 567.80, total: -324.60 },
 };
 
-const VIX_DATA = {
-  current: 13.45,
-  change: -2.18,
-  high: 14.20,
-  low: 12.90,
-  percentile: 28,
-};
-
 export function Market() {
   const [activeTab, setActiveTab] = React.useState<'indices' | 'breadth' | 'sectors' | 'flows'>('indices');
 
+  const quotes = useLiveQuotes(Object.keys(MARKET_INDEX_LABELS));
+  const indices = Object.entries(MARKET_INDEX_LABELS).flatMap(([symbol, name]) => {
+    const quote = quotes.data?.[symbol];
+    if (!quote) return [];
+    return [{
+      ...quote, symbol: name, name, changePct: quote.changePercent,
+      high: quote.dayHigh, low: quote.dayLow,
+      signal: quote.change > 0 ? 'BULLISH' : quote.change < 0 ? 'BEARISH' : 'NEUTRAL',
+    }];
+  });
+  const indicesSort = useResearchSort<'symbol' | 'price' | 'change' | 'changePct' | 'volume'>('symbol');
+  const sectorSort = useResearchSort<'name' | 'change' | 'stocks'>('change', 'desc');
+  const sortedIndices = indicesSort.order(indices, (row, key) => row[key]);
+  const sortedSectors = sectorSort.order(SECTOR_DATA, (row, key) => row[key]);
+  const vix = quotes.data?.['^INDIAVIX'];
+
   return (
-    <div className="space-y-4 md:space-y-6">
+    <div className="research-workspace space-y-4 md:space-y-6">
       {/* Header with tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Activity className="h-5 w-5 text-primary" />
           <h1 className="text-xl font-semibold">Market Pulse & Breadth</h1>
-          <Badge variant="success" className="animate-pulse">LIVE</Badge>
+          <Badge variant={quotes.isError ? "warning" : "default"}>{quotes.isError ? 'Quotes unavailable' : quotes.isPending ? 'Loading quotes' : 'Quotes auto-refresh'}</Badge>
         </div>
 
-        <div className="flex gap-1 bg-muted/50 p-1 rounded-lg" role="tablist">
+        <div className="flex gap-1 bg-muted/50 p-1 rounded-lg" role="tablist" aria-label="Market sections">
           {[
             { id: 'indices', label: 'Indices', icon: BarChart2 },
             { id: 'breadth', label: 'Breadth', icon: PieChart },
@@ -113,7 +102,7 @@ export function Market() {
         <div className="space-y-4">
           {/* Top Row: Key Indices Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-            {MARKET_INDICES.slice(0, 4).map((index) => (
+            {indices.slice(0, 4).map((index) => (
               <Card key={index.symbol} className="hover:shadow-2 transition-shadow">
                 <CardBody className="p-4">
                   <div className="flex items-start justify-between">
@@ -135,13 +124,13 @@ export function Market() {
                         'text-xs font-mono mt-0.5',
                         index.change >= 0 ? 'text-bullish' : 'text-bearish'
                       )}>
-                        {index.change >= 0 ? '+' : ''}₹{Math.abs(index.change).toFixed(2)}
+                        {formatResearchPriceChange(index.change)}
                       </p>
                     </div>
                   </div>
 
                   <div className="mt-3 pt-3 border-t border-border/50 flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">High: ₹{index.high.toLocaleString()}</span>
+                    <span className="text-muted-foreground">High: {formatQuotePrice(index.high)}</span>
                     <Badge
                       variant={index.signal === 'BULLISH' ? 'success' : index.signal === 'BEARISH' ? 'destructive' : 'warning'}
                       size="sm"
@@ -149,7 +138,7 @@ export function Market() {
                     >
                       {index.signal}
                     </Badge>
-                    <span className="text-muted-foreground">Low: ₹{index.low.toLocaleString()}</span>
+                    <span className="text-muted-foreground">Low: {formatQuotePrice(index.low)}</span>
                   </div>
                 </CardBody>
               </Card>
@@ -162,39 +151,43 @@ export function Market() {
               <CardTitle className="text-base font-semibold">All Indices</CardTitle>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <TrendingUp className="h-3 w-3 text-bullish" />
-                <span>{MARKET_INDICES.filter(i => i.changePct > 0).length} Up</span>
+                <span>{indices.filter(i => i.changePct > 0).length} Up</span>
                 <TrendingDown className="h-3 w-3 text-bearish ml-2" />
-                <span>{MARKET_INDICES.filter(i => i.changePct < 0).length} Down</span>
+                <span>{indices.filter(i => i.changePct < 0).length} Down</span>
               </div>
             </CardHeader>
             <CardBody className="p-0">
-              <Table>
+              <ResearchTableRegion label="All indices, scroll for more columns">
+              <Table aria-label="All indices">
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell>Index</TableHeaderCell>
-                    <TableHeaderCell>LTP</TableHeaderCell>
-                    <TableHeaderCell>Change</TableHeaderCell>
-                    <TableHeaderCell>% Chg</TableHeaderCell>
+                    <ResearchSortHeader direction={indicesSort.key === 'symbol' ? indicesSort.direction : undefined} onSort={() => indicesSort.select('symbol')}>Index</ResearchSortHeader>
+                    <ResearchSortHeader numeric direction={indicesSort.key === 'price' ? indicesSort.direction : undefined} onSort={() => indicesSort.select('price', 'desc')}>Last price</ResearchSortHeader>
+                    <ResearchSortHeader numeric direction={indicesSort.key === 'change' ? indicesSort.direction : undefined} onSort={() => indicesSort.select('change', 'desc')}>Change</ResearchSortHeader>
+                    <ResearchSortHeader numeric direction={indicesSort.key === 'changePct' ? indicesSort.direction : undefined} onSort={() => indicesSort.select('changePct', 'desc')}>Change %</ResearchSortHeader>
                     <TableHeaderCell>High / Low</TableHeaderCell>
-                    <TableHeaderCell>Volume</TableHeaderCell>
+                    <ResearchSortHeader numeric direction={indicesSort.key === 'volume' ? indicesSort.direction : undefined} onSort={() => indicesSort.select('volume', 'desc')}>Volume</ResearchSortHeader>
                     <TableHeaderCell>Signal</TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <tbody>
-                  {MARKET_INDICES.map((index) => (
+                  {quotes.isError && !indices.length && <TableRow><TableCell colSpan={7}>
+                    <span role="status">Index quotes unavailable.</span> <button className="underline" onClick={() => void quotes.refetch()}>Retry</button>
+                  </TableCell></TableRow>}
+                  {sortedIndices.map((index) => (
                     <TableRow key={index.symbol} hover>
                       <TableCell className="font-semibold text-foreground">{index.symbol}</TableCell>
-                      <TableCell className="font-mono">₹{index.price.toLocaleString(undefined, { minimumFractionDigits: 2 })}</TableCell>
-                      <TableCell className={cn('font-mono', index.change >= 0 ? 'text-bullish' : 'text-bearish')}>
-                        {index.change >= 0 ? '+' : ''}₹{Math.abs(index.change).toFixed(2)}
+                      <TableCell className="text-right tabular-nums">{formatQuotePrice(index.price)}</TableCell>
+                      <TableCell className={cn('text-right tabular-nums', index.change >= 0 ? 'text-bullish' : 'text-bearish')}>
+                        {formatResearchPriceChange(index.change)}
                       </TableCell>
-                      <TableCell className={cn('font-mono font-semibold', index.changePct >= 0 ? 'text-bullish' : 'text-bearish')}>
-                        {index.changePct >= 0 ? '+' : ''}{index.changePct.toFixed(2)}%
+                      <TableCell className={cn('text-right tabular-nums font-semibold', index.changePct >= 0 ? 'text-bullish' : 'text-bearish')}>
+                        {formatQuoteChange(index.changePct)}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">
-                        ₹{index.high.toLocaleString()} / ₹{index.low.toLocaleString()}
+                        {formatQuotePrice(index.high)} / {formatQuotePrice(index.low)}
                       </TableCell>
-                      <TableCell className="font-mono text-muted-foreground">{index.volume}</TableCell>
+                      <TableCell className="text-right tabular-nums text-muted-foreground">{formatResearchVolume(index.volume)}</TableCell>
                       <TableCell>
                         <Badge
                           variant={index.signal === 'BULLISH' ? 'success' : index.signal === 'BEARISH' ? 'destructive' : 'warning'}
@@ -208,12 +201,14 @@ export function Market() {
                   ))}
                 </tbody>
               </Table>
+              </ResearchTableRegion>
             </CardBody>
           </Card>
         </div>
       )}
 
       {/* Market Breadth Tab */}
+      {activeTab === 'breadth' && <p className="text-sm text-muted-foreground">Sample market breadth figures</p>}
       {activeTab === 'breadth' && (
         <div className="space-y-4">
           {/* Breadth Summary Cards */}
@@ -297,23 +292,23 @@ export function Market() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-xs text-muted-foreground">Current VIX</p>
-                    <h3 className="text-3xl font-bold font-mono text-foreground">{VIX_DATA.current}</h3>
+                    <h3 className="text-3xl font-bold font-mono text-foreground">{vix?.price ?? '—'}</h3>
                   </div>
                   <div className="text-right">
-                    <Badge variant={VIX_DATA.change <= 0 ? 'success' : 'destructive'} size="sm">
-                      {VIX_DATA.change >= 0 ? '+' : ''}{VIX_DATA.change.toFixed(2)}%
+                    <Badge variant={(vix?.changePercent ?? 0) <= 0 ? 'success' : 'destructive'} size="sm">
+                      {(vix?.changePercent ?? 0) >= 0 ? '+' : ''}{(vix?.changePercent ?? 0).toFixed(2)}%
                     </Badge>
-                    <p className="text-xs text-muted-foreground mt-1">Percentile: {VIX_DATA.percentile}%</p>
+                    <p className="text-xs text-muted-foreground mt-1">Percentile: —</p>
                   </div>
                 </div>
                 <div className="grid grid-cols-4 gap-4 text-center">
                   <div className="p-2 rounded bg-muted/50">
                     <p className="text-xs text-muted-foreground">High</p>
-                    <p className="font-mono font-semibold">{VIX_DATA.high}</p>
+                    <p className="font-mono font-semibold">{vix?.dayHigh ?? '—'}</p>
                   </div>
                   <div className="p-2 rounded bg-muted/50">
                     <p className="text-xs text-muted-foreground">Low</p>
-                    <p className="font-mono font-semibold">{VIX_DATA.low}</p>
+                    <p className="font-mono font-semibold">{vix?.dayLow ?? '—'}</p>
                   </div>
                   <div className="p-2 rounded bg-muted/50">
                     <p className="text-xs text-muted-foreground">Mean</p>
@@ -321,7 +316,7 @@ export function Market() {
                   </div>
                   <div className="p-2 rounded bg-muted/50">
                     <p className="text-xs text-muted-foreground">Percentile</p>
-                    <p className="font-mono font-semibold">{VIX_DATA.percentile}%</p>
+                    <p className="font-mono font-semibold">—</p>
                   </div>
                 </div>
                 <div className="h-24 bg-muted/30 rounded flex items-center justify-center text-muted-foreground text-sm">
@@ -338,27 +333,28 @@ export function Market() {
         <Card>
           <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-base font-semibold">Sector Performance</CardTitle>
-            <Badge variant="default" size="sm">NSE Sectors</Badge>
+            <Badge variant="default" size="sm">Sample data</Badge>
           </CardHeader>
           <CardBody className="p-0">
-            <Table>
+            <ResearchTableRegion label="Sector performance, scroll for more columns">
+            <Table aria-label="Sector performance">
               <TableHeader>
                 <TableRow>
-                  <TableHeaderCell>Sector</TableHeaderCell>
-                  <TableHeaderCell>Change %</TableHeaderCell>
-                  <TableHeaderCell>Stocks</TableHeaderCell>
+                  <ResearchSortHeader direction={sectorSort.key === 'name' ? sectorSort.direction : undefined} onSort={() => sectorSort.select('name')}>Sector</ResearchSortHeader>
+                  <ResearchSortHeader numeric direction={sectorSort.key === 'change' ? sectorSort.direction : undefined} onSort={() => sectorSort.select('change', 'desc')}>Change %</ResearchSortHeader>
+                  <ResearchSortHeader numeric direction={sectorSort.key === 'stocks' ? sectorSort.direction : undefined} onSort={() => sectorSort.select('stocks', 'desc')}>Stocks</ResearchSortHeader>
                   <TableHeaderCell>Top Leaders</TableHeaderCell>
                   <TableHeaderCell>Signal</TableHeaderCell>
                 </TableRow>
               </TableHeader>
               <tbody>
-                {SECTOR_DATA.map((sector) => (
+                {sortedSectors.map((sector) => (
                   <TableRow key={sector.name} hover>
                     <TableCell className="font-semibold text-foreground">{sector.name}</TableCell>
-                    <TableCell className={cn('font-mono font-semibold', sector.change >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      {sector.change >= 0 ? '+' : ''}{sector.change.toFixed(2)}%
+                    <TableCell className={cn('text-right tabular-nums font-semibold', sector.change >= 0 ? 'text-bullish' : 'text-bearish')}>
+                      {formatQuoteChange(sector.change)}
                     </TableCell>
-                    <TableCell className="font-mono text-muted-foreground">{sector.stocks}</TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">{sector.stocks}</TableCell>
                     <TableCell className="font-mono text-sm">
                       {sector.leaders.join(', ')}
                     </TableCell>
@@ -375,11 +371,13 @@ export function Market() {
                 ))}
               </tbody>
             </Table>
+            </ResearchTableRegion>
           </CardBody>
         </Card>
       )}
 
       {/* FII/DII Flows Tab */}
+      {activeTab === 'flows' && <p className="text-sm text-muted-foreground">Sample institutional flows</p>}
       {activeTab === 'flows' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

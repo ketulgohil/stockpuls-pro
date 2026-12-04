@@ -1,6 +1,9 @@
+import { FeedStatus } from '@/features/feeds/FeedEntry';
+import { ResearchTableRegion } from '@/features/research/researchTable';
+import '@/features/research/research.css';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
-import { Rocket, Loader2, TrendingUp, Search, RefreshCw, Filter, ExternalLink, DollarSign, BarChart2, AlertTriangle } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { Rocket, TrendingUp, Search, Filter, ExternalLink, DollarSign, BarChart2, AlertTriangle } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -259,35 +262,11 @@ const CATEGORY_FILTERS: { value: IPOCategory; label: string }[] = [
 ];
 
 export function IPO() {
-  const [ipos, setIpos] = useState<IPO[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<IPOStatus | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<IPOCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setIpos(MOCK_IPOS);
-      setLastUpdated(new Date());
-    } catch {
-      setError('Failed to load IPO data. Please try again.');
-      setIpos([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
   const filteredIPOs = useMemo(() => {
-    let result = [...ipos];
+    let result = [...MOCK_IPOS];
 
     if (statusFilter !== 'all') {
       result = result.filter(ipo => ipo.status === statusFilter);
@@ -314,10 +293,10 @@ export function IPO() {
       }
       return new Date(a.openDate).getTime() - new Date(b.openDate).getTime();
     });
-  }, [ipos, statusFilter, categoryFilter, searchQuery]);
+  }, [statusFilter, categoryFilter, searchQuery]);
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -326,18 +305,10 @@ export function IPO() {
             IPO Tracker
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Mainboard & SME IPO calendar, subscription data, GMP tracking, and listing analytics
+            Sample mainboard and SME issues, including subscription and listing figures.
           </p>
         </div>
-        <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
-            <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
-            Refresh
-          </Button>
-          <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
-          </span>
-        </div>
+        <FeedStatus variant="info">Sample IPO data</FeedStatus>
       </div>
 
       {/* Filters */}
@@ -348,7 +319,8 @@ export function IPO() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
               <Input
                 type="text"
-                placeholder="Search IPOs (company, symbol)..."
+                aria-label="Search IPOs by company or symbol"
+                placeholder="Search company or symbol…"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 className="pl-10 h-9"
@@ -362,6 +334,7 @@ export function IPO() {
                   variant={statusFilter === filter.value ? 'primary' : 'outline'}
                   size="sm"
                   onClick={() => setStatusFilter(filter.value)}
+                  aria-pressed={statusFilter === filter.value}
                   className="transition-colors"
                 >
                   {filter.label}
@@ -376,6 +349,7 @@ export function IPO() {
                   variant={categoryFilter === filter.value ? 'primary' : 'outline'}
                   size="sm"
                   onClick={() => setCategoryFilter(filter.value)}
+                  aria-pressed={categoryFilter === filter.value}
                   className="transition-colors"
                 >
                   {filter.label}
@@ -386,18 +360,6 @@ export function IPO() {
         </CardBody>
       </Card>
 
-      {error && (
-        <Card className="card-dashboard border-destructive/30">
-          <CardBody className="p-lg flex items-center gap-md">
-            <AlertTriangle className="h-5 w-5 text-destructive flex-shrink-0" />
-            <p className="text-sm text-destructive">{error}</p>
-            <Button variant="ghost" size="sm" onClick={fetchData} className="ml-auto">Retry</Button>
-          </CardBody>
-        </Card>
-      )}
-
-      {/* IPO List */}
-      {!error && (
         <Card className="card-dashboard">
           <CardHeader className="p-0 pb-lg px-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-sm">
             <CardTitle className="text-base font-semibold flex items-center gap-sm">
@@ -406,19 +368,15 @@ export function IPO() {
             </CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            {isLoading ? (
-              <div className="h-[400px] flex items-center justify-center">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
-              </div>
-            ) : filteredIPOs.length === 0 ? (
+            {filteredIPOs.length === 0 ? (
               <div className="h-[400px] flex flex-col items-center justify-center text-center">
                 <Filter className="h-12 w-12 text-muted-foreground/50 mb-md" aria-hidden="true" />
                 <p className="text-muted-foreground">No IPOs match your filter</p>
                 <p className="text-xs text-muted-foreground/70 mt-xs">Try adjusting your filters</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full" role="table">
+              <ResearchTableRegion label="Sample IPO issues, scroll for more columns">
+                <table className="w-full text-sm" aria-label="Sample IPO issues">
                   <thead>
                     <tr className="border-b border-border bg-muted/30">
                       <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Company</th>
@@ -447,10 +405,10 @@ export function IPO() {
                               <p className="text-xs text-muted-foreground truncate max-w-[200px]">{ipo.description}</p>
                             </div>
                           </td>
-                          <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{ipo.symbol}</td>
-                          <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{ipo.priceBand}</td>
-                          <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{ipo.lotSize} shares</td>
-                          <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(ipo.issueSize)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{ipo.symbol}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{ipo.priceBand}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{ipo.lotSize} shares</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCurrency(ipo.issueSize)}</td>
                           <td className="px-4 py-3 text-center font-mono text-xs text-muted-foreground">
                             {formatDate(ipo.openDate)} - {formatDate(ipo.closeDate)}
                           </td>
@@ -493,20 +451,19 @@ export function IPO() {
                     })}
                   </tbody>
                 </table>
-              </div>
+              </ResearchTableRegion>
             )}
           </CardBody>
         </Card>
-      )}
 
       {/* Summary Stats */}
-      {!error && !isLoading && ipos.length > 0 && (
+      {MOCK_IPOS.length > 0 && (
         <div className="grid grid-cols-2 md:grid-cols-5 gap-md">
-          <StatCard title="Upcoming" value={ipos.filter(i => i.status === 'upcoming').length} icon={Rocket} color="text-info" />
-          <StatCard title="Open Now" value={ipos.filter(i => i.status === 'open').length} icon={TrendingUp} color="text-bullish" />
-          <StatCard title="Closed" value={ipos.filter(i => i.status === 'closed').length} icon={AlertTriangle} color="text-warning" />
-          <StatCard title="Listed" value={ipos.filter(i => i.status === 'listed').length} icon={BarChart2} color="text-primary" />
-          <StatCard title="Total Issue Size" value={formatCurrency(ipos.reduce((sum, i) => sum + i.issueSize, 0))} icon={DollarSign} color="text-bullish" />
+          <StatCard title="Upcoming" value={MOCK_IPOS.filter(i => i.status === 'upcoming').length} icon={Rocket} color="text-info" />
+          <StatCard title="Open in sample" value={MOCK_IPOS.filter(i => i.status === 'open').length} icon={TrendingUp} color="text-bullish" />
+          <StatCard title="Closed" value={MOCK_IPOS.filter(i => i.status === 'closed').length} icon={AlertTriangle} color="text-warning" />
+          <StatCard title="Listed" value={MOCK_IPOS.filter(i => i.status === 'listed').length} icon={BarChart2} color="text-primary" />
+          <StatCard title="Total Issue Size" value={formatCurrency(MOCK_IPOS.reduce((sum, i) => sum + i.issueSize, 0))} icon={DollarSign} color="text-bullish" />
         </div>
       )}
 

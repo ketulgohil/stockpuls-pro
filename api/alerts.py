@@ -18,12 +18,16 @@ import datetime
 import hashlib
 import json
 import os
+import math
+from functools import wraps
+from threading import RLock
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 
 from core import upstox_data
+from core.chart_alert_rules import CHART_RULE_TYPES, INDICATOR_TRANSITIONS, indicator_sample, transition
 from core.trader_core import (
     IST,
     get_default_calendar,
@@ -37,6 +41,7 @@ router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 ALERTS_FILE = os.path.join(DATA_DIR, "alerts.json")
 ALERT_STATE_FILE = os.path.join(DATA_DIR, "alert_state.json")
+_ALERT_LOCK = RLock()
 
 OPEN = datetime.time(9, 15)
 CLOSE = datetime.time(15, 30)
@@ -61,6 +66,16 @@ class AlertRule(BaseModel):
     label: Optional[str] = None
     rearm: bool = False
     date: Optional[str] = None  # YYYY-MM-DD (plan-specific date)
+    upper: Optional[float] = None
+    period: int = 14
+    slow_period: int = 21
+    expires: Optional[datetime.date] = None
+    session_only: bool = False
+    browser_notifications: bool = False
+
+
+class AlertRuleState(BaseModel):
+    paused: bool
 
 
 class AlertCheckResponse(BaseModel):
@@ -85,6 +100,21 @@ def _save_json(path, doc):
         json.dump(doc, fh, indent=2)
         fh.write("\n")
     os.replace(tmp, path)
+
+
+def _serialize_alert_changes(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        with _ALERT_LOCK:
+            return handler(*args, **kwargs)
+    return wrapped
+
+
+def _record_alert_change(doc, event, alert_id, symbol):
+    history = doc.setdefault("audit", [])
+    history.append({"event": event, "id": alert_id, "symbol": symbol,
+                    "time": datetime.datetime.now(IST).isoformat()})
+    doc["audit"] = history[-500:]
 
 
 def _alert_id(symbol, atype, price, at):
@@ -128,7 +158,7 @@ def alert_quote(symbol: str, req: QuoteRequest, auth: bool = Depends(verify_api_
     """Fetch and save a quote for alert reference."""
     sym = (req.symbol or symbol).upper()
     try:
-        q = upstox_data.get_quote(sym)
+        q = latest_quote(sym)
         if not q:
             raise HTTPException(status_code=404, detail="No quote for %s" % sym)
         doc = {
@@ -148,6 +178,7 @@ def alert_quote(symbol: str, req: QuoteRequest, auth: bool = Depends(verify_api_
 
 
 @router.post("/rules")
+@_serialize_alert_changes
 def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
     """Add a price/stop/target/pct/time alert rule."""
     try:
@@ -156,7 +187,7 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
 
         # Validate type
         valid_types = ("above", "below", "target", "stop", "pct_move", "opening_bell", "time")
-        if rule.type not in valid_types:
+        if rule.type not in valid_types and rule.type not in CHART_RULE_TYPES:
             raise HTTPException(status_code=400, detail="invalid type: %s" % rule.type)
 
         if rule.type in ("above", "below", "target", "stop") and rule.price is None:
@@ -166,7 +197,24 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
         if rule.type == "time" and not rule.at:
             raise HTTPException(status_code=400, detail="time type requires an at (HH:MM)")
 
-        aid = _alert_id(sym, rule.type, rule.price, rule.at)
+        if rule.type in CHART_RULE_TYPES:
+            if not rule.type.startswith("ma_") and (rule.price is None or not math.isfinite(rule.price) or rule.price <= 0):
+                raise HTTPException(400, "A positive threshold is required")
+            if rule.type in ("enter_range", "leave_range") and (
+                rule.upper is None or not math.isfinite(rule.upper) or rule.upper <= rule.price
+            ):
+                raise HTTPException(400, "The upper level must exceed the lower level")
+            if rule.type.startswith("rsi_") and not 0 < rule.price <= 100:
+                raise HTTPException(400, "RSI threshold must be between 0 and 100")
+            if rule.type in INDICATOR_TRANSITIONS and not 2 <= rule.period <= 200:
+                raise HTTPException(400, "Indicator period must be between 2 and 200")
+            if rule.type.startswith("ma_") and not rule.period < rule.slow_period <= 250:
+                raise HTTPException(400, "Slow average must be longer than the fast average")
+        identity = rule.at
+        if rule.type in CHART_RULE_TYPES:
+            identity = f"{rule.upper}|{rule.period}|{rule.slow_period}"
+        aid = _alert_id(sym, rule.type, rule.price, identity)
+        existing = any(item.get("id") == aid for item in rules["rules"])
         entry = {
             "id": aid,
             "symbol": sym,
@@ -178,11 +226,23 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
             "label": rule.label or ("%s alert on %s" % (rule.type, sym)),
             "rearm": rule.rearm,
             "date": rule.date,
+            "upper": rule.upper,
+            "period": rule.period,
+            "slow_period": rule.slow_period,
+            "expires": rule.expires.isoformat() if rule.expires else None,
+            "session_only": rule.session_only,
+            "browser_notifications": rule.browser_notifications,
+            "paused": False,
             "created": datetime.datetime.now(IST).isoformat(),
             "rung": False,
             "rung_at": None,
         }
         rules["rules"] = [r for r in rules["rules"] if r.get("id") != aid] + [entry]
+        _record_alert_change(rules, "update" if existing else "create", aid, sym)
+        if rule.type in CHART_RULE_TYPES:
+            state = _load_json(ALERT_STATE_FILE, {})
+            if state.pop(f"sample|{aid}", None) is not None:
+                _save_json(ALERT_STATE_FILE, state)
         _save_json(ALERTS_FILE, rules)
         return {"id": aid, "message": "alert rule added", "rule": entry}
     except HTTPException:
@@ -197,19 +257,44 @@ def list_alert_rules(auth: bool = Depends(verify_api_key)):
     return _load_json(ALERTS_FILE, {"rules": []})
 
 
+@router.get("/rules/audit")
+def alert_audit(auth: bool = Depends(verify_api_key)):
+    return {"events": _load_json(ALERTS_FILE, {}).get("audit", [])}
+
+
+@router.patch("/rules/{alert_id}")
+@_serialize_alert_changes
+def set_alert_rule_state(alert_id: str, change: AlertRuleState, auth: bool = Depends(verify_api_key)):
+    doc = _load_json(ALERTS_FILE, {"rules": []})
+    rule = next((item for item in doc["rules"] if item.get("id") == alert_id), None)
+    if rule is None:
+        raise HTTPException(404, "Alert not found")
+    rule["paused"] = change.paused
+    _record_alert_change(doc, "pause" if change.paused else "resume", alert_id, rule["symbol"])
+    _save_json(ALERTS_FILE, doc)
+    return {"rule": rule}
+
+
 @router.delete("/rules/{alert_id}")
+@_serialize_alert_changes
 def remove_alert_rule(alert_id: str, auth: bool = Depends(verify_api_key)):
     """Remove an alert rule by ID."""
     rules = _load_json(ALERTS_FILE, {"rules": []})
+    deleted = next((item for item in rules["rules"] if item.get("id") == alert_id), None)
     before = len(rules["rules"])
     rules["rules"] = [r for r in rules["rules"] if r.get("id") != alert_id]
     if len(rules["rules"]) == before:
         raise HTTPException(status_code=404, detail="alert rule %s not found" % alert_id)
+    _record_alert_change(rules, "delete", alert_id, deleted.get("symbol") if deleted else None)
+    state = _load_json(ALERT_STATE_FILE, {})
+    if state.pop(f"sample|{alert_id}", None) is not None:
+        _save_json(ALERT_STATE_FILE, state)
     _save_json(ALERTS_FILE, rules)
     return {"id": alert_id, "message": "alert rule removed"}
 
 
 @router.post("/check", response_model=AlertCheckResponse)
+@_serialize_alert_changes
 def check_alerts(auth: bool = Depends(verify_api_key)):
     """Check which alerts have fired since last check. Each rings once."""
     try:
@@ -221,8 +306,19 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
 
         today = now.date().isoformat()
         phase = get_session_phase(now)
+        quote_cache = {}
+        indicator_cache = {}
+
+        def latest_quote(symbol):
+            if symbol not in quote_cache:
+                quote_cache[symbol] = upstox_data.get_quote(symbol)
+            return quote_cache[symbol]
 
         for r in rules.get("rules", []):
+            if r.get("paused") or (r.get("expires") and r["expires"] < today):
+                continue
+            if r.get("session_only") and (not is_trading_day(now.date()) or not OPEN <= now.time() < CLOSE):
+                continue
             if r.get("rung") and not r.get("rearm"):
                 continue
             sym = r.get("symbol")
@@ -232,10 +328,30 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 continue
 
             fired = False
+            key = None
             msg = ""
 
-            if atype == "opening_bell":
-                if phase == "orb" and not state.get(sym + "|opening_bell|" + today):
+            if atype in CHART_RULE_TYPES:
+                if atype in INDICATOR_TRANSITIONS:
+                    if sym not in indicator_cache:
+                        indicator_cache[sym] = upstox_data.get_stock_data(sym, period="2y", interval="1d")
+                    sample = indicator_sample(indicator_cache[sym], atype, r.get("period", 14), r.get("slow_period", 21))
+                else:
+                    quote = latest_quote(sym)
+                    sample = quote.get("price") if quote else None
+                if sample is None or not math.isfinite(sample):
+                    continue
+                sample_key = f"sample|{r['id']}"
+                previous = state.get(sample_key)
+                state[sample_key] = sample
+                threshold = 0 if atype.startswith("ma_") else r["price"]
+                if transition(atype, previous, sample, threshold, r.get("upper")):
+                    fired = True
+                    msg = f"{sym}: {atype.replace('_', ' ')} (value {sample:.2f})"
+
+            elif atype == "opening_bell":
+                key = sym + "|opening_bell|" + today
+                if phase == "orb" and not state.get(key):
                     fired = True
                     msg = "NSE opening bell (09:15 IST)"
 
@@ -251,7 +367,7 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                         msg = r.get("label") or ("%s IST reminder" % r["at"])
 
             elif atype in ("above", "below", "target", "stop") and r.get("price") is not None:
-                q = upstox_data.get_quote(sym)
+                q = latest_quote(sym)
                 if not q:
                     continue
                 price = q.get("price")
@@ -267,7 +383,7 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                         msg = "%s at or below ₹%s (current ₹%s)" % (sym, threshold, price)
 
             elif atype == "pct_move" and r.get("pct") is not None:
-                q = upstox_data.get_quote(sym)
+                q = latest_quote(sym)
                 if not q:
                     continue
                 price = q.get("price")
@@ -284,15 +400,17 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
             if fired:
                 r["rung"] = True
                 r["rung_at"] = checked_at
+                _record_alert_change(rules, "trigger", r.get("id"), sym)
                 rang.append({
                     "id": r.get("id"),
                     "symbol": sym,
                     "type": atype,
                     "message": msg,
                     "rung_at": checked_at,
+                    "browser_notifications": r.get("browser_notifications", False),
                 })
-                state_key = r.get("id") or sym + "|" + atype
-                state[state_key] = True
+                if key is not None:
+                    state[key] = True
 
         # Persist updated rules (rung flags) and state
         _save_json(ALERTS_FILE, rules)

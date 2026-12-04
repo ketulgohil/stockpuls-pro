@@ -31,8 +31,6 @@ const ChartCrosshairLegend = {
         this.chart = chartController.chart;
         this.candleSeries = chartController.candleSeries;
         this.volumeSeries = chartController.volumeSeries;
-        this.emaSeries = chartController.emaSeries;
-        this.vwapSeries = chartController.vwapSeries;
 
         this.createLegendPanel();
         this.subscribeToCrosshair();
@@ -138,7 +136,7 @@ const ChartCrosshairLegend = {
         if (!candle) return;
 
         this.lastCrosshairData = { candle, time, point };
-        this.updateLegend(candle, time);
+        this.updateLegend(candle, time, param.seriesData);
         this.showLegend();
     },
 
@@ -198,7 +196,7 @@ const ChartCrosshairLegend = {
     /**
      * Update legend with candle data
      */
-    updateLegend(candle, time) {
+    updateLegend(candle, time, seriesData) {
         if (!this.legendElement) return;
 
         // Format time
@@ -252,59 +250,33 @@ const ChartCrosshairLegend = {
         }
 
         // Update indicator values
-        this.updateIndicatorValues(candle);
+        this.updateIndicatorValues(seriesData);
     },
 
     /**
      * Update indicator values in legend
      */
-    updateIndicatorValues(candle) {
-        const indicatorContainer = this.legendElement?.querySelector('#legendIndicators');
-        const valuesContainer = this.legendElement?.querySelector('#legendIndicatorValues');
-        if (!indicatorContainer || !valuesContainer) return;
+    updateIndicatorValues(seriesData) {
+        const container = this.legendElement?.querySelector('#legendIndicators');
+        const values = this.legendElement?.querySelector('#legendIndicatorValues');
+        if (!container || !values) return;
 
-        const indicators = this.chartState?.indicators || {};
-        let html = '';
-        let hasIndicators = false;
-
-        // EMA values
-        ['ema9', 'ema21', 'ema50', 'ema200'].forEach(key => {
-            if (indicators[key] && this.emaSeries[key]) {
-                const data = this.getSeriesValueAtTime(this.emaSeries[key], candle.time);
-                if (data !== null) {
-                    hasIndicators = true;
-                    const color = ChartIndicatorRegistry.available.find(i => i.key === key)?.color || '#888';
-                    html += `<div style="color: ${color};">${key.toUpperCase()}: <span style="color: var(--text-primary);">${Number(data).toFixed(2)}</span></div>`;
-                }
-            }
-        });
-
-        // VWAP
-        if (indicators.vwap && this.vwapSeries.vwap) {
-            const data = this.getSeriesValueAtTime(this.vwapSeries.vwap, candle.time);
-            if (data !== null) {
-                hasIndicators = true;
-                html += `<div style="color: #eab308;">VWAP: <span style="color: var(--text-primary);">${Number(data).toFixed(2)}</span></div>`;
-            }
+        const registry = window.ChartIndicatorRegistry;
+        const series = this.chartController.indicatorSeries || {};
+        const rows = [];
+        for (const indicator of registry?.activeIndicators || []) {
+            if (!indicator.visible) continue;
+            const id = indicator.id || indicator.type;
+            const value = seriesData?.get(series[id])?.value;
+            if (!Number.isFinite(value)) continue;
+            const name = registry.catalog.find(entry => entry.id === id)?.name
+                || registry.definitions[indicator.type]?.name || indicator.type;
+            const row = document.createElement('div');
+            row.textContent = `${name}: ${value.toFixed(2)}`;
+            rows.push(row);
         }
-
-        if (hasIndicators) {
-            valuesContainer.innerHTML = html;
-            indicatorContainer.style.display = 'block';
-        } else {
-            indicatorContainer.style.display = 'none';
-        }
-    },
-
-    /**
-     * Get series value at specific time
-     */
-    getSeriesValueAtTime(series, targetTime) {
-        if (!series || !series._data) return null;
-        // This is a simplified approach - in reality we'd need to access the series data
-        // For now, we'll return null and the indicator values won't show
-        // A proper implementation would store the computed indicator arrays
-        return null;
+        values.replaceChildren(...rows);
+        container.style.display = rows.length ? 'block' : 'none';
     },
 
     /**
@@ -562,10 +534,10 @@ const ChartCrosshairLegend = {
      * Select timeframe by number (Alt+1-9)
      */
     selectTimeframe(num) {
-        const timeframes = ['1d', '5d', '1mo', '3mo', '6mo', '1y', '5m', '15m', '30m', '1h'];
+        const timeframes = ['1d', '5d', '1mo', '3m', '6m', '1y', '5m', '15m', '30m', '1h'];
         const tf = timeframes[num - 1];
         if (tf && typeof setChartTimeframe === 'function') {
-            const btn = document.querySelector(`#chart .tf-btn[data-tf="${tf}"]`);
+            const btn = document.querySelector(`.chart-controls [data-tf="${tf}"]`);
             if (btn) setChartTimeframe(tf, btn);
         }
     },

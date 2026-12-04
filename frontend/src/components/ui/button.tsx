@@ -16,8 +16,8 @@ const buttonVariants = {
     primary: 'bg-primary text-on-primary hover:bg-primary/90 shadow-1',
     secondary: 'bg-secondary text-on-secondary hover:bg-secondary/80 shadow-1',
     destructive: 'bg-destructive text-on-destructive hover:bg-destructive/90 shadow-1',
-    ghost: 'hover:bg-accent hover:text-on-accent',
-    outline: 'border border-border bg-transparent hover:bg-accent hover:text-on-accent',
+    ghost: 'hover:bg-muted hover:text-foreground',
+    outline: 'border border-border bg-transparent hover:bg-muted hover:text-foreground',
   },
   sizes: {
     sm: 'h-8 px-3 text-sm rounded-md',

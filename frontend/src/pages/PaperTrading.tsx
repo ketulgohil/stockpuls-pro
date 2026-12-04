@@ -1,3 +1,5 @@
+import '@/features/trading/trading.css';
+import { TradeModeBadge } from '@/features/trading/tradeLabels';
 
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAppStore } from '@/stores/useAppStore';
@@ -9,7 +11,6 @@ import { TradeJournal } from '@/components/paper-trading/TradeJournal';
 import { EquityCurve } from '@/components/paper-trading/EquityCurve';
 import { CapitalManagement } from '@/components/paper-trading/CapitalManagement';
 import { AutoTradeConfig } from '@/components/paper-trading/AutoTradeConfig';
-import { Badge } from '@/components/ui/badge';
 import { BookOpen, TrendingUp, Activity, PieChart, Settings, Zap } from 'lucide-react';
 
 const PAPER_TRADING_TABS = [
@@ -34,7 +35,7 @@ export function PaperTrading() {
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 gap-4 p-4 stagger-children">
+    <div className="trading-workspace flex flex-col h-full min-h-0 gap-4">
       {/* Header */}
       <div className="card-base p-4 shrink-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -43,17 +44,11 @@ export function PaperTrading() {
           </div>
           <div>
             <h1 className="text-lg font-semibold text-foreground">Paper Trading Simulator</h1>
-            <p className="text-xs text-muted-foreground">Risk-free trading with real-time market data</p>
+            <p className="text-xs text-muted-foreground">Simulated orders and positions using market quotes.</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant="info" size="sm" className="flex items-center gap-1">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-info opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-info" />
-            </span>
-            SIMULATION MODE
-          </Badge>
+          <TradeModeBadge mode="paper" />
         </div>
       </div>
 
@@ -62,6 +57,7 @@ export function PaperTrading() {
         <TabList
           className="tabs-list shrink-0 w-full sm:w-fit mx-auto sm:mx-0 mb-4"
           role="tablist"
+          aria-label="Paper trading sections"
         >
           {PAPER_TRADING_TABS.map((tab) => (
             <TabTrigger

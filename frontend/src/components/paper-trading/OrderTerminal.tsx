@@ -1,47 +1,58 @@
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { OrderStateBadge, TradeModeBadge } from '@/features/trading/tradeLabels';
+import { useOrdersStore } from '@/stores/paper-trading/useOrdersStore';
+import { useCapitalStore } from '@/stores/paper-trading/useCapitalStore';
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
 import * as React from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { Card, CardHeader, CardTitle, CardBody, CardFooter } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
-import { usePaperTradingStore } from '@/stores/usePaperTradingStore';
-import { Search, Loader2, TrendingUp, TrendingDown } from 'lucide-react';
+import { Search, TrendingDown } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 
 const ORDER_SYMBOLS = [
-  { symbol: 'RELIANCE', name: 'Reliance Industries', ltp: 2980.40, change: 2.15 },
-  { symbol: 'TCS', name: 'Tata Consultancy', ltp: 4120.10, change: 1.85 },
-  { symbol: 'HDFCBANK', name: 'HDFC Bank', ltp: 1742.60, change: 0.95 },
-  { symbol: 'INFY', name: 'Infosys', ltp: 1845.00, change: -0.75 },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank', ltp: 1089.30, change: 1.25 },
-  { symbol: 'SBIN', name: 'State Bank of India', ltp: 825.40, change: 0.45 },
-  { symbol: 'BHARTIARTL', name: 'Bharti Airtel', ltp: 1456.70, change: -0.32 },
-  { symbol: 'ITC', name: 'ITC Ltd', ltp: 468.25, change: 0.18 },
-  { symbol: 'LT', name: 'Larsen & Toubro', ltp: 3456.80, change: 1.67 },
-  { symbol: 'AXISBANK', name: 'Axis Bank', ltp: 1156.90, change: -0.28 },
-  { symbol: 'KOTAKBANK', name: 'Kotak Mahindra Bank', ltp: 1845.30, change: 0.67 },
-  { symbol: 'BAJFINANCE', name: 'Bajaj Finance', ltp: 7456.90, change: 2.34 },
-  { symbol: 'ASIANPAINT', name: 'Asian Paints', ltp: 3120.45, change: -0.45 },
-  { symbol: 'MARUTI', name: 'Maruti Suzuki', ltp: 11245.60, change: 1.23 },
-  { symbol: 'SUNPHARMA', name: 'Sun Pharma', ltp: 1567.80, change: 0.89 },
+  { symbol: 'RELIANCE', name: 'Reliance Industries' },
+  { symbol: 'TCS', name: 'Tata Consultancy' },
+  { symbol: 'HDFCBANK', name: 'HDFC Bank' },
+  { symbol: 'INFY', name: 'Infosys' },
+  { symbol: 'ICICIBANK', name: 'ICICI Bank' },
+  { symbol: 'SBIN', name: 'State Bank of India' },
+  { symbol: 'BHARTIARTL', name: 'Bharti Airtel' },
+  { symbol: 'ITC', name: 'ITC Ltd' },
+  { symbol: 'LT', name: 'Larsen & Toubro' },
+  { symbol: 'AXISBANK', name: 'Axis Bank' },
+  { symbol: 'KOTAKBANK', name: 'Kotak Mahindra Bank' },
+  { symbol: 'BAJFINANCE', name: 'Bajaj Finance' },
+  { symbol: 'ASIANPAINT', name: 'Asian Paints' },
+  { symbol: 'MARUTI', name: 'Maruti Suzuki' },
+  { symbol: 'SUNPHARMA', name: 'Sun Pharma' },
 ];
 
 const orderSchema = z.object({
-  symbol: z.string().min(1, 'Select a symbol'),
+  symbol: z.string().refine(symbol => ORDER_SYMBOLS.some(item => item.symbol === symbol.toUpperCase()), 'Select a supported symbol'),
   side: z.enum(['BUY', 'SELL']),
   type: z.enum(['MARKET', 'LIMIT', 'SL', 'SL-M']),
-  quantity: z.number().min(1, 'Quantity must be at least 1'),
-  price: z.number().min(0.01, 'Price required for LIMIT/SL orders').optional(),
-  triggerPrice: z.number().min(0.01, 'Trigger price required for SL/SL-M orders').optional(),
+  quantity: z.number().int().min(1, 'Quantity must be at least 1'),
+  price: z.number().optional(),
+  triggerPrice: z.number().optional(),
   tag: z.string().optional(),
+}).superRefine((data, context) => {
+  if ((data.type === 'LIMIT' || data.type === 'SL') && (data.price === undefined || data.price < 0.01)) {
+    context.addIssue({ code: 'custom', path: ['price'], message: 'Enter a limit price.' });
+  }
+  if ((data.type === 'SL' || data.type === 'SL-M') && (data.triggerPrice === undefined || data.triggerPrice < 0.01)) {
+    context.addIssue({ code: 'custom', path: ['triggerPrice'], message: 'Enter a trigger price.' });
+  }
 });
 
 type OrderFormData = z.infer<typeof orderSchema>;
+type ReviewedOrder = Parameters<ReturnType<typeof useOrdersStore.getState>['addOrder']>[0];
 
 const SIDE_OPTIONS: SelectOption[] = [
   { value: 'BUY', label: 'Buy' },
@@ -59,10 +70,14 @@ export function OrderTerminal() {
   const [searchQuery, setSearchQuery] = React.useState('');
   const [selectedSymbol, setSelectedSymbol] = React.useState(ORDER_SYMBOLS[0]);
   const [showDropdown, setShowDropdown] = React.useState(false);
-  const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const [reviewedOrder, setReviewedOrder] = React.useState<ReviewedOrder | null>(null);
+  const [pendingCancel, setPendingCancel] = React.useState<string | null>(null);
   const [lastOrderId, setLastOrderId] = React.useState<string | null>(null);
 
-  const { cash, addOrder, capitalConfig } = usePaperTradingStore();
+  const cash = useCapitalStore(state => state.cash);
+  const maxPositionSizePct = useCapitalStore(state => state.capitalConfig.maxPositionSizePct);
+  const orders = useOrdersStore(state => state.orders);
+  const lastOrder = orders.find(order => order.id === lastOrderId);
   const filteredSymbols = ORDER_SYMBOLS.filter((s) =>
     s.symbol.toLowerCase().includes(searchQuery.toLowerCase()) ||
     s.name.toLowerCase().includes(searchQuery.toLowerCase())
@@ -87,33 +102,55 @@ export function OrderTerminal() {
   const needsPrice = selectedType === 'LIMIT' || selectedType === 'SL';
   const needsTrigger = selectedType === 'SL' || selectedType === 'SL-M';
 
-  const symbolData = ORDER_SYMBOLS.find((s) => s.symbol === form.watch('symbol')) || selectedSymbol;
-  const estimatedValue = form.watch('quantity') * (needsPrice ? (form.watch('price') || symbolData.ltp) : symbolData.ltp);
-  const canAfford = selectedSide === 'BUY' ? estimatedValue <= cash : true;
+  const symbolData = ORDER_SYMBOLS.find((s) => s.symbol === form.watch('symbol').toUpperCase());
+  const quotes = useLiveQuotes(showDropdown ? ORDER_SYMBOLS.map(row => row.symbol) : symbolData ? [symbolData.symbol] : []);
+  const quote = quotes.isError || !symbolData ? undefined : quotes.data?.[symbolData.symbol];
+  const executionPrice = needsPrice ? form.watch('price') : quote?.price;
+  const estimatedValue = executionPrice && executionPrice > 0 ? form.watch('quantity') * executionPrice : undefined;
+  const canAfford = estimatedValue !== undefined && (selectedSide !== 'BUY' || estimatedValue <= cash);
 
-  const handleSubmit = async (data: OrderFormData) => {
-    setIsSubmitting(true);
+  const reviewOrder = (data: OrderFormData) => {
+    const instrument = ORDER_SYMBOLS.find(item => item.symbol === data.symbol.toUpperCase());
+    if (!instrument) return;
+    const requiresPrice = data.type === 'LIMIT' || data.type === 'SL';
+    const price = requiresPrice ? data.price : quote?.price;
+    if (!price || price <= 0) {
+      form.setError('root', { message: requiresPrice ? 'Enter an order price.' : 'A current quote is required.' });
+      return;
+    }
+    setLastOrderId(null);
+    setShowDropdown(false);
+    form.clearErrors('root');
+    setReviewedOrder({
+      symbol: instrument.symbol,
+      name: instrument.name,
+      type: data.type,
+      side: data.side,
+      quantity: data.quantity,
+      price,
+      triggerPrice: data.type === 'SL' || data.type === 'SL-M' ? data.triggerPrice : undefined,
+      tag: data.tag,
+    });
+  };
+
+  const confirmOrder = () => {
+    if (!reviewedOrder) return;
+    setReviewedOrder(null);
+    const requiresQuote = reviewedOrder.type === 'MARKET' || reviewedOrder.type === 'SL-M';
+    if (requiresQuote && (!quote || quote.price !== reviewedOrder.price)) {
+      form.setError('root', { message: 'The quote changed or became unavailable. Review the updated order.' });
+      return;
+    }
+    if (reviewedOrder.side === 'BUY' && reviewedOrder.price * reviewedOrder.quantity > useCapitalStore.getState().cash) {
+      form.setError('root', { message: 'Available paper cash changed. Review a smaller order.' });
+      return;
+    }
     try {
-      const price = needsPrice ? (data.price || symbolData.ltp) : symbolData.ltp;
-      const triggerPrice = needsTrigger ? data.triggerPrice : undefined;
-
-      const orderId = addOrder({
-        symbol: data.symbol,
-        name: symbolData.name,
-        type: data.type,
-        side: data.side,
-        quantity: data.quantity,
-        price,
-        triggerPrice,
-        tag: data.tag,
-      });
-
-      setLastOrderId(orderId);
-      form.reset({ symbol: data.symbol, side: data.side, type: data.type, quantity: 1, tag: '' });
-
-      setTimeout(() => setLastOrderId(null), 3000);
-    } finally {
-      setIsSubmitting(false);
+      const id = useOrdersStore.getState().addOrder(reviewedOrder);
+      setLastOrderId(id);
+      form.reset({ symbol: reviewedOrder.symbol, side: reviewedOrder.side, type: reviewedOrder.type, quantity: 1, tag: '' });
+    } catch {
+      form.setError('root', { message: 'Could not confirm the paper order. Check the order history before retrying.' });
     }
   };
 
@@ -125,24 +162,26 @@ export function OrderTerminal() {
   };
 
   return (
+    <div className="space-y-4">
     <Card className="h-full flex flex-col">
       <CardHeader className="p-4 pb-2">
         <CardTitle className="text-base font-semibold flex items-center justify-between">
-          <span>Order Terminal</span>
-          <Badge variant="info" size="sm">PAPER</Badge>
+          <span>Paper order ticket</span>
+          <TradeModeBadge mode="paper" />
         </CardTitle>
       </CardHeader>
-      <form onSubmit={form.handleSubmit(handleSubmit)} className="flex flex-col flex-1 overflow-hidden">
-        <CardBody className="flex-1 p-4 space-y-4 overflow-y-auto">
+      <form onSubmit={form.handleSubmit(reviewOrder)} className="flex flex-col flex-1">
+        <CardBody className="flex-1 p-4 space-y-4">
           {/* Symbol Search */}
-          <div>
-            <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Symbol</label>
+          <div className="relative">
+            <label htmlFor="paper-symbol" className="text-xs font-medium text-muted-foreground mb-1.5 block">Symbol</label>
             <div className="relative">
               <Controller
                 name="symbol"
                 control={form.control}
                 render={({ field: { onChange, value } }) => (
                   <Input
+                    id="paper-symbol"
                     value={value}
                     onChange={(e) => {
                       onChange(e.target.value);
@@ -177,9 +216,9 @@ export function OrderTerminal() {
                         <p className="text-xs text-muted-foreground">{sym.name}</p>
                       </div>
                       <div className="text-right">
-                        <p className="font-mono">₹{sym.ltp.toLocaleString()}</p>
-                        <p className={cn('text-xs font-mono', sym.change >= 0 ? 'text-bullish' : 'text-bearish')}>
-                          {sym.change >= 0 ? '+' : ''}{sym.change.toFixed(2)}%
+                        <p className="font-mono">{formatQuotePrice(quotes.data?.[sym.symbol]?.price)}</p>
+                        <p className={cn('text-xs font-mono', (quotes.data?.[sym.symbol]?.change ?? 0) >= 0 ? 'text-bullish' : 'text-bearish')}>
+                          {formatQuoteChange(quotes.data?.[sym.symbol]?.changePercent)}
                         </p>
                       </div>
                     </button>
@@ -194,13 +233,14 @@ export function OrderTerminal() {
 
           {/* Side & Type Row */}
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Side</label>
+            <div className="min-w-0">
+              <label htmlFor="paper-side" className="text-xs font-medium text-muted-foreground mb-1.5 block">Side</label>
               <Controller
                 name="side"
                 control={form.control}
                 render={({ field }) => (
                   <Select
+                    id="paper-side"
                     options={SIDE_OPTIONS}
                     placeholder="Select side"
                     value={field.value}
@@ -210,12 +250,13 @@ export function OrderTerminal() {
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Order Type</label>
+              <label htmlFor="paper-type" className="text-xs font-medium text-muted-foreground mb-1.5 block">Order type</label>
               <Controller
                 name="type"
                 control={form.control}
                 render={({ field }) => (
                   <Select
+                    id="paper-type"
                     options={TYPE_OPTIONS}
                     placeholder="Select type"
                     value={field.value}
@@ -229,15 +270,16 @@ export function OrderTerminal() {
           {/* Quantity & Price Row */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Quantity</label>
+              <label htmlFor="paper-quantity" className="text-xs font-medium text-muted-foreground mb-1.5 block">Quantity</label>
               <Controller
                 name="quantity"
                 control={form.control}
                 render={({ field: { onChange, value } }) => (
                   <Input
+                    id="paper-quantity"
                     type="number"
                     value={value?.toString() || ''}
-                    onChange={(e) => onChange(e.target.value ? parseInt(e.target.value, 10) : undefined)}
+                    onChange={(e) => onChange(e.target.value ? Number(e.target.value) : undefined)}
                     placeholder="Qty"
                     className="text-sm font-mono"
                     min="1"
@@ -251,27 +293,28 @@ export function OrderTerminal() {
             </div>
             {(needsPrice || needsTrigger) && (
               <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">
-                  {needsPrice ? 'Limit Price' : 'Trigger Price'}
+                <label htmlFor="paper-level" className="text-xs font-medium text-muted-foreground mb-1.5 block">
+                  {needsTrigger ? 'Trigger price (₹)' : 'Limit price (₹)'}
                 </label>
                 <Controller
-                  name={needsPrice ? 'price' : 'triggerPrice'}
+                  name={needsTrigger ? 'triggerPrice' : 'price'}
                   control={form.control}
                   render={({ field: { onChange, value } }) => (
                     <Input
+                      id="paper-level"
                       type="number"
                       value={value?.toString() || ''}
                       onChange={(e) => onChange(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      placeholder={symbolData.ltp.toFixed(2)}
+                      placeholder={quote?.price.toFixed(2) ?? '—'}
                       className="text-sm font-mono"
                       min="0.01"
-                      step="0.05"
+                      step="0.01"
                     />
                   )}
                 />
-                {(needsPrice && form.formState.errors.price) || (needsTrigger && form.formState.errors.triggerPrice) ? (
+                {(needsTrigger ? form.formState.errors.triggerPrice : form.formState.errors.price) ? (
                   <p className="text-xs text-destructive mt-1">
-                    {needsPrice ? form.formState.errors.price?.message : form.formState.errors.triggerPrice?.message}
+                    {needsTrigger ? form.formState.errors.triggerPrice?.message : form.formState.errors.price?.message}
                   </p>
                 ) : null}
               </div>
@@ -280,19 +323,20 @@ export function OrderTerminal() {
 
           {needsPrice && needsTrigger && (
             <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Limit Price</label>
+              <label htmlFor="paper-limit" className="text-xs font-medium text-muted-foreground mb-1.5 block">Limit price (₹)</label>
               <Controller
                 name="price"
                 control={form.control}
                 render={({ field: { onChange, value } }) => (
                   <Input
+                    id="paper-limit"
                     type="number"
                     value={value?.toString() || ''}
                     onChange={(e) => onChange(e.target.value ? parseFloat(e.target.value) : undefined)}
-                    placeholder={symbolData.ltp.toFixed(2)}
+                    placeholder={quote?.price.toFixed(2) ?? '—'}
                     className="text-sm font-mono"
                     min="0.01"
-                    step="0.05"
+                    step="0.01"
                   />
                 )}
               />
@@ -304,12 +348,13 @@ export function OrderTerminal() {
 
           {/* Tag */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Tag (Optional)</label>
+            <label htmlFor="paper-tag" className="text-xs font-medium text-muted-foreground mb-1.5 block">Tag (optional)</label>
             <Controller
               name="tag"
               control={form.control}
               render={({ field: { onChange, value } }) => (
                 <Input
+                  id="paper-tag"
                   value={value || ''}
                   onChange={(e) => onChange(e.target.value)}
                   placeholder="e.g., ORB, VWAP, EMA_Cross"
@@ -319,24 +364,25 @@ export function OrderTerminal() {
             />
           </div>
 
-          {/* Estimated Value */}
+          {/* Gross order value */}
           <Separator />
           <div className="p-3 bg-muted/50 rounded-lg space-y-2">
             <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">Estimated Value</span>
-              <span className="font-semibold font-mono text-foreground">₹{estimatedValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+              <span className="text-muted-foreground">Gross order value</span>
+              <span className="font-semibold font-mono text-foreground">{formatQuotePrice(estimatedValue)}</span>
             </div>
             <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">Available Cash</span>
-              <span className="font-semibold font-mono text-foreground">₹{cash.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+              <span className="text-muted-foreground">Available paper cash</span>
+              <span className="font-semibold font-mono text-foreground">{formatQuotePrice(cash)}</span>
             </div>
             <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">Margin Required</span>
+              <span className="text-muted-foreground">Configured position limit</span>
               <span className="font-semibold font-mono text-foreground">
-                ₹{(estimatedValue * (capitalConfig.maxPositionSizePct / 100)).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                {maxPositionSizePct}% of capital
               </span>
             </div>
-            {!canAfford && selectedSide === 'BUY' && (
+            {estimatedValue === undefined && <p className="text-xs text-muted-foreground">{needsPrice ? 'Enter an order price.' : quotes.isError ? 'Quotes unavailable. Refresh to retry.' : 'Waiting for a current quote.'}</p>}
+            {!canAfford && estimatedValue !== undefined && selectedSide === 'BUY' && (
               <div className="text-xs text-destructive flex items-center gap-1">
                 <TrendingDown className="h-3 w-3" />
                 Insufficient cash for this order
@@ -344,32 +390,57 @@ export function OrderTerminal() {
             )}
           </div>
         </CardBody>
-        <CardFooter className="p-4 pt-2 border-t border-border">
-          <Button
-            type="submit"
-            className="w-full"
-            size="lg"
-            disabled={!canAfford || isSubmitting || form.formState.isSubmitting}
-          >
-            {isSubmitting || form.formState.isSubmitting ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Placing Order...
-              </>
-            ) : (
-              <>
-                {selectedSide === 'BUY' ? <TrendingUp className="mr-2 h-4 w-4" /> : <TrendingDown className="mr-2 h-4 w-4" />}
-                {selectedSide} {form.watch('quantity')} {form.watch('symbol')} @ {selectedType}
-              </>
-            )}
-          </Button>
-          {lastOrderId && (
-            <div className="mt-2 text-center text-xs text-bullish animate-in fade-in duration-fast">
-              Order placed: {lastOrderId.slice(-8)}
-            </div>
-          )}
+        <CardFooter className="flex flex-col items-stretch gap-2 border-t border-border p-4">
+          <p className="text-xs text-muted-foreground">Paper fills use simulated prices. Brokerage and taxes are excluded.</p>
+          {quotes.isError && !needsPrice && <Button type="button" variant="outline" size="sm" onClick={() => void quotes.refetch()}>Retry quote</Button>}
+          {form.formState.errors.root && <p className="text-sm text-destructive" role="alert">{form.formState.errors.root.message}</p>}
+          <Button type="submit" size="lg" disabled={!canAfford || !symbolData || reviewedOrder !== null}>Review paper order</Button>
+          {lastOrder && <p className="flex flex-wrap items-center gap-2 text-sm" role="status">
+            Paper order {lastOrder.id.slice(-8)} · {lastOrder.symbol} <OrderStateBadge status={lastOrder.status} />
+          </p>}
         </CardFooter>
       </form>
     </Card>
+    <Card>
+      <CardHeader className="p-4 pb-2"><CardTitle className="text-base font-semibold">Paper order history</CardTitle></CardHeader>
+      <CardBody className="p-4 pt-2">
+        {orders.length === 0 ? <p className="text-sm text-muted-foreground">No paper orders yet.</p> : (
+          <div className="trading-table" role="region" aria-label="Paper orders" tabIndex={0}>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-border text-muted-foreground">
+                <th scope="col" className="p-2 text-left">Symbol</th><th scope="col" className="p-2 text-left">Order</th>
+                <th scope="col" className="p-2 text-right">Filled / Qty</th><th scope="col" className="p-2 text-right">Order price</th>
+                <th scope="col" className="p-2 text-left">State</th><th scope="col" className="p-2" aria-label="Actions" />
+              </tr></thead>
+              <tbody>{orders.map(order => <tr className="border-b border-border" key={order.id}>
+                <th scope="row" className="p-2 text-left font-mono">{order.symbol}</th>
+                <td className="p-2">{order.side} · {order.type}</td>
+                <td className="p-2 text-right">{order.filledQuantity} / {order.quantity}</td>
+                <td className="p-2 text-right">{formatQuotePrice(order.price)}</td>
+                <td className="p-2"><OrderStateBadge status={order.status} /></td>
+                <td className="p-2 text-right">{(order.status === 'PENDING' || order.status === 'OPEN') &&
+                  <Button type="button" variant="outline" size="sm" aria-label={`Cancel ${order.symbol} paper order`} onClick={() => setPendingCancel(order.id)}>Cancel</Button>}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+        )}
+      </CardBody>
+    </Card>
+    <ConfirmDialog
+      open={reviewedOrder !== null} title="Confirm paper order" confirmLabel="Place paper order"
+      description={reviewedOrder && <>
+        <p>{reviewedOrder.side} {reviewedOrder.quantity} {reviewedOrder.symbol} · {reviewedOrder.type}</p>
+        <p>Review price {formatQuotePrice(reviewedOrder.price)} · Gross value {formatQuotePrice(reviewedOrder.quantity * reviewedOrder.price)}</p>
+        {reviewedOrder.triggerPrice !== undefined && <p>Trigger price {formatQuotePrice(reviewedOrder.triggerPrice)}</p>}
+        <p className="mt-2">This order uses the paper simulator.</p>
+      </>}
+      onCancel={() => setReviewedOrder(null)} onConfirm={confirmOrder}
+    />
+    <ConfirmDialog open={pendingCancel !== null} title="Cancel paper order?" confirmLabel="Cancel order" cancelLabel="Keep order"
+      onCancel={() => setPendingCancel(null)} onConfirm={() => {
+        if (pendingCancel) useOrdersStore.getState().cancelOrder(pendingCancel);
+        setPendingCancel(null);
+      }} />
+    </div>
   );
 }

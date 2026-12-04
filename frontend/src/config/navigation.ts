@@ -99,8 +99,6 @@ export const NAV_ITEMS: NavItem[] = [
     path: '/signals',
     icon: Zap,
     category: 'intelligence',
-    badge: 'HOT',
-    badgeVariant: 'warning',
   },
   {
     id: 'sentinel',
@@ -108,8 +106,6 @@ export const NAV_ITEMS: NavItem[] = [
     path: '/sentinel',
     icon: ShieldAlert,
     category: 'intelligence',
-    badge: 'PRO',
-    badgeVariant: 'info',
   },
   {
     id: 'ai-analysis',
@@ -133,8 +129,6 @@ export const NAV_ITEMS: NavItem[] = [
     path: '/upstox',
     icon: Flame,
     category: 'desks',
-    badge: 'NEW',
-    badgeVariant: 'success',
   },
   {
     id: 'traderdesk',

@@ -1,4 +1,5 @@
 import os
+import httpx
 import pytest
 from core.upstox.client import UpstoxClient
 
@@ -10,6 +11,7 @@ def test_instrument_resolution():
     assert client.resolve_instrument_key("NIFTY 50") == "NSE_INDEX|Nifty 50"
     assert client.resolve_instrument_key("BANK NIFTY") == "NSE_INDEX|Nifty Bank"
     assert client.resolve_instrument_key("RELIANCE.NS") == "NSE_EQ|INE002A01018"
+    assert client.resolve_instrument_key("RELIANCE.BO") == "BSE_EQ|INE002A01018"
     assert client.resolve_instrument_key("NSE_EQ|INE002A01018") == "NSE_EQ|INE002A01018"
 
 
@@ -57,6 +59,24 @@ async def test_parse_quotes_and_depth(monkeypatch):
     assert quotes["RELIANCE"]["last_price"] == 1300.0
     assert quotes["RELIANCE"]["vwap"] == 1250.0
     assert len(quotes["RELIANCE"]["depth"]["buy"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_same_ticker_on_two_exchanges_keeps_quotes_separate(monkeypatch):
+    client = UpstoxClient(token="mock_token")
+
+    async def mock_get(self, url, *, params, headers):
+        assert params["instrument_key"] == "NSE_EQ|INE002A01018,BSE_EQ|INE002A01018"
+        return httpx.Response(200, json={"data": {
+            "NSE_EQ:RELIANCE": {"last_price": 1300.0},
+            "BSE_EQ:RELIANCE": {"last_price": 1301.0},
+        }})
+
+    monkeypatch.setattr("httpx.AsyncClient.get", mock_get)
+    quotes = await client.get_quotes(["RELIANCE", "RELIANCE.NS", "RELIANCE.BO"])
+    assert {symbol: row["last_price"] for symbol, row in quotes.items()} == {
+        "RELIANCE": 1300.0, "RELIANCE.NS": 1300.0, "RELIANCE.BO": 1301.0,
+    }
 
 
 @pytest.mark.asyncio

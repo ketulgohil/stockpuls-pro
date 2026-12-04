@@ -1,5 +1,8 @@
+import { formatQuoteChange } from '@/api/liveQuotes';
+import { formatResearchMarketCap } from '@/features/research/format';
+import '@/features/research/research.css';
 
-import { useMemo, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Layers, TrendingUp, TrendingDown, BarChart2, Search, RefreshCw } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -22,168 +25,11 @@ interface Sector {
   description: string;
 }
 
-const MOCK_SECTORS: Sector[] = [
-  {
-    id: 'banking',
-    name: 'Banking',
-    performance: 2.45,
-    marketCap: 45_200_00_00_00_000,
-    peRatio: 12.8,
-    stocksCount: 42,
-    topStock: 'ICICI Bank',
-    topStockChange: 3.20,
-    topStockSymbol: 'ICICIBANK',
-    description: 'Private banks leading with strong credit growth and improving asset quality',
-  },
-  {
-    id: 'it',
-    name: 'Information Technology',
-    performance: 1.85,
-    marketCap: 38_500_00_00_00_000,
-    peRatio: 24.5,
-    stocksCount: 28,
-    topStock: 'TCS',
-    topStockChange: 2.15,
-    topStockSymbol: 'TCS',
-    description: 'Large-cap IT showing relative strength on weaker rupee and deal wins',
-  },
-  {
-    id: 'energy',
-    name: 'Oil, Gas & Consumable Fuels',
-    performance: 3.12,
-    marketCap: 22_800_00_00_00_000,
-    peRatio: 8.2,
-    stocksCount: 15,
-    topStock: 'Reliance Industries',
-    topStockChange: 2.45,
-    topStockSymbol: 'RELIANCE',
-    description: 'Energy sector benefiting from refining margin expansion and petchem recovery',
-  },
-  {
-    id: 'auto',
-    name: 'Automobile & Auto Components',
-    performance: -0.85,
-    marketCap: 18_900_00_00_00_000,
-    peRatio: 18.4,
-    stocksCount: 35,
-    topStock: 'Mahindra & Mahindra',
-    topStockChange: 1.25,
-    topStockSymbol: 'M&M',
-    description: 'Mixed signals - PV segment strong, CV cycle turning, EV transition uncertainty',
-  },
-  {
-    id: 'fmcg',
-    name: 'Fast Moving Consumer Goods',
-    performance: -1.20,
-    marketCap: 16_700_00_00_00_000,
-    peRatio: 42.3,
-    stocksCount: 22,
-    topStock: 'Hindustan Unilever',
-    topStockChange: -0.45,
-    topStockSymbol: 'HINDUNILVR',
-    description: 'Rural demand concerns weighing; premiumization story intact long-term',
-  },
-  {
-    id: 'pharma',
-    name: 'Pharmaceuticals',
-    performance: 1.35,
-    marketCap: 14_200_00_00_00_000,
-    peRatio: 22.1,
-    stocksCount: 48,
-    topStock: 'Sun Pharma',
-    topStockChange: 2.80,
-    topStockSymbol: 'SUNPHARMA',
-    description: 'US generics pricing stabilizing; domestic formulations growth steady',
-  },
-  {
-    id: 'metals',
-    name: 'Metals & Mining',
-    performance: 0.65,
-    marketCap: 12_500_00_00_00_000,
-    peRatio: 9.8,
-    stocksCount: 18,
-    topStock: 'Tata Steel',
-    topStockChange: 1.95,
-    topStockSymbol: 'TATASTEEL',
-    description: 'China stimulus hopes driving base metals; steel spreads improving',
-  },
-  {
-    id: 'cement',
-    name: 'Construction Materials',
-    performance: -0.40,
-    marketCap: 8_900_00_00_00_000,
-    peRatio: 26.5,
-    stocksCount: 14,
-    topStock: 'UltraTech Cement',
-    topStockChange: 0.85,
-    topStockSymbol: 'ULTRACEMCO',
-    description: 'Infrastructure capex pick-up supportive; pricing power returning',
-  },
-  {
-    id: 'telecom',
-    name: 'Telecommunication',
-    performance: 2.10,
-    marketCap: 7_800_00_00_00_000,
-    peRatio: 15.2,
-    stocksCount: 4,
-    topStock: 'Bharti Airtel',
-    topStockChange: 2.45,
-    topStockSymbol: 'BHARTIARTL',
-    description: 'Tariff hikes flowing through; 5G capex peaking; FCF inflection',
-  },
-  {
-    id: 'realty',
-    name: 'Real Estate',
-    performance: 1.75,
-    marketCap: 6_500_00_00_00_000,
-    peRatio: 38.7,
-    stocksCount: 12,
-    topStock: 'DLF',
-    topStockChange: 3.10,
-    topStockSymbol: 'DLF',
-    description: 'Residential upcycle strong; commercial leasing recovery underway',
-  },
-  {
-    id: 'capital_goods',
-    name: 'Capital Goods',
-    performance: 0.95,
-    marketCap: 5_800_00_00_00_000,
-    peRatio: 32.4,
-    stocksCount: 25,
-    topStock: 'Larsen & Toubro',
-    topStockChange: 1.45,
-    topStockSymbol: 'LT',
-    description: 'Order inflows robust; government capex driving execution visibility',
-  },
-  {
-    id: 'chemicals',
-    name: 'Chemicals',
-    performance: -2.30,
-    marketCap: 4_900_00_00_00_000,
-    peRatio: 28.9,
-    stocksCount: 30,
-    topStock: 'Pidilite Industries',
-    topStockChange: -0.20,
-    topStockSymbol: 'PIDILITIND',
-    description: 'Global destocking cycle; China overcapacity; specialty chem resilient',
-  },
-];
-
-const formatMarketCap = (cap: number): string => {
-  if (cap >= 1_00_00_00_00_000) {
-    return `₹${(cap / 1_00_00_00_00_000).toFixed(1)}L Cr`;
-  }
-  if (cap >= 1_00_00_00_000) {
-    return `₹${(cap / 1_00_00_00_000).toFixed(1)}K Cr`;
-  }
-  return `₹${cap.toLocaleString()}`;
-};
-
 const getPerformanceColor = (perf: number): string => {
   if (perf > 1) return 'text-bullish';
   if (perf < -1) return 'text-bearish';
-  if (perf > 0) return 'text-bullish/70';
-  if (perf < 0) return 'text-bearish/70';
+  if (perf > 0) return 'text-bullish';
+  if (perf < 0) return 'text-bearish';
   return 'text-muted-foreground';
 };
 
@@ -197,16 +43,12 @@ const getPerformanceBg = (perf: number): string => {
 
 export function Sectors() {
   const [searchQuery, setSearchQuery] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [sortBy, setSortBy] = useState<'performance' | 'marketCap' | 'name'>('performance');
 
-  const { data: sectors = [], isLoading, error, refetch } = useQuery({
+  const { data: sectors = [], isLoading, error, refetch, dataUpdatedAt } = useQuery({
     ...(queries.sectors() as unknown as { queryKey: readonly unknown[]; queryFn: () => Promise<Sector[]> }),
-    placeholderData: MOCK_SECTORS,
+    refetchInterval: 60000,
   });
-
-  useEffect(() => {
-    if (!isLoading && sectors.length > 0) setLastUpdated(new Date());
-  }, [sectors, isLoading]);
 
   const filteredSectors = useMemo(() => {
     let result = [...sectors];
@@ -220,14 +62,13 @@ export function Sectors() {
       );
     }
 
-    // Default sort by performance descending
-    result.sort((a, b) => b.performance - a.performance);
+    result.sort((a, b) => sortBy === 'name' ? a.name.localeCompare(b.name) : b[sortBy] - a[sortBy]);
 
     return result;
-  }, [sectors, searchQuery]);
+  }, [sectors, searchQuery, sortBy]);
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-lg md:space-y-xl">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -245,7 +86,7 @@ export function Sectors() {
             Refresh
           </Button>
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+            Updated: {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }) + ' IST' : '—'}
           </span>
         </div>
       </div>
@@ -258,13 +99,22 @@ export function Sectors() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
               <Input
                 type="text"
-                placeholder="Search sectors, top stocks..."
+                aria-label="Search sectors or top stocks"
+                placeholder="Search sectors or top stocks…"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 className="pl-10 h-9"
               />
             </div>
-            <div className="flex items-center gap-sm text-sm text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-sm text-sm text-muted-foreground">
+              <label className="flex items-center gap-2">Sort by
+                <select className="rounded-md border bg-card px-2 py-1"
+                  value={sortBy} onChange={event => setSortBy(event.target.value as typeof sortBy)}>
+                  <option value="performance">Change %</option>
+                  <option value="marketCap">Market cap</option>
+                  <option value="name">Sector name</option>
+                </select>
+              </label>
               <span>{filteredSectors.length} of {sectors.length} sectors</span>
               <Badge variant="default" className="text-xs">
                 NSE
@@ -280,7 +130,7 @@ export function Sectors() {
             <svg className="h-5 w-5 text-destructive flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
-            <p className="text-sm text-destructive">{error ? error.message : 'Failed to load'}</p>
+            <p className="text-sm text-destructive" role="status">Sector data unavailable.</p>
             <Button variant="ghost" size="sm" onClick={() => refetch()} className="ml-auto">Retry</Button>
           </CardBody>
         </Card>
@@ -314,7 +164,7 @@ export function Sectors() {
             filteredSectors.map((sector, index) => (
               <Card
                 key={sector.id}
-                className={cn('card-dashboard transition-all duration-base hover:shadow-3', getPerformanceBg(sector.performance))}
+                className={cn('card-dashboard transition-[box-shadow] duration-base hover:shadow-3', getPerformanceBg(sector.performance))}
                 style={{ animationDelay: `${index * 40}ms` }}
               >
                 <CardBody className="p-lg space-y-md">
@@ -329,7 +179,7 @@ export function Sectors() {
                       size="sm"
                       className={cn('font-mono', getPerformanceColor(sector.performance))}
                     >
-                      {sector.performance >= 0 ? '+' : ''}{sector.performance.toFixed(2)}%
+                      {formatQuoteChange(sector.performance)}
                     </Badge>
                   </div>
 
@@ -350,7 +200,7 @@ export function Sectors() {
                     </div>
                     <div className="text-right">
                       <p className={cn('font-semibold font-mono text-sm', getPerformanceColor(sector.topStockChange))}>
-                        {sector.topStockChange >= 0 ? '+' : ''}{sector.topStockChange.toFixed(2)}%
+                        {formatQuoteChange(sector.topStockChange)}
                       </p>
                       <p className="text-[10px] text-muted-foreground">Top Performer</p>
                     </div>
@@ -360,7 +210,7 @@ export function Sectors() {
                   <div className="grid grid-cols-2 gap-sm text-xs">
                     <div>
                       <p className="text-muted-foreground">Market Cap</p>
-                      <p className="font-mono text-foreground">{formatMarketCap(sector.marketCap)}</p>
+                      <p className="font-mono text-foreground">{formatResearchMarketCap(sector.marketCap)}</p>
                     </div>
                     <div>
                       <p className="text-muted-foreground">P/E Ratio</p>
@@ -372,7 +222,7 @@ export function Sectors() {
                     </div>
                     <div>
                       <p className="text-muted-foreground">Rank</p>
-                      <p className="font-mono text-foreground">#{MOCK_SECTORS.findIndex(s => s.id === sector.id) + 1}</p>
+                      <p className="font-mono text-foreground">#{sectors.findIndex(s => s.id === sector.id) + 1}</p>
                     </div>
                   </div>
 
@@ -424,7 +274,7 @@ export function Sectors() {
               <div className="text-center p-md bg-info/5 rounded-lg border border-info/10">
                 <div className="text-2xl font-bold font-mono text-info">
                   {sectors.reduce((sum, s) => sum + s.performance, 0) / sectors.length > 0 ? '+' : ''}
-                  {(sectors.reduce((sum, s) => sum + s.performance, 0) / sectors.length).toFixed(2)}%
+                  {formatQuoteChange(sectors.reduce((sum, s) => sum + s.performance, 0) / (sectors.length || 1))}
                 </div>
                 <div className="text-xs text-muted-foreground mt-xs">Avg Performance</div>
               </div>

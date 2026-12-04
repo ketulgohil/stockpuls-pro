@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import httpx
 from typing import List, Dict, Optional, Any
 from pathlib import Path
@@ -73,9 +74,10 @@ class UpstoxClient:
 
         if clean_sym_upper in self._instruments_cache:
             entry = self._instruments_cache[clean_sym_upper]
-            if isinstance(entry, dict):
-                return entry.get("instrument_key", f"NSE_EQ|{clean_sym_upper}")
-            return str(entry)
+            key = entry.get("instrument_key", f"NSE_EQ|{clean_sym_upper}") if isinstance(entry, dict) else str(entry)
+            if clean_sym.upper().endswith(".BO") and key.startswith("NSE_EQ|"):
+                return key.replace("NSE_EQ|", "BSE_EQ|", 1)
+            return key
 
         # Standard indices fallbacks
         if clean_sym_upper in ("^NSEI", "NIFTY", "NIFTY 50", "NIFTY50"):
@@ -122,11 +124,17 @@ class UpstoxClient:
             return {}
 
         key_to_orig: Dict[str, List[str]] = {}
-        clean_to_orig: Dict[str, List[str]] = {}
+        clean_to_orig: Dict[tuple[str, str], List[str]] = {}
         instrument_keys: List[str] = []
 
         for s in symbols:
             key = self.resolve_instrument_key(s)
+            # The resolver falls back to a ticker-shaped key for unknown equities.
+            # Upstox requires an ISIN for these segments and can reject the whole batch.
+            if key.startswith(("NSE_EQ|", "BSE_EQ|")) and not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", key.split("|", 1)[1]):
+                continue
+            if not key:
+                continue
             clean_s = s.upper().replace(".NS", "").replace(".BO", "").strip()
 
             if key not in instrument_keys:
@@ -134,7 +142,10 @@ class UpstoxClient:
 
             key_to_orig.setdefault(key, []).append(s)
             key_to_orig.setdefault(key.replace("|", ":"), []).append(s)
-            clean_to_orig.setdefault(clean_s, []).append(s)
+            clean_to_orig.setdefault((key.split("|", 1)[0], clean_s), []).append(s)
+
+        if not instrument_keys:
+            return {}
 
         params = {"instrument_key": ",".join(instrument_keys)}
         headers = self._get_headers()
@@ -159,13 +170,13 @@ class UpstoxClient:
             matched_syms = set()
             if raw_key in key_to_orig:
                 matched_syms.update(key_to_orig[raw_key])
+            matched_syms.update(key_to_orig.get(item.get("instrument_token"), ()))
             alt_key = raw_key.replace(":", "|")
             if alt_key in key_to_orig:
                 matched_syms.update(key_to_orig[alt_key])
-            if sym_part_upper in clean_to_orig:
-                matched_syms.update(clean_to_orig[sym_part_upper])
-            if sym_part in clean_to_orig:
-                matched_syms.update(clean_to_orig[sym_part])
+            if not matched_syms:
+                segment = alt_key.split("|", 1)[0]
+                matched_syms.update(clean_to_orig.get((segment, sym_part_upper), ()))
 
             # If no direct match found, fallback to sym_part
             if not matched_syms:
@@ -203,6 +214,7 @@ class UpstoxClient:
                 "lower_circuit": float(item.get("lower_circuit_limit", 0.0) or 0.0),
                 "upper_circuit": float(item.get("upper_circuit_limit", 0.0) or 0.0),
                 "timestamp": item.get("timestamp", ""),
+                "last_trade_time": item.get("last_trade_time"),
                 "depth": {
                     "buy": buy_depth,
                     "sell": sell_depth,

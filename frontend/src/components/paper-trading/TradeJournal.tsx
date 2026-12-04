@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { usePaperTradingStore } from '@/stores/usePaperTradingStore';
 import { Plus, Edit, Trash2, Star, Search } from 'lucide-react';
 import { cn, formatNumber, formatDate } from '@/components/ui/cn';
@@ -49,6 +50,7 @@ export function TradeJournal() {
   const [editingEntry, setEditingEntry] = React.useState<typeof journalEntries[0] | null>(null);
   const [filterTag, setFilterTag] = React.useState<string>('all');
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null);
 
   const form = useForm<JournalFormData>({
     resolver: zodResolver(journalSchema),
@@ -132,9 +134,7 @@ export function TradeJournal() {
   };
 
   const handleDelete = (id: string) => {
-    if (confirm('Delete this journal entry?')) {
-      deleteJournalEntry(id);
-    }
+    setPendingDeleteId(id);
   };
 
   const closedTrades = trades.filter(t => t.pnl !== 0);
@@ -397,6 +397,18 @@ export function TradeJournal() {
           )}
         </div>
       </CardBody>
+      <ConfirmDialog
+        open={pendingDeleteId !== null}
+        title="Delete journal entry?"
+        description="This action cannot be undone."
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => {
+          if (pendingDeleteId) deleteJournalEntry(pendingDeleteId);
+          setPendingDeleteId(null);
+        }}
+        onCancel={() => setPendingDeleteId(null)}
+      />
     </Card>
   );
 }

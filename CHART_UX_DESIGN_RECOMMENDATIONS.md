@@ -37,17 +37,11 @@ The platform should make NSE/BSE exchange, IST time, market session, circuit lim
 
 ## Current Design Observations
 
-The current dedicated chart already has a good foundation:
+This review applies to the React chart at `/chart` in `frontend/`. The older static chart has a separate implementation.
 
-- Watchlist sidebar: [static/index.html](static/index.html:637)
-- Symbol header and live status: [static/index.html](static/index.html:677)
-- Timeframe controls: [static/index.html](static/index.html:712)
-- Strategy badges: [static/index.html](static/index.html:727)
-- Drawing toolbar: [static/index.html](static/index.html:775)
-- Fullscreen action: [static/index.html](static/index.html:763)
-- Lightweight Charts rendering: [static/js/app.js](static/js/app.js:461)
+The React chart already has a grouped toolbar, symbol search, live candles, a crosshair legend with visible indicator values, two-point trend lines, saved drawings and layouts, chart-linked alerts, a sortable watchlist, comparison panes, and replay.
 
-The main design problems are hierarchy, density, and incomplete interaction behavior. The current layout labels itself TradingView-style, but several controls are still dashboard controls rather than a cohesive chart workspace. The trend-line tool is also only an approximation and the chart does not yet present a full crosshair legend, configurable indicator system, or saved workspace model.
+The remaining UX gaps include direct selection and editing of drawings on the canvas, a responsive drawing sheet, clearer price-scale controls, and end-to-end keyboard testing. Use the [chart implementation checklist](CHART_TRADINGVIEW_PLAN.md) to track open delivery work.
 
 ## Recommended Chart Shell
 
@@ -117,7 +111,7 @@ Design details:
 
 ### 2. Searchable symbol picker
 
-Replace the current text input and Load button with a command-like symbol picker.
+The React symbol picker supports company-name results, exchange labels, recent symbols, and keyboard navigation. Use the following list to guide further improvements.
 
 Include:
 
@@ -305,16 +299,9 @@ Add watchlist groups such as `Portfolio`, `Intraday`, `Swing`, and custom groups
 
 ### 11. Make live state honest
 
-The live badge should communicate the actual data condition:
+Show market session and quote freshness separately. The React chart labels the exchange as open, awaiting a session, closed, or schedule unavailable. Quote labels distinguish live streaming, polling, stale snapshots, old trades, and historical replay.
 
-- `Live`
-- `Connecting`
-- `Delayed`
-- `Stale · 12s`
-- `Market closed`
-- `Feed error`
-
-Show the last data timestamp and source in a tooltip or status drawer. Avoid using a green live badge when the chart is only displaying cached historical data.
+During an open session, a quote received more than 20 seconds ago is stale. A recently received quote whose last trade is more than two minutes old shows **No recent trade**. Outside an open session, a recently received quote shows **Last known price**. The status bar shows the last trade and quote receipt times separately in IST.
 
 ### 12. Visible session context
 
@@ -434,7 +421,7 @@ Add optional chart overlays for:
 - Break-even level
 - Trailing stop
 
-Add a long-position and short-position drawing tool that calculates risk and reward from two or three points. Keep it paper-trading aware and clearly label simulated orders.
+A linked paper measurement uses the open position’s average entry, side, and quantity. Target and stop are chart inputs. The overlay shows simulated amounts before fees and slippage, updates when the position changes, and is hidden during replay or after the linked position closes. The saved measurement remains in the Drawings list.
 
 ### 18. News and fundamentals without leaving the chart
 
@@ -448,7 +435,7 @@ Add optional event markers along the time axis for:
 - Major news
 - FII/DII activity where date-aligned data exists
 
-Clicking a marker should open a small detail popover, not navigate away from the chart.
+Click a marker to open its event details on the chart, or select the event from the keyboard-accessible Events list. The current markers use dated instrument news and corporate filings. Standalone block-deal and FII/DII feeds are outside this implementation.
 
 ### 19. Accessibility and keyboard quality
 
@@ -578,48 +565,23 @@ This can become a practical learning and strategy review feature.
 
 ### Immediate
 
-- [ ] Consolidate the chart into one state model.
-- [ ] Add crosshair OHLCV legend.
-- [ ] Fix live candle updates.
-- [ ] Replace the approximate trend line.
-- [ ] Improve live, stale, delayed, and closed status states.
-- [ ] Improve the symbol search experience.
-- [ ] Add chart reset, auto-scale, and fit-content controls.
+- [ ] Verify rotation on a physical device.
 
 ### Next
 
-- [ ] Add chart type selector.
-- [ ] Add indicator picker and indicator legend.
-- [ ] Add chart-linked alert creation.
-- [ ] Add drawing selection, editing, locking, deleting, undo, and redo.
-- [ ] Add saved local layouts.
-- [ ] Add sortable watchlist rows and context actions.
+- [ ] Adapt the drawing controls for touch with a bottom sheet and verify chart gestures on a physical device.
+- [ ] Complete browser and authenticated Telegram alert delivery.
 
 ### Later
 
-- [ ] Add Fibonacci, channels, shapes, notes, and measure tools.
-- [ ] Add compare-symbol mode.
-- [ ] Add news and corporate event markers.
-- [ ] Add replay mode.
-- [ ] Add risk/reward position drawing.
-- [ ] Add multi-chart layouts.
-- [ ] Add authenticated cloud persistence.
+- [ ] Add authenticated server-side workspace persistence.
 
 ## Acceptance Checklist
 
-- [ ] A new user can search for a stock and open its chart without guessing symbol format.
-- [ ] An experienced user can change interval, add an indicator, and create a price alert in under 10 seconds.
-- [ ] The chart always shows whether data is live, delayed, stale, or historical.
-- [ ] Crosshair movement provides enough information to analyze a candle without opening another panel.
-- [ ] A drawing can be selected, edited, hidden, locked, deleted, undone, and restored.
-- [ ] Switching symbols preserves the workspace and does not show stale data.
-- [ ] The active candle moves with live data and reconnects cleanly after a network interruption.
-- [ ] The watchlist supports fast symbol switching without losing the selected row.
-- [ ] The same chart remains usable on desktop, tablet, and mobile.
-- [ ] Keyboard users can access all important chart actions.
-- [ ] The interface does not rely on color alone to communicate trading state.
-- [ ] User drawings, alerts, and layouts have clear saved or unsaved state.
-- [ ] StockPulse-specific ORB and risk tools are easy to find without overwhelming standard chart controls.
+- [ ] Verify keyboard access across the remaining chart workflows.
+- [ ] Verify price direction, quote and alert states remain distinguishable without color.
+- [ ] Verify that drawings, alerts, and layouts give clear save feedback, including when a save fails.
+- [ ] Verify that ORB and risk tools are discoverable without crowding standard chart controls.
 
 ## Reference Material
 
@@ -633,6 +595,4 @@ This can become a practical learning and strategy review feature.
 
 ## Final Recommendation
 
-The most valuable first change is to make the chart feel precise and trustworthy before adding a large number of tools. Implement the crosshair legend, live candle updates, clean symbol search, reliable drawing selection, clear data status, and chart-linked alerts first.
-
-Once those foundations work well, add configurable indicators, layouts, replay, and advanced drawings. Keep ORB, Indian session context, and risk visualization as the platform's distinctive layer.
+Finish the keyboard and touch workflows, then verify quote reconnection and alert delivery before expanding the tool catalog. Keep exchange session and quote freshness visible throughout those workflows.

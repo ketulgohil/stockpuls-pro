@@ -1,3 +1,5 @@
+import '@/features/trading/trading.css';
+import { TradeModeBadge } from '@/features/trading/tradeLabels';
 
 import { useState, useCallback } from 'react';
 import { RotateCcw, Play, Loader2, BarChart2, TrendingUp, TrendingDown, Target, AlertTriangle, CheckCircle, XCircle, Clock, DollarSign, Settings } from 'lucide-react';
@@ -260,7 +262,8 @@ export function Backtest() {
     }
   }, [status]);
 
-  const isConfigValid = config.symbol && config.capital > 0 && config.startDate && config.endDate;
+  const invalidDates = Boolean(config.startDate && config.endDate && config.startDate > config.endDate);
+  const isConfigValid = config.symbol.trim() && config.capital > 0 && config.startDate && config.endDate && !invalidDates;
 
   const metrics = result?.metrics;
   const equityCurve = result?.equityCurve || [];
@@ -268,7 +271,7 @@ export function Backtest() {
   const trades = result?.trades || [];
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="trading-workspace space-y-lg md:space-y-xl">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -277,12 +280,15 @@ export function Backtest() {
             Strategy Backtest
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Event-driven backtesting with realistic slippage, transaction costs, and walk-forward validation
+            Explore strategy results with generated prices and fills.
           </p>
         </div>
-        <Badge variant={status === 'completed' ? 'success' : status === 'running' ? 'warning' : status === 'error' ? 'destructive' : 'default'} className="text-sm">
-          {status === 'running' ? `Running ${progress}%` : status.charAt(0).toUpperCase() + status.slice(1)}
-        </Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <TradeModeBadge mode="backtest" />
+          <Badge variant={status === 'completed' ? 'success' : status === 'running' ? 'warning' : status === 'error' ? 'destructive' : 'default'}>
+            {status === 'running' ? `Running ${progress}%` : status === 'completed' ? 'Completed' : status === 'error' ? 'Failed' : 'Ready'}
+          </Badge>
+        </div>
       </div>
 
       {/* Configuration Form */}
@@ -378,7 +384,9 @@ export function Backtest() {
             </div>
           </form>
 
-          <div className="flex items-center gap-sm mt-lg pt-lg border-t border-border/50">
+          <p className="mt-3 text-xs text-muted-foreground">This sample excludes brokerage, taxes, and slippage.</p>
+          {invalidDates && <p className="mt-2 text-sm text-destructive" role="alert">Start date must be on or before the end date.</p>}
+          <div className="flex flex-wrap items-center gap-sm mt-lg pt-lg border-t border-border/50">
             <Button
               type="button"
               onClick={runBacktest}
@@ -394,7 +402,7 @@ export function Backtest() {
               ) : (
                 <>
                   <Play className="h-4 w-4 mr-2" />
-                  Run Backtest
+                  Run sample backtest
                 </>
               )}
             </Button>
@@ -418,7 +426,7 @@ export function Backtest() {
         <Card className="card-dashboard border-destructive/30">
           <CardBody className="p-lg flex items-center gap-md">
             <AlertTriangle className="h-5 w-5 text-destructive flex-shrink-0" />
-            <p className="text-sm text-destructive">{error}</p>
+            <p className="text-sm text-destructive" role="alert">{error}</p>
             <Button variant="ghost" size="sm" onClick={runBacktest} className="ml-auto">
               Retry
             </Button>
@@ -437,8 +445,8 @@ export function Backtest() {
                   <DollarSign className="h-5 w-5 text-bullish" />
                   <span className="text-xs text-muted-foreground uppercase tracking-wide">Total Return</span>
                 </div>
-                <div className="text-2xl font-bold font-mono text-bullish">{formatCurrency(metrics.totalReturn)}</div>
-                <div className="text-sm font-mono text-bullish mt-xs">{formatPercent(metrics.totalReturnPercent)}</div>
+                <div className={cn("text-2xl font-bold tabular-nums", metrics.totalReturn >= 0 ? "text-bullish" : "text-bearish")}>{formatCurrency(metrics.totalReturn)}</div>
+                <div className={cn("mt-xs text-sm tabular-nums", metrics.totalReturnPercent >= 0 ? "text-bullish" : "text-bearish")}>{formatPercent(metrics.totalReturnPercent)}</div>
               </CardBody>
             </Card>
 
@@ -623,8 +631,8 @@ export function Backtest() {
               </CardTitle>
             </CardHeader>
             <CardBody className="p-0">
-              <div className="overflow-x-auto">
-                <table className="w-full" role="table">
+              <div className="trading-table" role="region" aria-label="Sample backtest trades" tabIndex={0}>
+                <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-border bg-muted/30">
                       <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">#</th>
@@ -725,7 +733,7 @@ export function Backtest() {
             <RotateCcw className="h-16 w-16 text-muted-foreground/30 mb-md" aria-hidden="true" />
             <h3 className="text-lg font-semibold text-foreground mb-sm">Configure & Run a Backtest</h3>
             <p className="text-muted-foreground text-sm max-w-md">
-              Select a strategy, symbol, timeframe, and capital allocation. Choose your date range and hit Run Backtest to see historical performance with realistic transaction costs and slippage.
+              Choose a strategy and date range to review sample P&L, drawdown, and trade outcomes.
             </p>
             <div className="mt-lg flex flex-wrap items-center justify-center gap-sm text-xs text-muted-foreground">
               <span className="flex items-center gap-xs">
@@ -756,7 +764,7 @@ export function Backtest() {
               </div>
               <div className="h-2 bg-muted rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-primary rounded-full transition-all duration-base"
+                  className="h-full bg-primary rounded-full transition-[width] duration-base"
                   style={{ width: `${progress}%` }}
                   role="progressbar"
                   aria-valuenow={progress}

@@ -1,12 +1,16 @@
+import '@/features/trading/trading.css';
+import { TradeModeBadge, PositionStateBadge } from '@/features/trading/tradeLabels';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/api/client';
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
-import { useState, useCallback, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Flame, Crosshair, Radio, BarChart, History, Zap, TrendingUp, TrendingDown, Activity, RefreshCw } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
-import { cn } from '@/components/ui/cn';
+import { cn, formatCompactCurrency, formatPercent } from '@/components/ui/cn';
 import { useAppStore } from '@/stores/useAppStore';
 
 const SUB_TABS = [
@@ -20,13 +24,8 @@ const SUB_TABS = [
 interface ScannerStock {
   symbol: string;
   name: string;
-  ltp: number;
-  change: number;
-  changePct: number;
-  volume: string;
   avgVolume: string;
   volRatio: number;
-  vwap: number;
   rsi: number;
   supertrend: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   orb15Status: 'ABOVE' | 'BELOW' | 'BREAKOUT' | 'BREAKDOWN';
@@ -42,7 +41,6 @@ interface ORBLevel {
   orb15Low: number;
   orb30High: number;
   orb30Low: number;
-  currentPrice: number;
   distance15High: number;
   distance15Low: number;
   distance30High: number;
@@ -101,27 +99,27 @@ interface BacktestResult {
 }
 
 const MOCK_SCANNER: ScannerStock[] = [
-  { symbol: 'TATAMOTORS', name: 'Tata Motors', ltp: 985.40, change: 3.45, changePct: 3.45, volume: '4.8M', avgVolume: '1.4M', volRatio: 3.4, vwap: 972.50, rsi: 68.5, supertrend: 'BULLISH', orb15Status: 'BREAKOUT', orb30Status: 'ABOVE', signal: 'STRONG BUY', score: 94 },
-  { symbol: 'RELIANCE', name: 'Reliance Industries', ltp: 2980.40, change: 2.15, changePct: 2.15, volume: '3.2M', avgVolume: '1.1M', volRatio: 2.9, vwap: 2965.80, rsi: 64.2, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 88 },
-  { symbol: 'SBIN', name: 'State Bank of India', ltp: 825.40, change: 1.85, changePct: 1.85, volume: '5.1M', avgVolume: '1.8M', volRatio: 2.8, vwap: 818.20, rsi: 71.3, supertrend: 'BULLISH', orb15Status: 'BREAKOUT', orb30Status: 'BREAKOUT', signal: 'STRONG BUY', score: 92 },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank', ltp: 1089.30, change: 1.25, changePct: 1.25, volume: '2.8M', avgVolume: '1.2M', volRatio: 2.3, vwap: 1078.50, rsi: 61.8, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 82 },
-  { symbol: 'BAJFINANCE', name: 'Bajaj Finance', ltp: 7245.60, change: 2.80, changePct: 2.80, volume: '890K', avgVolume: '320K', volRatio: 2.8, vwap: 7120.40, rsi: 69.1, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 85 },
-  { symbol: 'HDFCBANK', name: 'HDFC Bank', ltp: 1742.60, change: 0.95, changePct: 0.95, volume: '5.6M', avgVolume: '2.1M', volRatio: 2.7, vwap: 1735.20, rsi: 58.4, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 79 },
-  { symbol: 'INFY', name: 'Infosys', ltp: 1845.00, change: -0.75, changePct: -0.75, volume: '3.2M', avgVolume: '1.5M', volRatio: 2.1, vwap: 1852.10, rsi: 42.1, supertrend: 'BEARISH', orb15Status: 'BELOW', orb30Status: 'BELOW', signal: 'SELL', score: 35 },
-  { symbol: 'ITC', name: 'ITC Ltd', ltp: 468.25, change: 0.18, changePct: 0.18, volume: '2.8M', avgVolume: '1.9M', volRatio: 1.5, vwap: 467.80, rsi: 55.2, supertrend: 'NEUTRAL', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'WATCH', score: 55 },
-  { symbol: 'LT', name: 'Larsen & Toubro', ltp: 3456.80, change: 1.67, changePct: 1.67, volume: '1.2M', avgVolume: '480K', volRatio: 2.5, vwap: 3420.50, rsi: 66.8, supertrend: 'BULLISH', orb15Status: 'BREAKOUT', orb30Status: 'ABOVE', signal: 'BUY', score: 87 },
-  { symbol: 'AXISBANK', name: 'Axis Bank', ltp: 1156.90, change: -0.28, changePct: -0.28, volume: '2.1M', avgVolume: '1.3M', volRatio: 1.6, vwap: 1158.40, rsi: 48.5, supertrend: 'NEUTRAL', orb15Status: 'BELOW', orb30Status: 'BELOW', signal: 'WATCH', score: 48 },
+  { symbol: 'TATAMOTORS', name: 'Tata Motors', avgVolume: '1.4M', volRatio: 3.4, rsi: 68.5, supertrend: 'BULLISH', orb15Status: 'BREAKOUT', orb30Status: 'ABOVE', signal: 'STRONG BUY', score: 94 },
+  { symbol: 'RELIANCE', name: 'Reliance Industries', avgVolume: '1.1M', volRatio: 2.9, rsi: 64.2, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 88 },
+  { symbol: 'SBIN', name: 'State Bank of India', avgVolume: '1.8M', volRatio: 2.8, rsi: 71.3, supertrend: 'BULLISH', orb15Status: 'BREAKOUT', orb30Status: 'BREAKOUT', signal: 'STRONG BUY', score: 92 },
+  { symbol: 'ICICIBANK', name: 'ICICI Bank', avgVolume: '1.2M', volRatio: 2.3, rsi: 61.8, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 82 },
+  { symbol: 'BAJFINANCE', name: 'Bajaj Finance', avgVolume: '320K', volRatio: 2.8, rsi: 69.1, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 85 },
+  { symbol: 'HDFCBANK', name: 'HDFC Bank', avgVolume: '2.1M', volRatio: 2.7, rsi: 58.4, supertrend: 'BULLISH', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'BUY', score: 79 },
+  { symbol: 'INFY', name: 'Infosys', avgVolume: '1.5M', volRatio: 2.1, rsi: 42.1, supertrend: 'BEARISH', orb15Status: 'BELOW', orb30Status: 'BELOW', signal: 'SELL', score: 35 },
+  { symbol: 'ITC', name: 'ITC Ltd', avgVolume: '1.9M', volRatio: 1.5, rsi: 55.2, supertrend: 'NEUTRAL', orb15Status: 'ABOVE', orb30Status: 'ABOVE', signal: 'WATCH', score: 55 },
+  { symbol: 'LT', name: 'Larsen & Toubro', avgVolume: '480K', volRatio: 2.5, rsi: 66.8, supertrend: 'BULLISH', orb15Status: 'BREAKOUT', orb30Status: 'ABOVE', signal: 'BUY', score: 87 },
+  { symbol: 'AXISBANK', name: 'Axis Bank', avgVolume: '1.3M', volRatio: 1.6, rsi: 48.5, supertrend: 'NEUTRAL', orb15Status: 'BELOW', orb30Status: 'BELOW', signal: 'WATCH', score: 48 },
 ];
 
 const MOCK_ORB: ORBLevel[] = [
-  { symbol: 'TATAMOTORS', name: 'Tata Motors', orb15High: 982.50, orb15Low: 965.80, orb30High: 978.20, orb30Low: 962.10, currentPrice: 985.40, distance15High: 0.29, distance15Low: 2.03, distance30High: 0.74, distance30Low: 2.42, volume15m: '480K', volume30m: '1.2M', breakout15m: true, breakout30m: false },
-  { symbol: 'RELIANCE', name: 'Reliance Industries', orb15High: 2975.00, orb15Low: 2945.00, orb30High: 2970.00, orb30Low: 2940.00, currentPrice: 2980.40, distance15High: 0.18, distance15Low: 1.20, distance30High: 0.35, distance30Low: 1.37, volume15m: '320K', volume30m: '890K', breakout15m: true, breakout30m: true },
-  { symbol: 'SBIN', name: 'State Bank of India', orb15High: 822.00, orb15Low: 808.50, orb30High: 818.50, orb30Low: 805.00, currentPrice: 825.40, distance15High: 0.41, distance15Low: 2.09, distance30High: 0.84, distance30Low: 2.53, volume15m: '510K', volume30m: '1.4M', breakout15m: true, breakout30m: true },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank', orb15High: 1088.00, orb15Low: 1072.00, orb30High: 1085.00, orb30Low: 1068.00, currentPrice: 1089.30, distance15High: 0.12, distance15Low: 1.61, distance30High: 0.40, distance30Low: 1.99, volume15m: '280K', volume30m: '720K', breakout15m: true, breakout30m: true },
-  { symbol: 'HDFCBANK', name: 'HDFC Bank', orb15High: 1740.00, orb15Low: 1725.00, orb30High: 1738.00, orb30Low: 1722.00, currentPrice: 1742.60, distance15High: 0.15, distance15Low: 1.02, distance30High: 0.26, distance30Low: 1.20, volume15m: '560K', volume30m: '1.3M', breakout15m: true, breakout30m: true },
-  { symbol: 'LT', name: 'Larsen & Toubro', orb15High: 3450.00, orb15Low: 3405.00, orb30High: 3445.00, orb30Low: 3400.00, currentPrice: 3456.80, distance15High: 0.20, distance15Low: 1.52, distance30High: 0.34, distance30Low: 1.67, volume15m: '120K', volume30m: '310K', breakout15m: true, breakout30m: false },
-  { symbol: 'BHARTIARTL', name: 'Bharti Airtel', orb15High: 1458.00, orb15Low: 1435.00, orb30High: 1455.00, orb30Low: 1432.00, currentPrice: 1456.70, distance15High: -0.09, distance15Low: 1.51, distance30High: 0.12, distance30Low: 1.72, volume15m: '210K', volume30m: '580K', breakout15m: false, breakout30m: false },
-  { symbol: 'MARUTI', name: 'Maruti Suzuki', orb15High: 12450.00, orb15Low: 12320.00, orb30High: 12430.00, orb30Low: 12300.00, currentPrice: 12445.80, distance15High: -0.03, distance15Low: 1.02, distance30High: 0.13, distance30Low: 1.18, volume15m: '85K', volume30m: '210K', breakout15m: false, breakout30m: false },
+  { symbol: 'TATAMOTORS', name: 'Tata Motors', orb15High: 982.50, orb15Low: 965.80, orb30High: 978.20, orb30Low: 962.10, distance15High: 0.29, distance15Low: 2.03, distance30High: 0.74, distance30Low: 2.42, volume15m: '480K', volume30m: '1.2M', breakout15m: true, breakout30m: false },
+  { symbol: 'RELIANCE', name: 'Reliance Industries', orb15High: 2975.00, orb15Low: 2945.00, orb30High: 2970.00, orb30Low: 2940.00, distance15High: 0.18, distance15Low: 1.20, distance30High: 0.35, distance30Low: 1.37, volume15m: '320K', volume30m: '890K', breakout15m: true, breakout30m: true },
+  { symbol: 'SBIN', name: 'State Bank of India', orb15High: 822.00, orb15Low: 808.50, orb30High: 818.50, orb30Low: 805.00, distance15High: 0.41, distance15Low: 2.09, distance30High: 0.84, distance30Low: 2.53, volume15m: '510K', volume30m: '1.4M', breakout15m: true, breakout30m: true },
+  { symbol: 'ICICIBANK', name: 'ICICI Bank', orb15High: 1088.00, orb15Low: 1072.00, orb30High: 1085.00, orb30Low: 1068.00, distance15High: 0.12, distance15Low: 1.61, distance30High: 0.40, distance30Low: 1.99, volume15m: '280K', volume30m: '720K', breakout15m: true, breakout30m: true },
+  { symbol: 'HDFCBANK', name: 'HDFC Bank', orb15High: 1740.00, orb15Low: 1725.00, orb30High: 1738.00, orb30Low: 1722.00, distance15High: 0.15, distance15Low: 1.02, distance30High: 0.26, distance30Low: 1.20, volume15m: '560K', volume30m: '1.3M', breakout15m: true, breakout30m: true },
+  { symbol: 'LT', name: 'Larsen & Toubro', orb15High: 3450.00, orb15Low: 3405.00, orb30High: 3445.00, orb30Low: 3400.00, distance15High: 0.20, distance15Low: 1.52, distance30High: 0.34, distance30Low: 1.67, volume15m: '120K', volume30m: '310K', breakout15m: true, breakout30m: false },
+  { symbol: 'BHARTIARTL', name: 'Bharti Airtel', orb15High: 1458.00, orb15Low: 1435.00, orb30High: 1455.00, orb30Low: 1432.00, distance15High: -0.09, distance15Low: 1.51, distance30High: 0.12, distance30Low: 1.72, volume15m: '210K', volume30m: '580K', breakout15m: false, breakout30m: false },
+  { symbol: 'MARUTI', name: 'Maruti Suzuki', orb15High: 12450.00, orb15Low: 12320.00, orb30High: 12430.00, orb30Low: 12300.00, distance15High: -0.03, distance15Low: 1.02, distance30High: 0.13, distance30Low: 1.18, volume15m: '85K', volume30m: '210K', breakout15m: false, breakout30m: false },
 ];
 
 const MOCK_CONFLUENCE: ConfluenceSignal[] = [
@@ -133,12 +131,6 @@ const MOCK_CONFLUENCE: ConfluenceSignal[] = [
   { id: 'CS-006', symbol: 'INFY', name: 'Infosys', price: 1845.00, type: 'SHORT', components: ['ORB 15m Breakdown', 'Supertrend Bearish', 'RSI < 45', 'VWAP Resistance'], score: 72, entry: 1845.00, sl: 1875.00, target1: 1815.00, target2: 1785.00, target3: 1755.00, time: '11:10:15', status: 'TRIGGERED' },
 ];
 
-const MOCK_POSITIONS: IntradayPosition[] = [
-  { symbol: 'TATAMOTORS', name: 'Tata Motors', side: 'LONG', qty: 335, entryPrice: 985.40, currentPrice: 992.50, pnl: 2378.25, pnlPct: 0.72, dayPnl: 2378.25, unrealizedPnl: 2378.25, stopLoss: 955.00, target: 1015.00, entryTime: '11:15:23', setup: 'ORB 15m' },
-  { symbol: 'SBIN', name: 'State Bank of India', side: 'LONG', qty: 520, entryPrice: 825.40, currentPrice: 828.90, pnl: 1820.00, pnlPct: 0.42, dayPnl: 1820.00, unrealizedPnl: 1820.00, stopLoss: 795.00, target: 855.00, entryTime: '11:12:15', setup: 'ORB 15m+30m' },
-  { symbol: 'RELIANCE', name: 'Reliance Industries', side: 'LONG', qty: 145, entryPrice: 2980.00, currentPrice: 2980.40, pnl: 58.00, pnlPct: 0.01, dayPnl: 58.00, unrealizedPnl: 58.00, stopLoss: 2910.00, target: 3050.00, entryTime: '11:19:12', setup: 'VWAP+ORB' },
-];
-
 const MOCK_BACKTEST: BacktestResult[] = [
   { strategy: 'ORB 15m Breakout', period: '6 Months', trades: 247, winRate: 62.3, profitFactor: 1.85, totalReturn: 34.2, maxDrawdown: 8.5, sharpe: 1.42, avgWin: 2.8, avgLoss: -1.5 },
   { strategy: 'ORB 30m Breakout', period: '6 Months', trades: 189, winRate: 65.1, profitFactor: 2.12, totalReturn: 41.8, maxDrawdown: 7.2, sharpe: 1.68, avgWin: 3.1, avgLoss: -1.4 },
@@ -146,17 +138,6 @@ const MOCK_BACKTEST: BacktestResult[] = [
   { strategy: 'VWAP Reclaim + Volume', period: '6 Months', trades: 156, winRate: 68.6, profitFactor: 2.45, totalReturn: 38.9, maxDrawdown: 6.1, sharpe: 1.89, avgWin: 2.9, avgLoss: -1.2 },
   { strategy: 'Combined Multi-Factor', period: '6 Months', trades: 423, winRate: 64.8, profitFactor: 2.28, totalReturn: 52.4, maxDrawdown: 7.8, sharpe: 1.95, avgWin: 3.2, avgLoss: -1.4 },
 ];
-
-const formatCurrency = (value: number): string => {
-  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)} Cr`;
-  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(2)} L`;
-  if (value >= 1_000) return `₹${(value / 1_000).toFixed(1)} K`;
-  return `₹${value.toLocaleString('en-IN')}`;
-};
-
-const formatPercent = (value: number): string => {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
-};
 
 const formatNumber = (value: number): string => {
   return value.toLocaleString('en-IN');
@@ -194,29 +175,40 @@ export function UpstoxIntraday() {
   const navigate = useNavigate();
   const { setActiveSubTab } = useAppStore();
   const currentSubTab = subTab || 'scanner';
-  const [isLoading, setIsLoading] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-
+  const paper = useQuery({
+    queryKey: ['upstox-paper-positions'],
+    enabled: currentSubTab === 'paper',
+    queryFn: ({ signal }) => api.get<{ positions: Array<{
+      symbol: string; quantity: number; entry_price: number; stop_loss: number; target: number;
+      status: string; opened_at?: string;
+    }> }>('/upstox/paper/portfolio', { signal }),
+    refetchInterval: 10000,
+    retry: false,
+  });
+  const openPositions = (paper.data?.positions ?? []).filter(position => position.status === 'OPEN');
+  const quoteSymbols = currentSubTab === 'paper' ? openPositions
+    : currentSubTab === 'orb' ? MOCK_ORB : MOCK_SCANNER;
+  const quotes = useLiveQuotes(quoteSymbols.map(row => row.symbol));
+  const positions = openPositions.map((position): IntradayPosition => {
+    const mark = quotes.data?.[position.symbol.toUpperCase()]?.price ?? NaN;
+    const pnl = (mark - position.entry_price) * position.quantity;
+    return {
+      symbol: position.symbol, name: position.symbol, side: 'LONG', qty: position.quantity,
+      entryPrice: position.entry_price, currentPrice: mark, pnl, pnlPct: pnl / (position.entry_price * position.quantity) * 100,
+      dayPnl: NaN, unrealizedPnl: pnl, stopLoss: position.stop_loss, target: position.target,
+      entryTime: position.opened_at ?? '—', setup: 'Paper position',
+    };
+  });
+  const isLoading = quotes.isFetching || (currentSubTab === 'paper' && paper.isFetching);
+  const lastUpdated = quotes.dataUpdatedAt ? new Date(quotes.dataUpdatedAt) : undefined;
+  const fetchData = () => {
+    if (quoteSymbols.length) void quotes.refetch();
+    if (currentSubTab === 'paper') void paper.refetch();
+  };
   const handleTabChange = (tabId: string) => {
     setActiveSubTab('upstox', tabId);
     navigate(`/upstox/${tabId}`);
   };
-
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setLastUpdated(new Date());
-    } catch {
-      // Error handling
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
 
   const tabContent = {
     scanner: (
@@ -226,12 +218,12 @@ export function UpstoxIntraday() {
             <CardTitle className="text-base font-semibold">Multi-Timeframe Scanner Matrix</CardTitle>
             <div className="flex items-center gap-sm">
               <span className="text-xs text-muted-foreground">NSE 200 Universe</span>
-              <Badge variant="success" size="sm" className="animate-pulse">LIVE</Badge>
+              <TradeModeBadge mode="sample" />
             </div>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label="Upstox data" tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -259,11 +251,11 @@ export function UpstoxIntraday() {
                       <tr key={stock.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                         <td className="px-4 py-3 font-semibold text-foreground font-mono">{stock.symbol}</td>
                         <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(stock.ltp)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.changePct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(stock.changePct)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm font-bold text-primary">{stock.volRatio.toFixed(1)}x</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(stock.vwap)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.rsi >= 70 ? 'var(--color-bearish)' : stock.rsi <= 30 ? 'var(--color-bullish)' : 'var(--color-foreground)' }}>{stock.rsi.toFixed(1)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[stock.symbol]?.price)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quotes.data?.[stock.symbol]?.changePercent ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatQuoteChange(quotes.data?.[stock.symbol]?.changePercent)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm font-bold text-primary">{stock.volRatio.toFixed(1)}x</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatQuotePrice(quotes.data?.[stock.symbol]?.vwap)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: stock.rsi >= 70 ? 'var(--color-bearish)' : stock.rsi <= 30 ? 'var(--color-bullish)' : 'var(--color-foreground)' }}>{stock.rsi.toFixed(1)}</td>
                         <td className="px-4 py-3 text-center">
                           <Badge variant={stBadge.variant} size="sm" dot className="text-[10px]">{stBadge.label}</Badge>
                         </td>
@@ -304,8 +296,8 @@ export function UpstoxIntraday() {
             </div>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label="Upstox data" tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -326,10 +318,10 @@ export function UpstoxIntraday() {
                   {MOCK_ORB.map((orb, index) => (
                     <tr key={orb.symbol} className={cn(index % 2 === 0 ? 'bg-muted/20' : '', orb.breakout15m && 'bg-bullish/5', orb.breakout30m && 'bg-bullish/10')}>
                       <td className="px-4 py-3 font-semibold text-foreground font-mono">{orb.symbol}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(orb.currentPrice)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(orb.orb15High)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bearish">{formatCurrency(orb.orb15Low)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">
+                      <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[orb.symbol]?.price)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(orb.orb15High)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bearish">{formatCompactCurrency(orb.orb15Low)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">
                         <span style={{ color: orb.distance15High >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                           {orb.distance15High >= 0 ? '+' : ''}{orb.distance15High.toFixed(2)}%
                         </span>
@@ -338,9 +330,9 @@ export function UpstoxIntraday() {
                           {orb.distance15Low >= 0 ? '+' : ''}{orb.distance15Low.toFixed(2)}%
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(orb.orb30High)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bearish">{formatCurrency(orb.orb30Low)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(orb.orb30High)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bearish">{formatCompactCurrency(orb.orb30Low)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">
                         <span style={{ color: orb.distance30High >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
                           {orb.distance30High >= 0 ? '+' : ''}{orb.distance30High.toFixed(2)}%
                         </span>
@@ -349,8 +341,8 @@ export function UpstoxIntraday() {
                           {orb.distance30Low >= 0 ? '+' : ''}{orb.distance30Low.toFixed(2)}%
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{orb.volume15m}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{orb.volume30m}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{orb.volume15m}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{orb.volume30m}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant={orb.breakout15m ? 'success' : 'default'} size="sm" dot>{orb.breakout15m ? 'BREAKOUT' : 'NO'}</Badge>
                       </td>
@@ -407,23 +399,23 @@ export function UpstoxIntraday() {
                       <div className="flex items-center gap-md text-sm font-mono">
                         <div className="text-center">
                           <p className="text-xs text-muted-foreground">Entry</p>
-                          <p className="font-semibold text-foreground">{formatCurrency(signal.entry)}</p>
+                          <p className="font-semibold text-foreground">{formatCompactCurrency(signal.entry)}</p>
                         </div>
                         <div className="text-center">
                           <p className="text-xs text-muted-foreground">SL</p>
-                          <p className="font-semibold text-destructive">{formatCurrency(signal.sl)}</p>
+                          <p className="font-semibold text-destructive">{formatCompactCurrency(signal.sl)}</p>
                         </div>
                         <div className="text-center">
                           <p className="text-xs text-muted-foreground">T1</p>
-                          <p className="font-semibold text-bullish">{formatCurrency(signal.target1)}</p>
+                          <p className="font-semibold text-bullish">{formatCompactCurrency(signal.target1)}</p>
                         </div>
                         <div className="text-center">
                           <p className="text-xs text-muted-foreground">T2</p>
-                          <p className="font-semibold text-bullish">{formatCurrency(signal.target2)}</p>
+                          <p className="font-semibold text-bullish">{formatCompactCurrency(signal.target2)}</p>
                         </div>
                         <div className="text-center">
                           <p className="text-xs text-muted-foreground">T3</p>
-                          <p className="font-semibold text-bullish">{formatCurrency(signal.target3)}</p>
+                          <p className="font-semibold text-bullish">{formatCompactCurrency(signal.target3)}</p>
                         </div>
                         <Badge variant={signal.status === 'ACTIVE' ? 'info' : signal.status === 'TRIGGERED' ? 'success' : signal.status === 'STOPPED' ? 'destructive' : 'default'} size="sm" className="text-[10px]">
                           {signal.status.replace('_', ' ')}
@@ -447,25 +439,26 @@ export function UpstoxIntraday() {
       <div className="space-y-md">
         <Card className="card-dashboard">
           <CardHeader className="p-0 pb-lg px-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-sm">
-            <CardTitle className="text-base font-semibold">Intraday Paper Trading Desk</CardTitle>
+            <div>
+              <CardTitle className="text-base font-semibold">Upstox paper positions</CardTitle>
+              <p className="text-xs text-muted-foreground">This feed is separate from the local paper simulator.</p>
+            </div>
             <div className="flex items-center gap-sm">
-              <Button variant="primary" size="sm" onClick={() => {}}>
-                <Zap className="h-4 w-4 mr-1" />
-                Place Order
-              </Button>
-              <Badge variant="info" size="sm">SIMULATION</Badge>
+              <Button variant="outline" size="sm" onClick={() => navigate('/paper-trading/orders')}>Open paper order ticket</Button>
+              <TradeModeBadge mode="paper" />
             </div>
           </CardHeader>
           <CardBody className="p-0">
-            {MOCK_POSITIONS.length === 0 ? (
+            {positions.length === 0 ? (
               <div className="h-[300px] flex flex-col items-center justify-center text-center">
                 <Zap className="h-12 w-12 text-muted-foreground/50 mb-md" />
-                <p className="text-muted-foreground">No open positions</p>
-                <p className="text-xs text-muted-foreground/70 mt-xs">Use the scanner to find setups and place orders</p>
+                <p className="text-muted-foreground" role="status">{paper.isError ? 'Paper positions unavailable' : paper.isPending ? 'Loading positions…' : 'No open positions'}</p>
+                {paper.isError ? <Button size="sm" variant="outline" onClick={() => void paper.refetch()}>Retry paper positions</Button>
+                  : !paper.isPending && <p className="mt-1 text-xs text-muted-foreground">Upstox paper positions appear here. The local paper simulator has a separate order history.</p>}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full" role="table">
+              <div className="trading-table" role="region" aria-label="Upstox paper positions" tabIndex={0}>
+                <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-border bg-muted/30">
                       <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -479,29 +472,29 @@ export function UpstoxIntraday() {
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Target</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Entry Time</th>
                       <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Setup</th>
-                      <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Action</th>
+                      <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">State</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/50">
-                    {MOCK_POSITIONS.map((pos, index) => (
+                    {positions.map((pos, index) => (
                       <tr key={pos.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                         <td className="px-4 py-3 font-semibold text-foreground font-mono">{pos.symbol}</td>
                         <td className="px-4 py-3 text-center">
                           <Badge variant={pos.side === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{pos.side}</Badge>
                         </td>
-                        <td className="px-4 py-3 text-center font-mono text-sm">{formatNumber(pos.qty)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(pos.entryPrice)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(pos.currentPrice)}</td>
-                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnl >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatCurrency(pos.pnl)}</td>
-                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnlPct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(pos.pnlPct)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm text-destructive">{formatCurrency(pos.stopLoss)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(pos.target)}</td>
-                        <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{pos.entryTime}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm">{formatNumber(pos.qty)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatCompactCurrency(pos.entryPrice)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[pos.symbol]?.price)}</td>
+                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnl >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatQuotePrice(pos.pnl)}</td>
+                        <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: pos.pnlPct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatQuoteChange(pos.pnlPct)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm text-destructive">{formatCompactCurrency(pos.stopLoss)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(pos.target)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{pos.entryTime}</td>
                         <td className="px-4 py-3 text-center">
                           <Badge variant="default" size="sm" className="text-[10px]">{pos.setup}</Badge>
                         </td>
                         <td className="px-4 py-3 text-center">
-                          <Button size="sm" variant="ghost">Exit</Button>
+                          <PositionStateBadge status="OPEN" />
                         </td>
                       </tr>
                     ))}
@@ -532,15 +525,15 @@ export function UpstoxIntraday() {
                 size="sm"
                 className="w-32"
               />
-              <Button variant="primary" size="sm" onClick={() => {}}>
+              <Button variant="outline" size="sm" onClick={() => navigate('/backtest')}>
                 <RefreshCw className="h-4 w-4 mr-1" />
-                Run Backtest
+                Open sample backtest
               </Button>
             </div>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label="Upstox data" tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Strategy</th>
@@ -560,15 +553,15 @@ export function UpstoxIntraday() {
                   {MOCK_BACKTEST.map((bt, index) => (
                     <tr key={bt.strategy} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                       <td className="px-4 py-3 font-semibold text-foreground">{bt.strategy}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{bt.period}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{bt.trades}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{bt.period}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{bt.trades}</td>
                       <td className="px-4 py-3 text-center font-bold font-mono text-sm text-bullish">{formatPercent(bt.winRate)}</td>
                       <td className="px-4 py-3 text-center font-bold font-mono text-sm text-primary">{bt.profitFactor.toFixed(2)}</td>
                       <td className="px-4 py-3 text-center font-bold font-mono text-sm text-bullish">{formatPercent(bt.totalReturn)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-destructive">{formatPercent(bt.maxDrawdown)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-destructive">{formatPercent(bt.maxDrawdown)}</td>
                       <td className="px-4 py-3 text-center font-bold font-mono text-sm text-primary">{bt.sharpe.toFixed(2)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatPercent(bt.avgWin)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-destructive">{formatPercent(bt.avgLoss)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatPercent(bt.avgWin)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-destructive">{formatPercent(bt.avgLoss)}</td>
                       <td className="px-4 py-3 text-center">
                         <Button size="sm" variant="outline">Details</Button>
                       </td>
@@ -584,7 +577,7 @@ export function UpstoxIntraday() {
   };
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="trading-workspace space-y-lg md:space-y-xl">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -593,7 +586,7 @@ export function UpstoxIntraday() {
             Upstox Intraday Terminal
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Real-time scanner, ORB tracker, confluence signals, paper trading & backtesting
+            Market quotes and Upstox paper positions. Scanner setups, ranges, and backtest results are samples.
           </p>
         </div>
         <div className="flex items-center gap-sm">
@@ -602,24 +595,19 @@ export function UpstoxIntraday() {
             Refresh
           </Button>
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+            Quotes received: {lastUpdated ? lastUpdated.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) + ' IST' : '—'}
           </span>
         </div>
       </div>
 
       {/* Connection Status */}
-      <div className="flex items-center gap-md p-sm bg-muted/30 rounded-lg border border-border/50">
+      <div className="flex flex-wrap items-center gap-md p-sm bg-muted/30 rounded-lg border border-border/50">
         <div className="flex items-center gap-sm">
-          <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-bullish opacity-75" />
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-bullish" />
-          </span>
-          <span className="font-semibold text-bullish">WS CONNECTED</span>
+          <span role="status" className={cn('font-semibold', quotes.isError ? 'text-warning' : 'text-muted-foreground')}>{quotes.isError ? 'Quotes unavailable' : lastUpdated ? 'Quotes auto-refresh' : 'Waiting for quotes'}</span>
         </div>
         <div className="flex items-center gap-md text-sm text-muted-foreground">
-          <span>Latency: <span className="font-mono text-foreground">12ms</span></span>
-          <span>Symbols: <span className="font-mono text-foreground">200</span></span>
-          <span>Updates/sec: <span className="font-mono text-foreground">45</span></span>
+          <span>Refresh: <span className="font-mono text-foreground">5 sec</span></span>
+          <span>Symbols: <span className="font-mono text-foreground">{Object.keys(quotes.data ?? {}).length}</span></span>
         </div>
       </div>
 
@@ -632,7 +620,10 @@ export function UpstoxIntraday() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveSubTab('upstox', tab.id)}
+              onClick={() => {
+                setActiveSubTab('upstox', tab.id);
+                navigate(`/upstox/${tab.id}`);
+              }}
               className={cn(
                 'flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap',
                 isActive
@@ -652,7 +643,7 @@ export function UpstoxIntraday() {
         <CardHeader className="p-0 pb-lg px-lg">
           <CardTitle className="text-base font-semibold flex items-center justify-between">
             <span>Upstox Intraday: {SUB_TABS.find((t) => t.id === currentSubTab)?.label}</span>
-            <Badge variant="success" size="sm">LIVE WS CONNECTED</Badge>
+            <Badge variant={quotes.isError ? "warning" : "info"} size="sm">{quotes.isError ? 'Quotes unavailable' : lastUpdated ? 'Quotes auto-refresh' : 'Waiting for quotes'}</Badge>
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg pt-0">

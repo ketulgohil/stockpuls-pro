@@ -72,9 +72,9 @@
   --z-popover: 600;
   --z-toast: 1000;
 
-  /* Fonts - Fira Code / Fira Sans (Dashboard, data, analytics, code, technical, precise) */
-  --font-sans: 'Fira Sans', system-ui, -apple-system, sans-serif;
-  --font-mono: 'Fira Code', 'Monaco', 'Consolas', monospace;
+  /* Typography */
+  --font-sans: 'Instrument Sans Variable', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Monaco', 'Consolas', monospace;
 
   /* Container */
   --container-max: 1200px;
@@ -96,6 +96,7 @@
 
 html {
   font-size: 16px;
+  scroll-padding-block-start: 4rem;
   color-scheme: dark;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -705,4 +706,11 @@ a#tv-attr-logo,
   html {
     font-size: 14px;
   }
+}
+[data-reduced-motion="true"] *,
+[data-reduced-motion="true"] *::before,
+[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }

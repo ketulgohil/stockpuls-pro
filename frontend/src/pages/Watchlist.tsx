@@ -1,5 +1,6 @@
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { Bookmark, Plus, Search, RefreshCw, TrendingUp, TrendingDown, Star, Bell, X, Tag, BarChart2, AlertTriangle, Loader2 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -12,15 +13,6 @@ interface WatchlistItem {
   id: string;
   symbol: string;
   name: string;
-  ltp: number;
-  change: number;
-  changePct: number;
-  volume: string;
-  high: number;
-  low: number;
-  open: number;
-  prevClose: number;
-  vwap: number;
   rsi: number;
   signal: 'STRONG BUY' | 'BUY' | 'HOLD' | 'SELL' | 'STRONG SELL';
   alerts: { type: string; value: number; enabled: boolean }[];
@@ -48,24 +40,24 @@ const MOCK_WATCHLISTS: Watchlist[] = [
 ];
 
 const MOCK_ITEMS: WatchlistItem[] = [
-  { id: '1', symbol: 'TATAMOTORS', name: 'Tata Motors Ltd', ltp: 985.40, change: 3.45, changePct: 3.45, volume: '4.8M', high: 992.00, low: 958.00, open: 962.50, prevClose: 952.00, vwap: 972.50, rsi: 68.5, signal: 'STRONG BUY', alerts: [{ type: 'Price Above', value: 980, enabled: true }, { type: 'RSI > 70', value: 70, enabled: true }], addedAt: '2024-11-01', tags: ['ORB', 'Auto', 'Momentum'], notes: 'ORB 15m breakout confirmed. Target 1015. SL 955.' },
-  { id: '2', symbol: 'RELIANCE', name: 'Reliance Industries Ltd', ltp: 2980.40, change: 2.15, changePct: 2.15, volume: '3.2M', high: 2995.00, low: 2945.00, open: 2960.00, prevClose: 2918.00, vwap: 2965.80, rsi: 64.2, signal: 'BUY', alerts: [{ type: 'Price Above', value: 3000, enabled: false }, { type: 'VWAP Reclaim', value: 2965, enabled: true }], addedAt: '2024-01-20', tags: ['Core', 'Energy', 'Dividend'], notes: 'Q3 beat. O2C margins improving. Target 3200.' },
-  { id: '3', symbol: 'TCS', name: 'Tata Consultancy Services', ltp: 4120.10, change: 1.85, changePct: 1.85, volume: '2.1M', high: 4145.00, low: 4085.00, open: 4100.00, prevClose: 4045.00, vwap: 4118.50, rsi: 58.3, signal: 'BUY', alerts: [{ type: 'Earnings', value: 0, enabled: true }], addedAt: '2024-02-15', tags: ['Core', 'IT', 'Quality'], notes: 'Steady compounder. FY25 guidance 8-10%.' },
-  { id: '4', symbol: 'HDFCBANK', name: 'HDFC Bank Ltd', ltp: 1742.60, change: 0.95, changePct: 0.95, volume: '5.6M', high: 1750.00, low: 1725.00, open: 1735.00, prevClose: 1726.00, vwap: 1735.20, rsi: 55.8, signal: 'BUY', alerts: [{ type: 'Price Above', value: 1750, enabled: true }], addedAt: '2024-03-10', tags: ['Core', 'Banking', 'Merger'], notes: 'Merger integration ahead. Target 1950.' },
-  { id: '5', symbol: 'ICICIBANK', name: 'ICICI Bank Ltd', ltp: 1089.30, change: 1.25, changePct: 1.25, volume: '2.8M', high: 1095.00, low: 1075.00, open: 1082.00, prevClose: 1076.00, vwap: 1078.50, rsi: 61.8, signal: 'BUY', alerts: [{ type: 'RSI > 60', value: 60, enabled: true }], addedAt: '2024-04-05', tags: ['Core', 'Banking', 'Growth'], notes: 'Consistent performer. Credit growth 18%.' },
-  { id: '6', symbol: 'SBIN', name: 'State Bank of India', ltp: 825.40, change: 1.85, changePct: 1.85, volume: '5.1M', high: 832.00, low: 810.00, open: 818.00, prevClose: 810.00, vwap: 818.20, rsi: 71.3, signal: 'STRONG BUY', alerts: [{ type: 'ORB Breakout', value: 822, enabled: true }], addedAt: '2024-07-20', tags: ['Banking', 'Value', 'PSU'], notes: 'ORB 15m+30m breakout. Asset quality improving.' },
-  { id: '7', symbol: 'BAJFINANCE', name: 'Bajaj Finance Ltd', ltp: 7245.60, change: 2.80, changePct: 2.80, volume: '890K', high: 7280.00, low: 7120.00, open: 7180.00, prevClose: 7050.00, vwap: 7120.40, rsi: 69.1, signal: 'BUY', alerts: [{ type: 'Cup & Handle', value: 7250, enabled: true }], addedAt: '2024-08-10', tags: ['NBFC', 'Growth', 'Pattern'], notes: 'Cup & handle breakout. Target 7800.' },
-  { id: '8', symbol: 'LT', name: 'Larsen & Toubro Ltd', ltp: 3456.80, change: 1.67, changePct: 1.67, volume: '1.2M', high: 3475.00, low: 3410.00, open: 3425.00, prevClose: 3400.00, vwap: 3420.50, rsi: 66.8, signal: 'BUY', alerts: [{ type: 'Order Inflow', value: 0, enabled: true }], addedAt: '2024-09-01', tags: ['Capital Goods', 'Infra', 'Order Book'], notes: 'Strong order book. Margin expansion.' },
-  { id: '9', symbol: 'AXISBANK', name: 'Axis Bank Ltd', ltp: 1156.90, change: -0.28, changePct: -0.28, volume: '2.1M', high: 1165.00, low: 1148.00, open: 1160.00, prevClose: 1160.00, vwap: 1158.40, rsi: 48.5, signal: 'HOLD', alerts: [], addedAt: '2024-10-10', tags: ['Banking', 'Turnaround'], notes: 'Waiting for ORB 30m confirmation.' },
-  { id: '10', symbol: 'BHARTIARTL', name: 'Bharti Airtel Ltd', ltp: 1456.70, change: -0.32, changePct: -0.32, volume: '1.8M', high: 1468.00, low: 1445.00, open: 1462.00, prevClose: 1461.00, vwap: 1458.20, rsi: 52.1, signal: 'HOLD', alerts: [], addedAt: '2024-10-15', tags: ['Telecom', '5G', 'ARPU'], notes: 'ARPU improvement story. 5G rollout.' },
-  { id: '11', symbol: 'ITC', name: 'ITC Ltd', ltp: 468.25, change: 0.18, changePct: 0.18, volume: '2.8M', high: 472.00, low: 465.00, open: 467.00, prevClose: 467.40, vwap: 467.80, rsi: 55.2, signal: 'HOLD', alerts: [{ type: 'Dividend', value: 0, enabled: true }], addedAt: '2024-01-15', tags: ['FMCG', 'Dividend', 'Cigarette'], notes: 'Dividend yield 3.2%. Rural recovery.' },
-  { id: '12', symbol: 'INFY', name: 'Infosys Ltd', ltp: 1845.00, change: -0.75, changePct: -0.75, volume: '3.2M', high: 1860.00, low: 1835.00, open: 1855.00, prevClose: 1859.00, vwap: 1852.10, rsi: 42.1, signal: 'SELL', alerts: [{ type: 'Guidance Cut', value: 0, enabled: true }], addedAt: '2024-11-20', tags: ['IT', 'Earnings', 'Avoid'], notes: 'Guidance cut. Avoid near term.' },
-  { id: '13', symbol: 'SUNPHARMA', name: 'Sun Pharmaceutical', ltp: 1580.00, change: 1.20, changePct: 1.20, volume: '1.5M', high: 1590.00, low: 1560.00, open: 1570.00, prevClose: 1561.00, vwap: 1575.00, rsi: 62.4, signal: 'BUY', alerts: [], addedAt: '2024-11-10', tags: ['Pharma', 'FDA', 'Specialty'], notes: 'US specialty pipeline strong.' },
-  { id: '14', symbol: 'POWERGRID', name: 'Power Grid Corp', ltp: 325.50, change: 0.45, changePct: 0.45, volume: '2.5M', high: 328.00, low: 322.00, open: 324.00, prevClose: 324.00, vwap: 324.80, rsi: 58.7, signal: 'BUY', alerts: [{ type: 'Dividend', value: 0, enabled: true }], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Monopoly'], notes: 'Dividend aristocrat. Regulated returns.' },
-  { id: '15', symbol: 'COALINDIA', name: 'Coal India Ltd', ltp: 485.00, change: -0.15, changePct: -0.15, volume: '3.2M', high: 490.00, low: 480.00, open: 488.00, prevClose: 486.00, vwap: 484.50, rsi: 54.3, signal: 'HOLD', alerts: [], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Commodity'], notes: 'High dividend yield. Volume growth.' },
-  { id: '16', symbol: 'NTPC', name: 'NTPC Ltd', ltp: 385.00, change: 0.25, changePct: 0.25, volume: '4.1M', high: 388.00, low: 382.00, open: 384.00, prevClose: 384.00, vwap: 383.50, rsi: 60.2, signal: 'BUY', alerts: [], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Power'], notes: 'Capacity addition. Green energy pivot.' },
-  { id: '17', symbol: 'MARUTI', name: 'Maruti Suzuki', ltp: 12445.80, change: 1.10, changePct: 1.10, volume: '480K', high: 12500.00, low: 12350.00, open: 12400.00, prevClose: 12310.00, vwap: 12420.00, rsi: 65.8, signal: 'BUY', alerts: [], addedAt: '2024-09-15', tags: ['Auto', 'Market Leader', 'SUV'], notes: 'SUV mix improving. EV launch FY25.' },
-  { id: '18', symbol: 'TATASTEEL', name: 'Tata Steel Ltd', ltp: 158.50, change: 2.10, changePct: 2.10, volume: '8.5M', high: 160.00, low: 155.00, open: 156.00, prevClose: 155.00, vwap: 157.20, rsi: 70.2, signal: 'STRONG BUY', alerts: [{ type: 'China Stimulus', value: 0, enabled: true }], addedAt: '2024-11-01', tags: ['Metal', 'China', 'Commodity'], notes: 'China stimulus beneficiary. Export duty removal.' },
+  { id: '1', symbol: 'TATAMOTORS', name: 'Tata Motors Ltd', rsi: 68.5, signal: 'STRONG BUY', alerts: [{ type: 'Price Above', value: 980, enabled: true }, { type: 'RSI > 70', value: 70, enabled: true }], addedAt: '2024-11-01', tags: ['ORB', 'Auto', 'Momentum'], notes: 'ORB 15m breakout confirmed. Target 1015. SL 955.' },
+  { id: '2', symbol: 'RELIANCE', name: 'Reliance Industries Ltd', rsi: 64.2, signal: 'BUY', alerts: [{ type: 'Price Above', value: 3000, enabled: false }, { type: 'VWAP Reclaim', value: 2965, enabled: true }], addedAt: '2024-01-20', tags: ['Core', 'Energy', 'Dividend'], notes: 'Q3 beat. O2C margins improving. Target 3200.' },
+  { id: '3', symbol: 'TCS', name: 'Tata Consultancy Services', rsi: 58.3, signal: 'BUY', alerts: [{ type: 'Earnings', value: 0, enabled: true }], addedAt: '2024-02-15', tags: ['Core', 'IT', 'Quality'], notes: 'Steady compounder. FY25 guidance 8-10%.' },
+  { id: '4', symbol: 'HDFCBANK', name: 'HDFC Bank Ltd', rsi: 55.8, signal: 'BUY', alerts: [{ type: 'Price Above', value: 1750, enabled: true }], addedAt: '2024-03-10', tags: ['Core', 'Banking', 'Merger'], notes: 'Merger integration ahead. Target 1950.' },
+  { id: '5', symbol: 'ICICIBANK', name: 'ICICI Bank Ltd', rsi: 61.8, signal: 'BUY', alerts: [{ type: 'RSI > 60', value: 60, enabled: true }], addedAt: '2024-04-05', tags: ['Core', 'Banking', 'Growth'], notes: 'Consistent performer. Credit growth 18%.' },
+  { id: '6', symbol: 'SBIN', name: 'State Bank of India', rsi: 71.3, signal: 'STRONG BUY', alerts: [{ type: 'ORB Breakout', value: 822, enabled: true }], addedAt: '2024-07-20', tags: ['Banking', 'Value', 'PSU'], notes: 'ORB 15m+30m breakout. Asset quality improving.' },
+  { id: '7', symbol: 'BAJFINANCE', name: 'Bajaj Finance Ltd', rsi: 69.1, signal: 'BUY', alerts: [{ type: 'Cup & Handle', value: 7250, enabled: true }], addedAt: '2024-08-10', tags: ['NBFC', 'Growth', 'Pattern'], notes: 'Cup & handle breakout. Target 7800.' },
+  { id: '8', symbol: 'LT', name: 'Larsen & Toubro Ltd', rsi: 66.8, signal: 'BUY', alerts: [{ type: 'Order Inflow', value: 0, enabled: true }], addedAt: '2024-09-01', tags: ['Capital Goods', 'Infra', 'Order Book'], notes: 'Strong order book. Margin expansion.' },
+  { id: '9', symbol: 'AXISBANK', name: 'Axis Bank Ltd', rsi: 48.5, signal: 'HOLD', alerts: [], addedAt: '2024-10-10', tags: ['Banking', 'Turnaround'], notes: 'Waiting for ORB 30m confirmation.' },
+  { id: '10', symbol: 'BHARTIARTL', name: 'Bharti Airtel Ltd', rsi: 52.1, signal: 'HOLD', alerts: [], addedAt: '2024-10-15', tags: ['Telecom', '5G', 'ARPU'], notes: 'ARPU improvement story. 5G rollout.' },
+  { id: '11', symbol: 'ITC', name: 'ITC Ltd', rsi: 55.2, signal: 'HOLD', alerts: [{ type: 'Dividend', value: 0, enabled: true }], addedAt: '2024-01-15', tags: ['FMCG', 'Dividend', 'Cigarette'], notes: 'Dividend yield 3.2%. Rural recovery.' },
+  { id: '12', symbol: 'INFY', name: 'Infosys Ltd', rsi: 42.1, signal: 'SELL', alerts: [{ type: 'Guidance Cut', value: 0, enabled: true }], addedAt: '2024-11-20', tags: ['IT', 'Earnings', 'Avoid'], notes: 'Guidance cut. Avoid near term.' },
+  { id: '13', symbol: 'SUNPHARMA', name: 'Sun Pharmaceutical', rsi: 62.4, signal: 'BUY', alerts: [], addedAt: '2024-11-10', tags: ['Pharma', 'FDA', 'Specialty'], notes: 'US specialty pipeline strong.' },
+  { id: '14', symbol: 'POWERGRID', name: 'Power Grid Corp', rsi: 58.7, signal: 'BUY', alerts: [{ type: 'Dividend', value: 0, enabled: true }], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Monopoly'], notes: 'Dividend aristocrat. Regulated returns.' },
+  { id: '15', symbol: 'COALINDIA', name: 'Coal India Ltd', rsi: 54.3, signal: 'HOLD', alerts: [], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Commodity'], notes: 'High dividend yield. Volume growth.' },
+  { id: '16', symbol: 'NTPC', name: 'NTPC Ltd', rsi: 60.2, signal: 'BUY', alerts: [], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Power'], notes: 'Capacity addition. Green energy pivot.' },
+  { id: '17', symbol: 'MARUTI', name: 'Maruti Suzuki', rsi: 65.8, signal: 'BUY', alerts: [], addedAt: '2024-09-15', tags: ['Auto', 'Market Leader', 'SUV'], notes: 'SUV mix improving. EV launch FY25.' },
+  { id: '18', symbol: 'TATASTEEL', name: 'Tata Steel Ltd', rsi: 70.2, signal: 'STRONG BUY', alerts: [{ type: 'China Stimulus', value: 0, enabled: true }], addedAt: '2024-11-01', tags: ['Metal', 'China', 'Commodity'], notes: 'China stimulus beneficiary. Export duty removal.' },
 ];
 
 const SIGNAL_COLORS: Record<WatchlistItem['signal'], { bg: string; text: string; icon: typeof TrendingUp | typeof TrendingDown }> = {
@@ -76,43 +68,18 @@ const SIGNAL_COLORS: Record<WatchlistItem['signal'], { bg: string; text: string;
   'STRONG SELL': { bg: 'bg-bearish/10', text: 'text-bearish', icon: TrendingDown },
 };
 
-const formatCurrency = (value: number): string => {
-  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)} Cr`;
-  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(2)} L`;
-  if (value >= 1_000) return `₹${(value / 1_000).toFixed(1)} K`;
-  return `₹${value.toLocaleString('en-IN')}`;
-};
-
-const formatPercent = (value: number): string => {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
-};
-
 export function Watchlist() {
-  const [isLoading, setIsLoading] = useState(true);
   const [activeWatchlist, setActiveWatchlist] = useState<string>('wl-1');
   const [searchQuery, setSearchQuery] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newWatchlistName, setNewWatchlistName] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setLastUpdated(new Date());
-    } catch {
-      // Error handling
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
   const currentWatchlist = MOCK_WATCHLISTS.find(w => w.id === activeWatchlist) || MOCK_WATCHLISTS[0];
   const watchlistItems = MOCK_ITEMS.filter(item => currentWatchlist.items.includes(item.id));
+
+  const quotes = useLiveQuotes(watchlistItems.map(item => item.symbol));
+  const isLoading = quotes.isPending;
+  const lastUpdated = quotes.dataUpdatedAt ? new Date(quotes.dataUpdatedAt) : null;
+  const fetchData = () => { void quotes.refetch(); };
 
   const filteredItems = useMemo(() => {
     if (!searchQuery) return watchlistItems;
@@ -144,7 +111,7 @@ export function Watchlist() {
             Personal Watchlists
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Multiple customizable watchlists with real-time quotes, alerts, and quick-chart access
+            Example watchlists with market quotes. Signals, alerts, and notes are sample data.
           </p>
         </div>
         <div className="flex items-center gap-sm">
@@ -157,10 +124,12 @@ export function Watchlist() {
             New Watchlist
           </Button>
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+            Quotes received: {lastUpdated?.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' }) ?? '—'} IST
           </span>
         </div>
       </div>
+
+      {quotes.isError && <p className="text-sm text-warning" role="status">Quotes unavailable. Use Refresh to retry.</p>}
 
       {/* Watchlist Tabs */}
       <Tabs value={activeWatchlist} onValueChange={setActiveWatchlist} className="space-y-md">
@@ -239,13 +208,13 @@ export function Watchlist() {
                         <tr className="border-b border-border bg-muted/30">
                           <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
                           <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Name</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">LTP</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Change</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">% Chg</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Volume</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">High / Low</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">VWAP</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">RSI</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Last price</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Change</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Change %</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Volume</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">High / Low</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">VWAP</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">RSI</th>
                           <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Signal</th>
                           <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Alerts</th>
                           <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Tags</th>
@@ -254,6 +223,7 @@ export function Watchlist() {
                       </thead>
                       <tbody className="divide-y divide-border/50">
                         {filteredItems.map((item, index) => {
+                          const quote = quotes.data?.[item.symbol];
                           const signalConfig = SIGNAL_COLORS[item.signal];
                           const SignalIcon = signalConfig.icon;
                           const activeAlerts = item.alerts.filter(a => a.enabled).length;
@@ -263,19 +233,19 @@ export function Watchlist() {
                               <td className="px-4 py-3">
                                 <p className="text-sm font-medium text-foreground truncate max-w-[160px]">{item.name}</p>
                               </td>
-                              <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(item.ltp)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: item.change >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
-                                {item.change >= 0 ? '+' : ''}{formatCurrency(item.change)}
+                              <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quote?.price)}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quote?.change ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
+                                {quote && quote.change > 0 ? '+' : ''}{formatQuotePrice(quote?.change)}
                               </td>
-                              <td className="px-4 py-3 text-center font-mono text-sm font-bold" style={{ color: item.changePct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
-                                {formatPercent(item.changePct)}
+                              <td className="px-4 py-3 text-right tabular-nums text-sm font-bold" style={{ color: (quote?.changePercent ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
+                                {formatQuoteChange(quote?.changePercent)}
                               </td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{item.volume}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">
-                                {formatCurrency(item.high)} / {formatCurrency(item.low)}
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{quote?.volume?.toLocaleString() ?? '—'}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">
+                                {formatQuotePrice(quote?.dayHigh)} / {formatQuotePrice(quote?.dayLow)}
                               </td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-primary">{formatCurrency(item.vwap)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: item.rsi >= 70 ? 'var(--color-bearish)' : item.rsi <= 30 ? 'var(--color-bullish)' : 'var(--color-foreground)' }}>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-primary">{formatQuotePrice(quote?.vwap)}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: item.rsi >= 70 ? 'var(--color-bearish)' : item.rsi <= 30 ? 'var(--color-bullish)' : 'var(--color-foreground)' }}>
                                 {item.rsi.toFixed(1)}
                               </td>
                               <td className="px-4 py-3 text-center">

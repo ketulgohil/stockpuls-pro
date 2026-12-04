@@ -1,9 +1,13 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
+import { formatResearchVolume } from '@/features/research/format';
+import '@/features/research/research.css';
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
+import { useState, useCallback, useMemo } from 'react';
 import { Search, Filter, Clock, X } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Table, TableHeader, TableRow, TableHeaderCell, TableCell } from '@/components/ui/table';
+import { Table, TableHeader, TableRow, TableCell } from '@/components/ui/table';
 import { VirtualizedTable, type Column } from '@/components/ui/virtualized-table';
 import { cn } from '@/components/ui/cn';
 
@@ -47,9 +51,7 @@ const SECTORS = [
   'Communication',
 ];
 
-// Mock data generator for 100+ rows to demonstrate virtualization
-const generateMockData = (): StockData[] => {
-  const symbols = [
+const SCREENER_SYMBOLS = [...new Set([
     'RELIANCE', 'TCS', 'INFY', 'HDFCBANK', 'ICICIBANK', 'HINDUNILVR', 'ITC', 'SBIN',
     'BHARTIARTL', 'KOTAKBANK', 'LT', 'AXISBANK', 'ASIANPAINT', 'MARUTI', 'SUNPHARMA',
     'TITAN', 'ULTRACEMCO', 'WIPRO', 'NESTLEIND', 'POWERGRID', 'NTPC', 'TATAMOTORS',
@@ -65,26 +67,7 @@ const generateMockData = (): StockData[] => {
     'TVSMOTOR', 'EICHERMOT', 'HEROMOTOCO', 'BAJAJAUTO', 'ASHOKLEY', 'TATAMOTORS',
     'M&M', 'MARUTI', 'TVSMOTOR', 'EICHERMOT', 'BALKRISIND', 'MRF', 'APOLLOTYRE',
     'CEATLTD', 'JKTYRE', 'BOSCHLTD', 'MOTHERSUMI', 'SUNDRMFAST', 'SCHAEFFLER',
-  ];
-
-  const sectors = [
-    'Technology', 'Financial Services', 'Consumer Goods', 'Healthcare',
-    'Energy', 'Industrial', 'Materials', 'Real Estate', 'Utilities', 'Communication',
-  ];
-
-  const signals: Array<'BULLISH' | 'BEARISH' | 'NEUTRAL'> = ['BULLISH', 'BEARISH', 'NEUTRAL'];
-
-  return symbols.slice(0, 100).map((symbol) => ({
-    symbol,
-    ltp: Number((Math.random() * 5000 + 50).toFixed(2)),
-    changePercent: Number((Math.random() * 10 - 5).toFixed(2)),
-    volume: Math.floor(Math.random() * 10000000) + 100000,
-    signal: signals[Math.floor(Math.random() * signals.length)],
-    sector: sectors[Math.floor(Math.random() * sectors.length)],
-  }));
-};
-
-const ALL_MOCK_DATA = generateMockData();
+])];
 
 const applyFilters = (data: StockData[], filters: FilterState): StockData[] => {
   return data.filter((stock) => {
@@ -122,12 +105,6 @@ const getSignalVariant = (signal: string): 'success' | 'destructive' | 'warning'
   }
 };
 
-const formatVolume = (volume: number): string => {
-  if (volume >= 1e7) return `${(volume / 1e7).toFixed(1)}Cr`;
-  if (volume >= 1e5) return `${(volume / 1e5).toFixed(1)}L`;
-  return volume.toLocaleString();
-};
-
 export function Screener() {
   const [filters, setFilters] = useState<FilterState>({
     symbol: '',
@@ -136,45 +113,20 @@ export function Screener() {
     sector: 'All',
     preset: null,
   });
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [filteredData, setFilteredData] = useState<StockData[]>([]);
+  const quotes = useLiveQuotes(SCREENER_SYMBOLS);
+  const isLoading = quotes.isPending;
+  const error = quotes.isError ? 'Stock quotes unavailable' : null;
+  const filteredData = useMemo(() => {
+    const rows = Object.entries(quotes.data ?? {}).map(([symbol, quote]): StockData => ({
+      symbol, ltp: quote.price, changePercent: quote.changePercent, volume: quote.volume ?? 0,
+      signal: quote.change > 0 ? 'BULLISH' : quote.change < 0 ? 'BEARISH' : 'NEUTRAL',
+      sector: quote.sector ?? '—',
+    }));
+    return applyFilters(rows, filters);
+  }, [filters, quotes.data]);
 
-  // Use ref for debounce timer to avoid unnecessary re-renders
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Simulate data fetching
-  const fetchData = useCallback(async (currentFilters: FilterState) => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      // Simulate API delay
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      const result = applyFilters(ALL_MOCK_DATA, currentFilters);
-      setFilteredData(result);
-    } catch {
-      setError('Failed to load screener data. Please try again.');
-      setFilteredData([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  // Debounced effect for filter changes
-  useEffect(() => {
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
-    debounceTimerRef.current = setTimeout(() => {
-      fetchData(filters);
-    }, 300);
-
-    return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-      }
-    };
-  }, [filters, fetchData]);
+  const sorting = useResearchSort<keyof StockData>('symbol');
+  const sortedData = sorting.order(filteredData, (stock, key) => stock[key]);
 
   const handleFilterChange = useCallback((key: keyof FilterState, value: string) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
@@ -199,16 +151,16 @@ export function Screener() {
       { key: 'symbol', header: 'Symbol', width: 120, align: 'left', render: (item) => (
         <span className="font-semibold text-foreground">{item.symbol}</span>
       )},
-      { key: 'ltp', header: 'LTP', width: 120, align: 'right', render: (item) => (
-        <span className="font-mono text-foreground">₹{item.ltp.toFixed(2)}</span>
+      { key: 'ltp', header: 'Last price', width: 120, align: 'right', render: (item) => (
+        <span className="font-mono text-foreground">{formatQuotePrice(item.ltp)}</span>
       )},
       { key: 'changePercent', header: 'Change %', width: 120, align: 'right', render: (item) => (
         <span className={cn('font-mono font-semibold', item.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
-          {item.changePercent >= 0 ? '+' : ''}{item.changePercent.toFixed(2)}%
+          {formatQuoteChange(item.changePercent)}
         </span>
       )},
       { key: 'volume', header: 'Volume', width: 140, align: 'right', render: (item) => (
-        <span className="font-mono text-muted-foreground">{formatVolume(item.volume)}</span>
+        <span className="font-mono text-muted-foreground">{formatResearchVolume(item.volume)}</span>
       )},
       { key: 'signal', header: 'Signal', width: 120, align: 'center', render: (item) => (
         <Badge variant={getSignalVariant(item.signal)} size="sm" dot>
@@ -224,11 +176,21 @@ export function Screener() {
 
   const hasActiveFilters = filters.symbol || filters.minChangePercent || filters.minVolume || filters.sector !== 'All' || filters.preset;
 
+  const sortedColumns = columns.map(column => {
+    const key = column.key as keyof StockData;
+    return {
+      ...column,
+      sortable: true,
+      sortDirection: sorting.key === key ? sorting.direction === 'asc' ? 'ascending' as const : 'descending' as const : 'none' as const,
+      onSort: () => sorting.select(key, column.align === 'right' ? 'desc' : 'asc'),
+    };
+  });
+
   // Consistent height for virtualized table (both loading and data states)
   const VIRTUALIZED_TABLE_HEIGHT = 500;
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-lg md:space-y-xl">
       {/* Header with Title and Clear Filters */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -374,7 +336,7 @@ export function Screener() {
                 </svg>
               </div>
               <p className="text-foreground mb-md">{error}</p>
-              <Button variant="outline" size="sm" onClick={() => fetchData(filters)}>
+              <Button variant="outline" size="sm" onClick={() => void quotes.refetch()}>
                 Retry
               </Button>
             </div>
@@ -397,8 +359,8 @@ export function Screener() {
           ) : filteredData.length > 50 ? (
             <div className="overflow-x-auto">
               <VirtualizedTable
-                items={filteredData}
-                columns={columns}
+                items={sortedData}
+                columns={sortedColumns}
                 rowHeight={48}
                 height={VIRTUALIZED_TABLE_HEIGHT}
                 overscan={5}
@@ -407,38 +369,38 @@ export function Screener() {
               />
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <Table className="table-base">
+            <ResearchTableRegion label="Screener results, scroll for more columns">
+              <Table className="table-base" aria-label="Screener results">
                 <TableHeader>
                   <TableRow>
-                    <TableHeaderCell className="px-lg py-md">Symbol</TableHeaderCell>
-                    <TableHeaderCell className="px-lg py-md text-right">LTP</TableHeaderCell>
-                    <TableHeaderCell className="px-lg py-md text-right">Change %</TableHeaderCell>
-                    <TableHeaderCell className="px-lg py-md text-right">Volume</TableHeaderCell>
-                    <TableHeaderCell className="px-lg py-md text-center">Signal</TableHeaderCell>
-                    <TableHeaderCell className="px-lg py-md hidden md:table-cell">Sector</TableHeaderCell>
+                    {columns.map(column => {
+                      const key = column.key as keyof StockData;
+                      return <ResearchSortHeader key={key} numeric={column.align === 'right'}
+                        direction={sorting.key === key ? sorting.direction : undefined}
+                        onSort={() => sorting.select(key, column.align === 'right' ? 'desc' : 'asc')}>{column.header}</ResearchSortHeader>;
+                    })}
                   </TableRow>
                 </TableHeader>
                 <tbody>
-                  {filteredData.map((stock) => (
+                  {sortedData.map((stock) => (
                     <TableRow key={stock.symbol} hover>
                       <TableCell className="font-semibold text-foreground px-lg py-md">{stock.symbol}</TableCell>
-                      <TableCell className="font-mono text-foreground text-right px-lg py-md">₹{stock.ltp.toFixed(2)}</TableCell>
+                      <TableCell className="font-mono text-foreground text-right px-lg py-md">{formatQuotePrice(stock.ltp)}</TableCell>
                       <TableCell className={cn('font-mono font-semibold text-right px-lg py-md', stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
-                        {stock.changePercent >= 0 ? '+' : ''}{stock.changePercent.toFixed(2)}%
+                        {formatQuoteChange(stock.changePercent)}
                       </TableCell>
-                      <TableCell className="font-mono text-muted-foreground text-right px-lg py-md">{formatVolume(stock.volume)}</TableCell>
+                      <TableCell className="font-mono text-muted-foreground text-right px-lg py-md">{formatResearchVolume(stock.volume)}</TableCell>
                       <TableCell className="px-lg py-md text-center">
                         <Badge variant={getSignalVariant(stock.signal)} size="sm" dot>
                           {stock.signal}
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-sm text-muted-foreground px-lg py-md hidden md:table-cell">{stock.sector}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground px-lg py-md">{stock.sector}</TableCell>
                     </TableRow>
                   ))}
                 </tbody>
               </Table>
-            </div>
+            </ResearchTableRegion>
           )}
         </CardBody>
       </Card>

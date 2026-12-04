@@ -1,14 +1,22 @@
+import { useAppStore } from '@/stores/useAppStore';
 import * as React from 'react';
 import {
   createChart,
+  ColorType,
+  TickMarkType,
+  PriceScaleMode,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type ChartOptions,
+  type DeepPartial,
   type Time,
-  type CandlestickData,
+  type SeriesMarker,
 } from 'lightweight-charts';
-import { Badge } from '@/components/ui/badge';
+import { chartPalette, chartThemeStyle } from '@/styles/terminalTheme';
+import '@/features/chart/workspace.css';
 import { Button } from '@/components/ui/button';
+import { ChartToolButton } from '@/features/chart/ChartToolButton';
 import { Input } from '@/components/ui/input';
 import {
   Maximize2,
@@ -16,145 +24,592 @@ import {
   Layers,
   Search,
   ChevronDown,
-  Zap,
-  TrendingUp,
-  TrendingDown,
-  Wifi,
-  WifiOff,
+  Minus,
+  MoveUpRight,
+  Bell,
+  List,
+  Activity,
+  Magnet,
+  Star,
+  Settings2,
+  LayoutGrid,
+  Rewind,
+  Radio,
+  Newspaper,
 } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
-import { useChartWS } from '@/api/websocket';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { useLivePortfolio } from '@/api/livePortfolio';
+import { AlertApiAccess } from '@/features/chart/AlertApiAccess';
+import { PaperRiskPanel } from '@/features/chart/PaperRiskPanel';
+import { calculatePaperRisk } from '@/features/chart/paperRisk';
+import type { Position } from '@/api/endpoints';
+import { ChartEventsPanel } from '@/features/chart/ChartEventsPanel';
+import { buildChartEventMarkers, collectChartEvents, type ChartNewsItem, type CorporateAnnouncement } from '@/features/chart/events';
+import { ChartWatchlistTable } from '@/features/chart/ChartWatchlistTable';
+import { ChartPriceMenu, type ChartPriceMenuPosition } from '@/features/chart/ChartPriceMenu';
+import { ComparisonPane } from '@/features/chart/ComparisonPane';
+import { SymbolChartPane } from '@/features/chart/SymbolChartPane';
+import { createPaneCrosshair } from '@/features/chart/paneCrosshair';
+import { exchangeDate, exchangeScheduleOptions, exchangeSessionState, quoteBucket, quoteDisplayState } from '@/features/chart/sessions';
+import { chartHistoryOptions, reconcileVisibleRange } from '@/features/chart/history';
+import { useOrdersStore } from '@/stores/paper-trading/useOrdersStore';
+import { usePositionsStore } from '@/stores/paper-trading/usePositionsStore';
+import { OscillatorPane } from '@/features/chart/OscillatorPane';
+import { drawingTimeMilliseconds, drawingTimeline } from '@/features/chart/drawingTimeline';
+import { drawingPrimitive } from '@/features/chart/drawingPrimitive';
+import { indicatorData } from '@/features/chart/indicators';
+import {
+  applyQuoteToBar, chartInstrumentKey, chartResolution, drawingSymbolKey, DRAWING_POINTS, INDICATOR_KINDS, loadWorkspace, MAX_COMPANION_PANES, normalizeChartSymbol, sanitizePaneSymbols, sanitizeWorkspace,
+  RESOLUTIONS, WORKSPACE_KEY,
+  type ChartBar as CandleData, type ChartType, type DrawKind, type DrawPoint,
+  type Drawing, type Indicator, type IndicatorKind,
+} from '@/features/chart/workspace';
+import { api, ApiError } from '@/api/client';
+import { formatQuotePrice, formatQuoteChange, useLiveQuotes } from '@/api/liveQuotes';
 import { useMemo, useRef } from 'react';
 
-interface CandleData extends CandlestickData {
-  time: Time;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume?: number;
+interface CrosshairInfo {
+  candle: CandleData;
+}
+type MainSeries = ISeriesApi<'Candlestick' | 'Bar' | 'Line' | 'Area'>;
+type SymbolSearchResult = { symbol: string; name?: string; exchange?: string };
+type AlertRule = { id: string; symbol: string; type: string; price?: number; upper?: number; rung?: boolean; paused?: boolean; expires?: string };
+type AlertDraft = {
+  symbol: string; price: number; direction: string; upper?: number; period?: number; slow?: number;
+  expires?: string; sessionOnly?: boolean; rearm?: boolean; browser?: boolean;
+};
+
+function subscribeBrowserConnection(listener: () => void) {
+  window.addEventListener('online', listener);
+  window.addEventListener('offline', listener);
+  return () => {
+    window.removeEventListener('online', listener);
+    window.removeEventListener('offline', listener);
+  };
 }
 
-// Fallback mock data for when WS is not available
-const MOCK_CANDLES: CandleData[] = (() => {
-  const data: CandleData[] = [];
-  let basePrice = 2950;
-  const now = Math.floor(Date.now() / 1000);
+function readBrowserConnection() {
+  return navigator.onLine;
+}
 
-  for (let i = 200; i >= 0; i--) {
-    const time = (now - i * 900) as Time; // 15-minute intervals
-    const change = (Math.random() - 0.5) * 20;
-    basePrice = Math.max(2800, basePrice + change);
-    const open = basePrice;
-    const high = open + Math.random() * 15;
-    const low = open - Math.random() * 15;
-    const close = low + Math.random() * (high - low);
-
-    data.push({
-      time,
-      open: Number(open.toFixed(2)),
-      high: Number(high.toFixed(2)),
-      low: Number(low.toFixed(2)),
-      close: Number(close.toFixed(2)),
-      volume: Math.floor(Math.random() * 1000000) + 500000,
-    });
+function alertErrorMessage(error: Error) {
+  if (error instanceof ApiError && error.details && typeof error.details === 'object' && 'detail' in error.details) {
+    const detail = error.details.detail;
+    if (typeof detail === 'string') return detail;
   }
-  return data;
-})();
+  return error.message || 'The alert request failed.';
+}
+
+function candleTimeKey(time: Time): string | number {
+  return typeof time === 'object'
+    ? `${time.year}-${String(time.month).padStart(2, '0')}-${String(time.day).padStart(2, '0')}`
+    : time;
+}
+
+const ALERT_SAVED_MESSAGE = 'Price alert saved';
+
+const IST_DATE = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+});
+const IST_CLOCK = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const IST_CLOCK_SECONDS = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+function formatChartTime(time: Time | null): string {
+  if (time === null) return '—';
+  const key = candleTimeKey(time);
+  if (typeof key === 'number') {
+    const date = new Date(key * 1000);
+    return `${IST_DATE.format(date)}, ${IST_CLOCK.format(date)} IST`;
+  }
+  return IST_DATE.format(new Date(`${key}T00:00:00+05:30`));
+}
+
+function formatAxisTick(time: Time, type: TickMarkType) {
+  const key = candleTimeKey(time);
+  const date = new Date(typeof key === 'number' ? key * 1000 : Date.parse(`${key}T00:00:00+05:30`));
+  if (type === TickMarkType.Time) return IST_CLOCK.format(date);
+  if (type === TickMarkType.TimeWithSeconds) return IST_CLOCK_SECONDS.format(date);
+  const parts = IST_DATE.formatToParts(date);
+  const get = (name: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === name)?.value ?? '';
+  if (type === TickMarkType.Year) return get('year');
+  if (type === TickMarkType.Month) return get('month');
+  return get('day');
+}
+
+function ema(values: number[], period: number): number | null {
+  if (values.length < period) return null;
+  const k = 2 / (period + 1);
+  let value = values.slice(0, period).reduce((sum, v) => sum + v, 0) / period;
+  for (let i = period; i < values.length; i++) {
+    value = values[i] * k + value * (1 - k);
+  }
+  return value;
+}
+
+function rsi(values: number[], period = 14): number | null {
+  if (values.length <= period) return null;
+  let gains = 0;
+  let losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = values[i] - values[i - 1];
+    if (diff >= 0) gains += diff;
+    else losses -= diff;
+  }
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+  for (let i = period + 1; i < values.length; i++) {
+    const diff = values[i] - values[i - 1];
+    avgGain = (avgGain * (period - 1) + Math.max(diff, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-diff, 0)) / period;
+  }
+  if (avgLoss === 0) return 100;
+  const rs = avgGain / avgLoss;
+  return 100 - 100 / (1 + rs);
+}
+
+function computeIndicators(candles: CandleData[]) {
+  const closes = candles.map((c) => c.close);
+  const last = candles[candles.length - 1];
+
+  const recent = candles.slice(-15);
+  const orbHigh = recent.length ? Math.max(...recent.map((c) => c.high)) : null;
+  const orbLow = recent.length ? Math.min(...recent.map((c) => c.low)) : null;
+
+  let vwap: number | null = null;
+  const withVolume = candles.filter((c) => (c.volume ?? 0) > 0);
+  if (withVolume.length > 0) {
+    const pv = withVolume.reduce((sum, c) => sum + ((c.high + c.low + c.close) / 3) * (c.volume ?? 0), 0);
+    const vol = withVolume.reduce((sum, c) => sum + (c.volume ?? 0), 0);
+    vwap = vol > 0 ? pv / vol : null;
+  }
+
+  return {
+    last,
+    orbHigh,
+    orbLow,
+    vwap,
+    rsi: rsi(closes),
+    ema20: ema(closes, 20),
+    ema50: ema(closes, 50),
+    macd: (() => {
+      const fast = ema(closes, 12);
+      const slow = ema(closes, 26);
+      return fast !== null && slow !== null ? fast - slow : null;
+    })(),
+  };
+}
 
 const WATCHLIST_SYMBOLS = [
-  { symbol: 'RELIANCE', name: 'Reliance Industries', ltp: 2980.40, change: 2.15 },
-  { symbol: 'TCS', name: 'Tata Consultancy', ltp: 4120.10, change: 1.85 },
-  { symbol: 'HDFCBANK', name: 'HDFC Bank', ltp: 1742.60, change: 0.95 },
-  { symbol: 'INFY', name: 'Infosys', ltp: 1845.00, change: -0.75 },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank', ltp: 1089.30, change: 1.25 },
-  { symbol: 'SBIN', name: 'State Bank of India', ltp: 825.40, change: 0.45 },
-  { symbol: 'BHARTIARTL', name: 'Bharti Airtel', ltp: 1456.70, change: -0.32 },
-  { symbol: 'ITC', name: 'ITC Ltd', ltp: 468.25, change: 0.18 },
-  { symbol: 'LT', name: 'Larsen & Toubro', ltp: 3456.80, change: 1.67 },
-  { symbol: 'AXISBANK', name: 'Axis Bank', ltp: 1156.90, change: -0.28 },
+  { symbol: 'RELIANCE', name: 'Reliance Industries' },
+  { symbol: 'TCS', name: 'Tata Consultancy' },
+  { symbol: 'HDFCBANK', name: 'HDFC Bank' },
+  { symbol: 'INFY', name: 'Infosys' },
+  { symbol: 'ICICIBANK', name: 'ICICI Bank' },
+  { symbol: 'SBIN', name: 'State Bank of India' },
+  { symbol: 'BHARTIARTL', name: 'Bharti Airtel' },
+  { symbol: 'ITC', name: 'ITC Ltd' },
+  { symbol: 'LT', name: 'Larsen & Toubro' },
+  { symbol: 'AXISBANK', name: 'Axis Bank' },
 ];
 
-const TIMEFRAME_OPTIONS = [
-  { value: '1m', label: '1m' },
-  { value: '5m', label: '5m' },
-  { value: '15m', label: '15m' },
-  { value: '30m', label: '30m' },
-  { value: '1h', label: '1h' },
-  { value: '1D', label: '1D' },
-  { value: '1W', label: '1W' },
+const GROUPS = [
+  { label: 'Minutes', resolutions: ['1m', '3m', '5m', '15m', '30m'] },
+  { label: 'Hours', resolutions: ['1h', '2h', '4h'] },
+  { label: 'Daily and longer', resolutions: ['1d', '1wk', '1mo'] },
 ];
-
-function convertToChartData(candles: unknown[]): CandleData[] {
-  return candles.map((c) => {
-    const candle = c as Record<string, unknown>;
-    return {
-      time: candle.time as Time,
-      open: candle.open as number,
-      high: candle.high as number,
-      low: candle.low as number,
-      close: candle.close as number,
-      volume: candle.volume as number | undefined,
-    };
-  });
+function studyLabels(indicator: Indicator) {
+  switch (indicator.kind) {
+    case 'Bands': return ['Band mid', 'Band upper', 'Band lower'];
+    case 'MACD': return ['MACD', 'MACD signal'];
+    case 'EMA':
+    case 'SMA':
+    case 'RSI': return [`${indicator.kind} ${indicator.period}`];
+    default: return [indicator.kind];
+  }
 }
 
 export function Chart() {
   const wrapperRef = React.useRef<HTMLDivElement>(null);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const chartRef = React.useRef<IChartApi | null>(null);
-  const seriesRef = React.useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const [mainChart, setMainChart] = React.useState<IChartApi | null>(null);
+  const seriesRef = React.useRef<MainSeries | null>(null);
 
-  const [timeframe, setTimeframe] = React.useState('15m');
-  const [symbol, setSymbol] = React.useState('RELIANCE');
-  const [showWatchlist, setShowWatchlist] = React.useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
+  const [workspace, setWorkspace] = React.useState(loadWorkspace);
+  const symbol = normalizeChartSymbol(searchParams.get('symbol') ?? '') || workspace.symbol;
+  const instrument = chartInstrumentKey(symbol);
+  const timeframe = searchParams.has('resolution') ? chartResolution(searchParams.get('resolution')) : workspace.resolution;
+  const { chartType, range, watchlist: showWatchlist } = workspace;
+  const [eventPanel, setEventPanel] = React.useState<{ scope: string; id: string | null } | null>(null);
+  const eventButton = useRef<HTMLButtonElement>(null);
   const [showIndicators, setShowIndicators] = React.useState(false);
-  const [useLiveData, setUseLiveData] = React.useState(true);
-
-  // Use WebSocket hook for live chart data
-  const { candles: wsCandles, isLoading, isConnected } = useChartWS(symbol, timeframe);
-
-  // Use WS data when connected, fallback to mock - memoized to prevent re-renders
-  const chartData = useMemo(() => {
-    if (useLiveData && isConnected && wsCandles.length > 0) {
-      return convertToChartData(wsCandles);
+  const [showAlerts, setShowAlerts] = React.useState(false);
+  const [monitorAlerts, setMonitorAlerts] = React.useState(false);
+  const [showAlertAudit, setShowAlertAudit] = React.useState(false);
+  const [symbolInput, setSymbolInput] = React.useState(symbol);
+  const [crosshair, setCrosshair] = React.useState<CrosshairInfo | null>(null);
+  const drawingPointerStart = useRef<{ x: number; y: number } | null>(null);
+  const [selectedDrawingId, setSelectedDrawingId] = React.useState<string | null>(null);
+  const [movingDrawingPoint, setMovingDrawingPoint] = React.useState<number>();
+  const [activeTool, setActiveTool] = React.useState<DrawKind | 'alert' | null>(null);
+  const [keyboardPoint, setKeyboardPoint] = React.useState<DrawPoint | null>(null);
+  const drawingKeyboardHint = React.useId();
+  const [draft, setDraft] = React.useState<DrawPoint[]>([]);
+  const [annotation, setAnnotation] = React.useState('');
+  const [alertDraft, setAlertDraft] = React.useState<AlertDraft | null>(null);
+  const [priceMenu, setPriceMenu] = React.useState<ChartPriceMenuPosition | null>(null);
+  const alertPriceInputRef = useRef<HTMLInputElement>(null);
+  const alertOpener = useRef<HTMLElement | null>(null);
+  const alertConfirmation = useRef<HTMLDivElement>(null);
+  const [addKind, setAddKind] = React.useState<IndicatorKind>('EMA');
+  const [feedback, setFeedback] = React.useState('');
+  const [replayIndex, setReplayIndex] = React.useState<number | null>(null);
+  const [replayPlaying, setReplayPlaying] = React.useState(false);
+  const [replaySpeed, setReplaySpeed] = React.useState(1);
+  const [showWorkspaceTools, setShowWorkspaceTools] = React.useState(false);
+  const [showLayouts, setShowLayouts] = React.useState(false);
+  const [layoutName, setLayoutName] = React.useState('');
+  const [layouts, setLayouts] = React.useState<{ id: string; name: string; workspace: typeof workspace }[]>(() => {
+    try {
+      const entries: unknown = JSON.parse(localStorage.getItem('stockpulse-react-layouts-v1') || '[]');
+      return Array.isArray(entries) ? entries.flatMap(entry =>
+        entry && typeof entry.id === 'string' && typeof entry.name === 'string' && entry.workspace?.version === 1
+          ? [{ id: entry.id, name: entry.name, workspace: sanitizeWorkspace(entry.workspace) }] : []) : [];
     }
-    return MOCK_CANDLES;
-  }, [useLiveData, isConnected, wsCandles]);
+    catch { return []; }
+  });
+  const [workspaceSaveFailed, setWorkspaceSaveFailed] = React.useState(false);
+  const [layoutSaveFailed, setLayoutSaveFailed] = React.useState(false);
+  const [layoutSaveAttempt, retryLayoutSave] = React.useReducer(count => count + 1, 0);
+  const [layoutFeedback, setLayoutFeedback] = React.useState('');
+  const [selectedLayout, setSelectedLayout] = React.useState('');
+  const [undo, setUndo] = React.useState<Drawing[][]>([]);
+  const [redo, setRedo] = React.useState<Drawing[][]>([]);
+  const [magnet, setMagnet] = React.useState(false);
+  const [compareInput, setCompareInput] = React.useState('');
+  const [paneInput, setPaneInput] = React.useState('');
+  const [paneMessage, setPaneMessage] = React.useState('');
+  const [paneCrosshair] = React.useState(createPaneCrosshair);
+  const [compareSymbol, setCompareSymbol] = React.useState('');
+  const [comparePane, setComparePane] = React.useState(false);
+  const [tradeOverlay, setTradeOverlay] = React.useState(false);
+  const [strategyOverlay, setStrategyOverlay] = React.useState(false);
+  const orders = useOrdersStore(state => state.orders);
+  const positions = usePositionsStore(state => state.positions);
+  const [paperRiskEditor, setPaperRiskEditor] = React.useState<{ scope: string; drawingId?: string } | null>(null);
+  const paperPositions = useMemo(() => positions.filter(position =>
+    chartInstrumentKey(position.symbol) === instrument && position.quantity > 0), [positions, instrument]);
+  const paperPositionById = useMemo(() => new Map(paperPositions.map(position => [position.id, position])), [paperPositions]);
 
-  // Stable chart options so we can re-apply them (forces lightweight-charts to
-  // re-measure its container and redraw after the height resolves).
-  const chartOptions = useMemo(() => {
+  const [contextGroup, setContextGroup] = React.useState('my');
+  const [groupName, setGroupName] = React.useState('');
+  const [contextTab, setContextTab] = React.useState<'watchlist' | 'details' | 'news' | 'fundamentals'>('watchlist');
+  const symbolInputRef = useRef<HTMLInputElement>(null);
+  const setShowWatchlist = (watchlist: boolean) => setWorkspace(previous => ({ ...previous, watchlist }));
+  const scope = `${symbol}:${timeframe}`;
+  const eventPanelOpen = eventPanel?.scope === scope;
+  const resolution = timeframe;
+  const paneSymbols = useMemo(() => sanitizePaneSymbols(workspace.paneSymbols), [workspace.paneSymbols]);
+  const multiPane = workspace.pricePaneLayout === 'multi';
+  const companionSymbols = multiPane && replayIndex === null
+    ? paneSymbols.filter(ticker => chartInstrumentKey(ticker) !== instrument)
+    : [];
+
+  const persistWorkspace = React.useCallback(() => {
+    try {
+      localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
+      setWorkspaceSaveFailed(false);
+    } catch {
+      setWorkspaceSaveFailed(true);
+    }
+  }, [workspace]);
+  React.useLayoutEffect(persistWorkspace, [persistWorkspace]);
+  React.useEffect(() => {
+    setSymbolInput(symbol);
+    setWorkspace(previous => previous.symbol === symbol && previous.resolution === timeframe ? previous : { ...previous, symbol, resolution: timeframe });
+    setCrosshair(null);
+    setDraft([]);
+    setActiveTool(null);
+    setFeedback('');
+    setPriceMenu(null);
+    alertOpener.current = null;
+    setAlertDraft(null);
+    setReplayIndex(null);
+    setReplayPlaying(false);
+  }, [symbol, timeframe]);
+
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [searchIndex, setSearchIndex] = React.useState(-1);
+  const symbolResultsId = React.useId();
+  const chooseSymbol = symbolInput.trim().toUpperCase();
+  const searching = chooseSymbol.length >= 2 && chooseSymbol !== symbol;
+  const symbolQuery = useQuery({
+    queryKey: ['chart-symbol-search', chooseSymbol],
+    enabled: searchOpen && searching,
+    queryFn: ({ signal }) => api.get<{ results?: SymbolSearchResult[]; stocks?: SymbolSearchResult[] } | SymbolSearchResult[]>(
+      '/stocks/search', { params: { query: chooseSymbol }, signal },
+    ),
+    staleTime: 30000,
+    retry: false,
+  });
+  const searchResults = searching
+    ? Array.isArray(symbolQuery.data) ? symbolQuery.data : symbolQuery.data?.results ?? symbolQuery.data?.stocks ?? []
+    : [];
+  const recentResults: SymbolSearchResult[] = workspace.recent
+    .filter(ticker => (!searching || ticker.includes(chooseSymbol)) && !searchResults.some(item => item.symbol === ticker))
+    .map(ticker => ({ symbol: ticker }));
+  const suggestions = [...new Map([...searchResults, ...recentResults].map(item => [item.symbol, item])).values()]
+    .filter(item => chartInstrumentKey(item.symbol) !== instrument).slice(0, 8);
+  const activeSuggestion = searchOpen ? suggestions[searchIndex] : undefined;
+
+  const alertQuery = useQuery({
+    queryKey: ['chart-alert-rules'],
+    queryFn: ({ signal }) => api.get<{ rules: AlertRule[] }>('/alerts/rules', { signal }),
+    refetchInterval: query => query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 15000,
+    retry: false,
+  });
+  const saveAlert = useMutation({
+    mutationFn: (rule: NonNullable<typeof alertDraft>) => api.post<{ rule: AlertRule }>('/alerts/rules', {
+      symbol: rule.symbol, price: rule.direction.startsWith('ma_') ? undefined : rule.price, type: rule.direction,
+      upper: rule.upper, period: rule.period ?? 14, slow_period: rule.slow ?? 21,
+      expires: rule.expires || undefined, session_only: rule.sessionOnly ?? true,
+      rearm: rule.rearm ?? false, browser_notifications: rule.browser ?? false,
+    }),
+    onSuccess: ({ rule }) => {
+      queryClient.setQueryData<{ rules: AlertRule[] }>(['chart-alert-rules'], prior => ({
+        rules: [...(prior?.rules ?? []).filter(item => item.id !== rule.id), rule],
+      }));
+      setAlertDraft(null);
+      setFeedback(ALERT_SAVED_MESSAGE);
+      void queryClient.invalidateQueries({ queryKey: ['chart-alert-rules'] });
+    },
+  });
+  const deleteAlert = useMutation({
+    mutationFn: (id: string) => api.delete(`/alerts/rules/${encodeURIComponent(id)}`),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['chart-alert-rules'] }); },
+  });
+  const checkAlerts = useMutation({
+    mutationFn: () => api.post<{ rang: { message: string; browser_notifications?: boolean }[] }>('/alerts/check'),
+    onSuccess: result => {
+      setFeedback(result.rang.length ? result.rang.map(item => item.message).join(' · ') : 'No alerts triggered');
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        for (const item of result.rang.filter(item => item.browser_notifications)) {
+          try { new Notification('StockPulse price alert', { body: item.message }); } catch { /* In-app feedback is still visible. */ }
+        }
+      }
+      void queryClient.invalidateQueries({ queryKey: ['chart-alert-rules'] });
+    },
+  });
+  const alertCheckRef = useRef(checkAlerts);
+  alertCheckRef.current = checkAlerts;
+  React.useEffect(() => {
+    if (!monitorAlerts || replayIndex !== null) return;
+    const timer = window.setInterval(() => {
+      const current = alertCheckRef.current;
+      if (!document.hidden && !current.isPending && !(current.error instanceof ApiError && current.error.status === 401)) {
+        current.mutate();
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [monitorAlerts, replayIndex !== null]);
+  const alertAudit = useQuery({
+    queryKey: ['chart-alert-audit'], enabled: showAlerts && showAlertAudit,
+    queryFn: ({ signal }) => api.get<{ events: { event: string; id: string; symbol: string; time: string }[] }>('/alerts/rules/audit', { signal }),
+    refetchInterval: 15000,
+  });
+  const pauseAlert = useMutation({
+    mutationFn: (rule: AlertRule) => api.patch(`/alerts/rules/${encodeURIComponent(rule.id)}`, { paused: !rule.paused }),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['chart-alert-rules'] }); },
+  });
+  const alertError = saveAlert.error || deleteAlert.error || pauseAlert.error || checkAlerts.error || alertQuery.error;
+  const alertsNeedKey = [saveAlert.error, deleteAlert.error, pauseAlert.error, checkAlerts.error, alertQuery.error, alertAudit.error]
+    .some(error => error instanceof ApiError && error.status === 401);
+  const activeAlerts = (alertQuery.data?.rules ?? []).filter(rule => rule.symbol.replace(/\.NS$/, '') === symbol.replace(/\.NS$/, ''));
+  const details = useQuery({
+    queryKey: ['chart-details', symbol], enabled: showWatchlist && (contextTab === 'details' || contextTab === 'fundamentals'),
+    queryFn: ({ signal }) => api.get<{ name?: string; sector?: string; marketCap?: number; pe?: number; roe?: number }>(`/stocks/${encodeURIComponent(symbol)}`, { signal }),
+  });
+  const loadEvents = workspace.eventMarkers || eventPanelOpen;
+  const news = useQuery({
+    queryKey: ['chart-news', instrument],
+    enabled: loadEvents || (showWatchlist && contextTab === 'news'),
+    queryFn: ({ signal }) => api.get<{ news: ChartNewsItem[] }>(`/news/${encodeURIComponent(instrument)}`, { signal }),
+    staleTime: 300_000,
+  });
+  const announcements = useQuery({
+    queryKey: ['chart-corporate-announcements'],
+    enabled: loadEvents,
+    queryFn: ({ signal }) => api.get<{ announcements: CorporateAnnouncement[] }>('/downstox/announcements', { signal }),
+    staleTime: 300_000,
+  });
+
+  const pendingHistoryRefresh = useRef<{ instrument: string; resolution: typeof resolution } | null>(null);
+  const history = useQuery(chartHistoryOptions(symbol, resolution, () => {
+    const pending = pendingHistoryRefresh.current;
+    if (pending?.instrument !== instrument || pending.resolution !== resolution) return;
+    return () => {
+      if (pendingHistoryRefresh.current === pending) pendingHistoryRefresh.current = null;
+    };
+  }));
+  const watchlistQuery = useQuery({
+    queryKey: ['chart-personal-watchlist'],
+    enabled: showWatchlist && contextTab === 'watchlist' && contextGroup === 'my',
+    queryFn: ({ signal }) => api.get<{ watchlist: { symbol: string; name?: string }[] }>('/watchlist', { signal }),
+    staleTime: 30000,
+    retry: false,
+  });
+  const chartPortfolio = useLivePortfolio(showWatchlist && contextTab === 'watchlist' && contextGroup === 'portfolio');
+  const customGroup = workspace.groups.find(group => group.id === contextGroup);
+  const watchRows = contextGroup === 'quick' || contextGroup === 'intraday' ? WATCHLIST_SYMBOLS
+    : contextGroup === 'portfolio' ? chartPortfolio.data?.holdings ?? []
+      : customGroup ? customGroup.symbols.map(ticker => ({ symbol: ticker, name: ticker }))
+        : watchlistQuery.data?.watchlist ?? [];
+  const quotes = useLiveQuotes([instrument], true);
+  const contextQuotes = useLiveQuotes([
+    ...companionSymbols,
+    ...(showWatchlist && contextTab === 'watchlist' ? watchRows.map(row => row.symbol) : []),
+  ].map(chartInstrumentKey));
+  const removeWatch = useMutation({
+    mutationFn: (ticker: string) => api.delete(`/watchlist/${encodeURIComponent(ticker)}`),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['chart-personal-watchlist'] }); },
+  });
+  const comparisonInstrument = chartInstrumentKey(compareSymbol);
+  const compareHistory = useQuery({
+    ...chartHistoryOptions(compareSymbol, resolution),
+    enabled: Boolean(comparisonInstrument) && comparisonInstrument !== instrument,
+  });
+  const quote = quotes.data?.[instrument];
+  const lastReconnect = useRef(0);
+  React.useEffect(() => {
+    if (!quotes.streaming || quotes.reconnectVersion === lastReconnect.current) return;
+    lastReconnect.current = quotes.reconnectVersion;
+    if (quotes.reconnectVersion === 0) return;
+
+    pendingHistoryRefresh.current = { instrument, resolution };
+    void queryClient.invalidateQueries({ queryKey: chartHistoryOptions(instrument, resolution).queryKey, exact: true });
+  }, [quotes.reconnectVersion, quotes.streaming, queryClient, instrument, resolution]);
+  const historyBars = useMemo(() => history.data?.candles ?? [], [history.data]);
+  const replaying = replayIndex !== null;
+  const chartData = useMemo(() => replayIndex === null ? historyBars : historyBars.slice(0, replayIndex + 1), [historyBars, replayIndex]);
+  React.useEffect(() => {
+    if (replayIndex === null || !replayPlaying) return;
+    if (replayIndex >= historyBars.length - 1) { setReplayPlaying(false); return; }
+    const timer = window.setTimeout(() => setReplayIndex(index => index === null ? null : index + 1), 1000 / replaySpeed);
+    return () => window.clearTimeout(timer);
+  }, [historyBars.length, replayIndex, replayPlaying, replaySpeed]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('stockpulse-react-layouts-v1', JSON.stringify(layouts));
+      setLayoutSaveFailed(false);
+    } catch {
+      setLayoutSaveFailed(true);
+    }
+  }, [layouts, layoutSaveAttempt]);
+  const isLoading = history.isPending;
+  const [clock, setClock] = React.useState(Date.now);
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const sessionDay = exchangeDate(clock);
+  const exchangeSchedule = useQuery(exchangeScheduleOptions(sessionDay));
+  const exchange = history.data?.exchange;
+  const sessionState = exchangeSessionState(exchangeSchedule.data, exchange, clock);
+  const receivedAt = quote?.receivedAt;
+  const tradeTime = Date.parse(quote?.tradeTimestamp ?? '');
+  const online = React.useSyncExternalStore(subscribeBrowserConnection, readBrowserConnection, () => true);
+  const connectionState = !online ? 'Offline'
+    : quotes.streaming ? 'Streaming'
+    : quotes.isError ? 'Reconnecting'
+    : quotes.isPending ? 'Connecting' : 'Polling';
+  const feedState = replaying ? 'Historical replay' : quoteDisplayState(quote, clock, sessionState, quotes.isError);
+  const currentQuote = feedState === 'Current quote';
+
+  const eventMarkers = useMemo(() => {
+    const events = collectChartEvents(instrument, history.data?.exchange, news.data?.news ?? [],
+      announcements.data?.announcements ?? [], Date.now());
+    return buildChartEventMarkers(chartData, resolution, events);
+  }, [instrument, history.data?.exchange, news.data, announcements.data, chartData, resolution]);
+  const selectedEventMarker = eventPanelOpen && eventPanel.id
+    ? eventMarkers.find(marker => marker.id === eventPanel.id)
+    : undefined;
+  const closeEvents = () => {
+    setEventPanel(null);
+    eventButton.current?.focus({ preventScroll: true });
+  };
+
+  const indicators = useMemo(() => computeIndicators(chartData), [chartData]);
+  const studies = useMemo(() => workspace.indicators
+    .filter(indicator => indicator.visible)
+    .map(indicator => {
+      const series = indicatorData(chartData, indicator);
+      const labels = studyLabels(indicator);
+      const values = series.map((points, index) => ({
+        label: labels[index],
+        byTime: new Map(points.map(point => [candleTimeKey(point.time), point.value])),
+      }));
+      return { indicator, series, values };
+    }), [chartData, workspace.indicators]);
+  const oscillators = studies.filter(({ indicator }) => indicator.kind === 'RSI' || indicator.kind === 'MACD');
+  const liveBarRef = useRef<CandleData | null>(null);
+  const [liveLegend, setLiveLegend] = React.useState<{ history: CandleData[]; bar: CandleData } | null>(null);
+  const currentScopeRef = useRef(scope);
+  currentScopeRef.current = scope;
+  const syncingRef = useRef(false);
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const chartDataRef = useRef(chartData);
+  chartDataRef.current = chartData;
+
+  const terminalTheme = useAppStore(state => state.theme);
+  const chartTheme = workspace.theme === 'dark' || workspace.theme === 'light' ? workspace.theme : terminalTheme === 'light' ? 'light' : 'dark';
+  const palette = chartPalette(chartTheme);
+  const studyColors: Record<IndicatorKind, string> = {
+    EMA: palette.primary, SMA: palette.warning, VWAP: palette.info, RSI: palette.rising,
+    MACD: palette.falling, Bands: palette.info, Volume: palette.secondary,
+  };
+  const chartOptions = useMemo<DeepPartial<ChartOptions>>(() => {
     return {
       layout: {
-        background: { type: 'solid' as const, color: '#020617' },
-        textColor: '#F8FAFC',
+        background: { type: ColorType.Solid, color: palette.surface },
+        textColor: palette.secondary,
         fontSize: 11,
-        fontFamily: '"Fira Code", "Fira Sans", monospace',
+        fontFamily: '"IBM Plex Mono", monospace',
       },
       grid: {
-        vertLines: { color: '#1A1E2F', style: 0, visible: true },
-        horzLines: { color: '#1A1E2F', style: 0, visible: true },
+        vertLines: { color: palette.grid, style: 0, visible: true },
+        horzLines: { color: palette.grid, style: 0, visible: true },
       },
       crosshair: {
         mode: 1,
-        vertLine: { color: '#334155', width: 1, style: 2, visible: true, labelVisible: true, labelBackgroundColor: '#1A1E2F' },
-        horzLine: { color: '#334155', width: 1, style: 2, visible: true, labelVisible: true, labelBackgroundColor: '#1A1E2F' },
+        vertLine: { color: palette.outline, width: 1, style: 2, visible: true, labelVisible: true, labelBackgroundColor: palette.divider },
+        horzLine: { color: palette.outline, width: 1, style: 2, visible: true, labelVisible: true, labelBackgroundColor: palette.divider },
       },
       rightPriceScale: {
-        borderColor: '#1A1E2F',
+        borderColor: palette.divider,
         scaleMargins: { top: 0.12, bottom: 0.12 },
         autoScale: true,
-        mode: 0,
+        mode: PriceScaleMode.Normal,
         invertScale: false,
         alignLabels: false,
         borderVisible: false,
         ticksVisible: true,
         visible: true,
       },
-      autoSize: true,
+      autoSize: false,
+      localization: { timeFormatter: formatChartTime },
       timeScale: {
-        borderColor: '#1A1E2F',
+        tickMarkFormatter: formatAxisTick,
+        borderColor: palette.divider,
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 12,
@@ -168,10 +623,7 @@ export function Chart() {
         ticksVisible: true,
         visible: true,
         shiftVisibleRangeOnNewBar: true,
-        allowShiftVisibleRangeOnWhitespaceReplacement: true,
-        uniformDistribution: true,
         minimumHeight: 0,
-        allowBoldLabels: true,
       },
       handleScale: {
         axisPressedMouseMove: true,
@@ -185,99 +637,734 @@ export function Chart() {
         horzTouchDrag: true,
         vertTouchDrag: true,
       },
-    } as ChartOptions;
-  }, []);
+    };
+  }, [palette]);
 
-  const initializeChart = React.useCallback(() => {
-    if (!containerRef.current || chartRef.current) return;
-
-    const chart = createChart(containerRef.current, chartOptions);
-    chartRef.current = chart;
-
-    const series = chart.addCandlestickSeries({
-      upColor: '#22C55E',
-      downColor: '#EF4444',
-      borderVisible: false,
-      wickUpColor: '#22C55E',
-      wickDownColor: '#EF4444',
+  React.useEffect(() => {
+    mainChart?.priceScale('right').applyOptions({
+      mode: workspace.priceScale === 'logarithmic' ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
     });
-    seriesRef.current = series;
-  }, [chartOptions]);
+  }, [mainChart, workspace.priceScale]);
 
-  const cleanupChart = React.useCallback(() => {
-    if (chartRef.current) {
-      chartRef.current.remove();
+  const chartAppearance = useRef({ chartOptions, palette });
+  chartAppearance.current = { chartOptions, palette };
+
+  const fittedScope = useRef('');
+  const displayedHistory = useRef<CandleData[]>([]);
+  const updateMain = (series: MainSeries, bar: CandleData) => {
+    const type = series.seriesType();
+    series.update(type === 'Line' || type === 'Area' ? { time: bar.time, value: bar.close } : bar);
+  };
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const { chartOptions: initialOptions } = chartAppearance.current;
+    const chart = createChart(container, initialOptions);
+    chartRef.current = chart;
+    setMainChart(chart);
+    const resize = () => {
+      if (container.clientWidth > 0 && container.clientHeight > 0) {
+        chart.resize(container.clientWidth, container.clientHeight);
+      }
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(container);
+    document.addEventListener('fullscreenchange', resize);
+    resize();
+
+    const unsubscribePane = paneCrosshair.subscribe((time, source) => {
+      if (source === 'main') return;
+      const series = seriesRef.current;
+      const candle = time === undefined ? undefined : chartDataRef.current.find(bar => candleTimeKey(bar.time) === candleTimeKey(time));
+      if (series && candle && time !== undefined) chart.setCrosshairPosition(candle.close, time, series);
+      else chart.clearCrosshairPosition();
+      setCrosshair(candle ? { candle } : null);
+    });
+
+    chart.subscribeCrosshairMove(({ time }) => {
+      paneCrosshair.publish(time, 'main');
+      const live = liveBarRef.current;
+      const candle = time === undefined ? undefined : live && candleTimeKey(live.time) === candleTimeKey(time)
+        ? live : chartDataRef.current.find(bar => candleTimeKey(bar.time) === candleTimeKey(time));
+      setCrosshair(candle ? { candle } : null);
+    });
+    chart.timeScale().subscribeVisibleLogicalRangeChange(visible => {
+      const key = currentScopeRef.current;
+      if (!visible || syncingRef.current || fittedScope.current !== key) return;
+      setWorkspace(previous => ({ ...previous, visible: { ...previous.visible, [key]: visible } }));
+    });
+    return () => {
+      unsubscribePane();
+      observer.disconnect();
+      document.removeEventListener('fullscreenchange', resize);
+      chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
+      fittedScope.current = '';
+    };
+  }, [paneCrosshair]);
+
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    if (seriesRef.current) chart.removeSeries(seriesRef.current);
+    fittedScope.current = '';
+    const { palette } = chartAppearance.current;
+    const options = { upColor: palette.rising, downColor: palette.falling };
+    if (chartType === 'bars') seriesRef.current = chart.addBarSeries(options);
+    else if (chartType === 'line') seriesRef.current = chart.addLineSeries({ color: palette.primary });
+    else if (chartType === 'area') seriesRef.current = chart.addAreaSeries({ lineColor: palette.primary, topColor: `${palette.primary}66`, bottomColor: `${palette.primary}00` });
+    else seriesRef.current = chart.addCandlestickSeries({ ...options, borderVisible: false, wickUpColor: palette.rising, wickDownColor: palette.falling });
+  }, [chartType, paneCrosshair]);
+
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    const series = seriesRef.current;
+    if (!chart || !series) return;
+    chart.applyOptions({
+      layout: chartOptions.layout,
+      grid: chartOptions.grid,
+      crosshair: chartOptions.crosshair,
+      rightPriceScale: { borderColor: palette.divider },
+      timeScale: { borderColor: palette.divider },
+    });
+    switch (series.seriesType()) {
+      case 'Candlestick':
+        series.applyOptions({ upColor: palette.rising, downColor: palette.falling, wickUpColor: palette.rising, wickDownColor: palette.falling });
+        break;
+      case 'Bar':
+        series.applyOptions({ upColor: palette.rising, downColor: palette.falling });
+        break;
+      case 'Line':
+        series.applyOptions({ color: palette.primary });
+        break;
+      case 'Area':
+        series.applyOptions({ lineColor: palette.primary, topColor: `${palette.primary}66`, bottomColor: `${palette.primary}00` });
+        break;
+    }
+  }, [chartOptions, chartType, palette]);
+
+  React.useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    syncingRef.current = true;
+    try {
+      const scale = chartRef.current?.timeScale();
+      const logicalRange = scale?.getVisibleLogicalRange();
+      const scrolledBack = fittedScope.current === scope && logicalRange && (series.barsInLogicalRange(logicalRange)?.barsAfter ?? 0) > 0;
+      const preservedRange = scrolledBack && logicalRange
+        ? reconcileVisibleRange(displayedHistory.current, chartData, logicalRange)
+        : undefined;
+      liveBarRef.current = null;
+      const type = series.seriesType();
+      series.setData(type === 'Line' || type === 'Area' ? chartData.map(bar => ({ time: bar.time, value: bar.close })) : chartData);
+      if (chartData.length && fittedScope.current !== scope) {
+        const saved = workspaceRef.current.visible[scope];
+        if (saved && Number.isFinite(saved.from) && Number.isFinite(saved.to) && saved.to > saved.from && saved.to >= 0 && saved.from < chartData.length) {
+          scale?.setVisibleLogicalRange({ from: Math.max(0, saved.from), to: Math.min(chartData.length + 12, saved.to) });
+        } else if (range && chartData.length > range) {
+          scale?.setVisibleLogicalRange({ from: chartData.length - range, to: chartData.length - 1 });
+        } else scale?.fitContent();
+        fittedScope.current = scope;
+      } else if (preservedRange && chartData.length) {
+        scale?.setVisibleLogicalRange(preservedRange);
+      }
+      displayedHistory.current = chartData;
+    } finally {
+      syncingRef.current = false;
+    }
+  }, [chartData, chartType, scope, range]);
+
+  React.useEffect(() => {
+    const series = seriesRef.current;
+    const last = liveBarRef.current ?? chartData.at(-1);
+    const exchange = history.data?.exchange;
+    if (replaying || !series || !quote || !last || !exchange) return;
+    const time = quoteBucket(quote.tradeTimestamp, timeframe, exchange, exchangeSchedule.data, last.time, Date.now());
+    const live = time === undefined ? undefined : applyQuoteToBar(last, time, quote.price);
+    if (!live || live === liveBarRef.current) return;
+    liveBarRef.current = live;
+    updateMain(series, live);
+    setLiveLegend({ history: chartData, bar: live });
+  }, [chartData, chartType, chartOptions, quote, timeframe, replaying, history.data?.exchange, exchangeSchedule.data]);
+
+  const livePriceLine = useRef<IPriceLine | null>(null);
+  const livePrice = quote?.price;
+  const showLivePrice = !replaying && workspace.priceLine && livePrice !== undefined;
+  React.useEffect(() => {
+    const series = seriesRef.current;
+    if (!showLivePrice || !series) return;
+    const line = series.createPriceLine({
+      price: 0, lineWidth: 1, lineStyle: 2, axisLabelVisible: false, lineVisible: false, title: 'LTP',
+    });
+    livePriceLine.current = line;
+    return () => {
+      livePriceLine.current = null;
+      if (seriesRef.current === series) series.removePriceLine(line);
+    };
+  }, [showLivePrice, chartType]);
+
+  React.useEffect(() => {
+    if (livePrice !== undefined) livePriceLine.current?.applyOptions({ price: livePrice, color: palette.info, axisLabelVisible: true, lineVisible: true });
+  }, [livePrice, showLivePrice, chartType, palette.info]);
+
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const registry: ISeriesApi<'Line' | 'Histogram'>[] = [];
+    for (const { indicator, series: studySeries } of studies) {
+      if (indicator.kind === 'RSI' || indicator.kind === 'MACD') continue;
+      const pane = indicator.kind === 'Volume';
+      studySeries.forEach((points, index) => {
+        const options = { color: indicator.color, priceScaleId: pane ? indicator.id : 'right', priceLineVisible: false, lastValueVisible: false };
+        const series = indicator.kind === 'Volume' ? chart.addHistogramSeries(options) : chart.addLineSeries({ ...options, lineWidth: 1, lineStyle: index ? 2 : 0 });
+        series.setData(indicator.kind === 'Volume' ? points.map((point, barIndex) => ({
+          ...point, color: `${chartData[barIndex].close >= chartData[barIndex].open ? palette.rising : palette.falling}CC`,
+        })) : points);
+        if (pane) series.priceScale().applyOptions({ scaleMargins: { top: 0.78, bottom: 0.02 } });
+        registry.push(series);
+      });
+    }
+    return () => {
+      if (chartRef.current === chart) for (const series of registry) chart.removeSeries(series);
+    };
+  }, [chartData, chartType, chartOptions, studies, palette]);
+
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    const bars = compareHistory.data?.candles;
+    if (!chart || !bars?.length || !chartData.length || replaying || comparePane || comparisonInstrument === instrument) return;
+    const mainTimes = new Set(chartData.map(bar => candleTimeKey(bar.time)));
+    const overlap = bars.filter(bar => mainTimes.has(candleTimeKey(bar.time)));
+    const start = overlap.at(0)?.close;
+    if (!start) return;
+    const comparison = chart.addLineSeries({
+      color: palette.warning, title: compareSymbol, priceScaleId: 'left', priceLineVisible: false,
+      priceFormat: { type: 'custom', minMove: 0.01, formatter: (value: number) => `${value.toFixed(2)}%` },
+    });
+    comparison.setData(overlap.map(bar => ({ time: bar.time, value: (bar.close / start - 1) * 100 })));
+    chart.priceScale('left').applyOptions({ visible: true });
+    return () => {
+      if (chartRef.current !== chart) return;
+      chart.removeSeries(comparison);
+      chart.priceScale('left').applyOptions({ visible: false });
+    };
+  }, [compareHistory.data, chartData, comparisonInstrument, instrument, compareSymbol, chartType, chartOptions, replaying, comparePane]);
+
+  React.useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    const markers: SeriesMarker<Time>[] = workspace.eventMarkers ? eventMarkers.map(marker => ({
+      id: marker.id,
+      time: marker.time,
+      position: 'belowBar',
+      shape: marker.events.some(event => event.kind === 'filing') ? 'square' : 'circle',
+      color: marker.events.some(event => event.kind === 'filing') ? palette.warning : palette.info,
+      text: marker.events.length > 1 ? `${marker.events.length} events` : marker.events[0].kind === 'filing' ? 'Filing' : 'News',
+    })) : [];
+    const lines: ReturnType<MainSeries['createPriceLine']>[] = [];
+    const sameSymbol = (ticker: string) => ticker.toUpperCase().replace(/\.NS$/, '') === symbol.replace(/\.NS$/, '');
+    if (tradeOverlay && !replaying) {
+      const millis = (bar: CandleData) => typeof bar.time === 'number' ? bar.time * 1000 : Date.parse(String(bar.time) + 'T09:15:00+05:30');
+      const interval = RESOLUTIONS[resolution].minutes * 60000 || 86400000;
+      for (const order of orders.filter(order => sameSymbol(order.symbol) && order.filledQuantity > 0)) {
+        const bar = chartData.find(candle => order.timestamp >= millis(candle) && order.timestamp < millis(candle) + interval);
+        if (!bar) continue;
+        markers.push({ time: bar.time, position: order.side === 'BUY' ? 'belowBar' : 'aboveBar',
+          shape: order.side === 'BUY' ? 'arrowUp' : 'arrowDown', color: order.side === 'BUY' ? palette.rising : palette.falling,
+          text: `Paper ${order.side} ${order.filledQuantity}` });
+      }
+      for (const position of positions.filter(position => sameSymbol(position.symbol))) {
+        lines.push(series.createPriceLine({ price: position.entryPrice, color: palette.primary, lineWidth: 1, lineStyle: 2, title: `Paper ${position.type} ${position.quantity}` }));
+      }
+    }
+    if (strategyOverlay && chartData.length && [1, 3, 5, 15].includes(RESOLUTIONS[resolution].minutes)) {
+      const last = chartData.at(-1);
+      if (last && typeof last.time === 'number') {
+        const lastDay = exchangeDate(last.time * 1000);
+        const start = Date.parse(lastDay + 'T09:15:00+05:30') / 1000;
+        const end = start + 15 * 60;
+        const duration = RESOLUTIONS[resolution].minutes * 60;
+        const opening = chartData.filter(bar => typeof bar.time === 'number' && bar.time >= start && bar.time < end);
+        if (opening.length === 900 / duration && last.time >= end) {
+          const high = Math.max(...opening.map(bar => bar.high));
+          const low = Math.min(...opening.map(bar => bar.low));
+          lines.push(series.createPriceLine({ price: high, color: palette.info, lineWidth: 1, title: 'ORB high' }));
+          lines.push(series.createPriceLine({ price: low, color: palette.falling, lineWidth: 1, title: 'ORB low' }));
+          const breakout = chartData.find(bar => typeof bar.time === 'number' && bar.time >= end && (bar.close > high || bar.close < low));
+          if (breakout) markers.push({ time: breakout.time, position: 'aboveBar', shape: 'circle', color: palette.info, text: 'ORB break' });
+        }
+      }
+    }
+    series.setMarkers(markers.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+    return () => {
+      if (seriesRef.current !== series) return;
+      series.setMarkers([]);
+      lines.forEach(line => series.removePriceLine(line));
+    };
+  }, [chartData, chartType, chartOptions, symbol, resolution, tradeOverlay, strategyOverlay, orders, positions, replaying, workspace.eventMarkers, eventMarkers, palette]);
+
+  const drawingPrimitives = useRef(new Map<string, ReturnType<typeof drawingPrimitive>>());
+  const drawingKey = drawingSymbolKey(symbol);
+  const drawings = useMemo(
+    () => workspace.drawings.filter(drawing => drawingSymbolKey(drawing.symbol) === drawingKey),
+    [drawingKey, workspace.drawings],
+  );
+  const replaceDrawings = React.useCallback((next: Drawing[]) => {
+    setUndo(previous => [...previous.slice(-29), workspace.drawings]);
+    setRedo([]);
+    setWorkspace(previous => ({ ...previous, drawings: next }));
+  }, [workspace.drawings]);
+
+  const linkedPositionRequest = searchParams.get('paperRisk');
+  const editedPaperDrawing = paperRiskEditor?.drawingId ? drawings.find(drawing => drawing.id === paperRiskEditor.drawingId) : undefined;
+
+  const openPaperRisk = (drawingId?: string) => {
+    setActiveTool(null);
+    setMovingDrawingPoint(undefined);
+    setDrawSheetOpen(false);
+    setPaperRiskEditor({ scope, drawingId });
+  };
+
+  const closePaperRisk = () => {
+    setPaperRiskEditor(null);
+    if (linkedPositionRequest) {
+      const params = new URLSearchParams(searchParams);
+      params.delete('paperRisk');
+      setSearchParams(params, { replace: true });
+    }
+  };
+
+  const savePaperRisk = (position: Position, target: number, stop: number) => {
+    const last = chartData.at(-1);
+    if (replaying || !last || !calculatePaperRisk(position, target, stop)) return;
+    if (paperRiskEditor?.drawingId && (!editedPaperDrawing || editedPaperDrawing.locked)) return;
+    const timestamp = new Date().toISOString();
+    const nextCandleIndex = chartData.findIndex(bar => drawingTimeMilliseconds(bar.time) > position.timestamp);
+    const entryCandle = nextCandleIndex < 0 ? last : chartData[Math.max(0, nextCandleIndex - 1)];
+    const points = [
+      { time: editedPaperDrawing?.points[0].time ?? entryCandle.time, price: position.entryPrice },
+      { time: editedPaperDrawing?.points[1].time ?? last.time, price: target },
+      { time: editedPaperDrawing?.points[2].time ?? last.time, price: stop },
+    ];
+    const drawing: Drawing = {
+      id: crypto.randomUUID(), kind: 'measure', symbol, resolution: timeframe,
+      color: palette.primary, visible: true, locked: false, createdAt: timestamp, ...editedPaperDrawing,
+      points, paperPositionId: position.id, updatedAt: timestamp,
+    };
+    replaceDrawings(editedPaperDrawing
+      ? workspace.drawings.map(item => item.id === editedPaperDrawing.id ? drawing : item)
+      : [...workspace.drawings, drawing]);
+    closePaperRisk();
+    setSelectedDrawingId(drawing.id);
+    setFeedback('Paper measurement saved');
+  };
+
+  const selectedDrawing = activeTool ? undefined : drawings.find(drawing => drawing.visible && drawing.id === selectedDrawingId);
+
+  const selectedPaperPosition = selectedDrawing?.paperPositionId ? paperPositionById.get(selectedDrawing.paperPositionId) : undefined;
+  const selectedRisk = selectedDrawing && selectedPaperPosition && !replaying
+    ? calculatePaperRisk(selectedPaperPosition, selectedDrawing.points[1].price, selectedDrawing.points[2].price)
+    : null;
+
+  React.useEffect(() => {
+    if (!selectedDrawing) setSelectedDrawingId(null);
+    if (!selectedDrawing || selectedDrawing.locked) setMovingDrawingPoint(undefined);
+  }, [selectedDrawing]);
+
+  React.useEffect(() => {
+    setSelectedDrawingId(null);
+    setMovingDrawingPoint(undefined);
+  }, [symbol, timeframe, activeTool]);
+
+  React.useEffect(() => {
+    const main = seriesRef.current;
+    const chart = chartRef.current;
+    if (!main || !chart) return;
+    const priceLines: ReturnType<MainSeries['createPriceLine']>[] = [];
+    const primitives = new Map<string, ReturnType<typeof drawingPrimitive>>();
+    const projectTime = drawingTimeline(chartData, timeframe);
+    const timeScale = chart.timeScale();
+    for (const drawing of drawings.filter(item => item.visible)) {
+      if (drawing.kind === 'horizontal') {
+        priceLines.push(main.createPriceLine({ price: drawing.points[0].price, color: drawing.color, lineWidth: 1, title: 'Drawing' }));
+      }
+      const paperPosition = drawing.paperPositionId ? paperPositionById.get(drawing.paperPositionId) : undefined;
+      if (drawing.paperPositionId && (replaying || !paperPosition)) continue;
+      const plotted = paperPosition ? {
+        ...drawing, points: drawing.points.map((point, index) => index === 0 ? { ...point, price: paperPosition.entryPrice } : point),
+      } : drawing;
+      const measurement = paperPosition ? calculatePaperRisk(paperPosition, drawing.points[1].price, drawing.points[2].price) : null;
+      const paperRiskLabel = paperPosition ? measurement
+        ? `Paper ${paperPosition.type} · Risk ${formatQuotePrice(measurement.risk)} · Reward ${formatQuotePrice(measurement.reward)} · R/R ${measurement.rewardToRisk.toFixed(2)}:1`
+        : `Paper ${paperPosition.type} · Check target and stop` : undefined;
+      const primitive = drawingPrimitive(chart, main, plotted, time => projectTime(time, value => timeScale.timeToCoordinate(value)),
+        drawing.id === selectedDrawing?.id, drawing.id === selectedDrawing?.id ? movingDrawingPoint : undefined, paperRiskLabel, palette.text);
+      main.attachPrimitive(primitive);
+      primitives.set(drawing.id, primitive);
+    }
+    drawingPrimitives.current = primitives;
+    return () => {
+      drawingPrimitives.current = new Map();
+      if (chartRef.current !== chart || seriesRef.current !== main) return;
+      priceLines.forEach(line => main.removePriceLine(line));
+      primitives.forEach(item => main.detachPrimitive(item));
+    };
+  }, [chartType, chartOptions, chartData, drawings, timeframe, selectedDrawing?.id, movingDrawingPoint, paperPositionById, replaying, palette]);
+
+  const alertLinesKey = JSON.stringify(activeAlerts.filter(rule => !rule.rung && !rule.paused && Number.isFinite(rule.price)
+    && ['above', 'below', 'target', 'stop', 'cross_above', 'cross_below', 'enter_range', 'leave_range'].includes(rule.type)
+    && (!rule.expires || rule.expires >= sessionDay)));
+  React.useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    if (replaying) return;
+    const rules = JSON.parse(alertLinesKey) as AlertRule[];
+    const lines = rules.map(rule => series.createPriceLine({ price: rule.price!, color: palette.warning, lineWidth: 1, lineStyle: 2, title: `Alert ${rule.type}` }));
+    return () => { if (seriesRef.current === series) lines.forEach(line => series.removePriceLine(line)); };
+  }, [alertLinesKey, chartType, chartOptions, replaying]);
+
+  const openPriceAlert = React.useCallback((price: number, ticker = symbol) => {
+    if (replaying || saveAlert.isPending || !Number.isFinite(price) || price < 0) return;
+    saveAlert.reset();
+    const focused = document.activeElement;
+    alertOpener.current = focused instanceof HTMLElement && focused !== document.body ? focused : containerRef.current;
+    setPriceMenu(null);
+    setFeedback('');
+    setActiveTool(null);
+    setDraft([]);
+    setAlertDraft({ symbol: ticker, price: Number(price.toFixed(2)), direction: 'above' });
+    setShowAlerts(true);
+  }, [replaying, saveAlert.isPending, saveAlert.reset, symbol]);
+
+  const dismissPriceMenu = React.useCallback(() => {
+    setPriceMenu(null);
+    if (document.activeElement?.closest('[role="menu"][aria-label="Chart context menu"]')) {
+      containerRef.current?.focus({ preventScroll: true });
     }
   }, []);
 
-  // Track previous chart data to avoid unnecessary updates.
-  // Start null so the initial data set fires on mount.
-  const prevChartDataRef = useRef<typeof chartData | null>(null);
+  function tabFromPriceMenu(backward: boolean) {
+    const origin = containerRef.current;
+    const workspaceElement = wrapperRef.current;
+    if (!origin || !workspaceElement) return;
+    const candidates = Array.from(workspaceElement.querySelectorAll<HTMLElement>(
+      'a[href], button, input, select, textarea, summary, [tabindex]',
+    )).filter(element => (element.tabIndex >= 0 || element.tagName === 'SUMMARY') &&
+      !element.matches(':disabled') && !element.closest('[inert], [role="menu"]') &&
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible');
+    const adjacent = candidates[candidates.indexOf(origin) + (backward ? -1 : 1)];
+    setPriceMenu(null);
+    (adjacent ?? origin).focus();
+  }
 
-  // Initialize chart once on mount
-  React.useEffect(() => {
-    initializeChart();
-    return cleanupChart;
-  }, [initializeChart, cleanupChart]);
-
-  // Update chart data when it changes (separate from initialization)
-  React.useEffect(() => {
-    if (seriesRef.current) {
-      if (prevChartDataRef.current === null || prevChartDataRef.current !== chartData) {
-        seriesRef.current.setData(chartData);
-        prevChartDataRef.current = chartData;
-      }
-      // Force lightweight-charts to re-measure its container and redraw. This is
-      // needed because the chart can be created while its flex parent is still
-      // 0px tall; re-applying options makes it pick up the resolved height.
-      chartRef.current?.applyOptions(chartOptions);
-      chartRef.current?.timeScale().fitContent();
+  const hasAlertDraft = alertDraft !== null;
+  React.useLayoutEffect(() => {
+    if (hasAlertDraft) {
+      alertPriceInputRef.current?.focus();
+      return;
     }
-  }, [chartData, chartOptions]);
+    const opener = alertOpener.current;
+    if (!opener) return;
+    alertOpener.current = null;
+    if (alertConfirmation.current) {
+      alertConfirmation.current.focus();
+      return;
+    }
+    if (opener.isConnected && opener.getClientRects().length && !opener.matches(':disabled')) {
+      opener.focus({ preventScroll: true });
+    } else {
+      containerRef.current?.focus();
+    }
+  }, [hasAlertDraft]);
 
-  const handleTimeframeChange = (tf: string) => {
-    setTimeframe(tf);
-    setUseLiveData(true);
+  const draftPrice = alertDraft?.symbol === symbol && ['above', 'below', 'cross_above', 'cross_below', 'enter_range', 'leave_range'].includes(alertDraft.direction)
+    ? alertDraft.price : undefined;
+  React.useEffect(() => {
+    const series = seriesRef.current;
+    if (!series || replaying || draftPrice === undefined || !Number.isFinite(draftPrice) || draftPrice <= 0) return;
+    const line = series.createPriceLine({
+      price: draftPrice, color: palette.primary, lineWidth: 1, lineStyle: 3, title: 'Alert draft',
+    });
+    return () => { if (seriesRef.current === series) series.removePriceLine(line); };
+  }, [draftPrice, chartType, chartOptions, replaying]);
+
+  function openChartPriceMenu(rect: DOMRect, pointer?: { x: number; y: number }) {
+    const series = seriesRef.current;
+    if (!series || replaying || saveAlert.isPending || !chartData.length) return;
+    const y = pointer ? pointer.y - rect.top : null;
+    // The time scale sits below the price pane and has no price coordinate.
+    if (y !== null && (y < 0 || y >= rect.height - (chartRef.current?.timeScale().height() ?? 0))) return;
+    let price = y === null ? keyboardCandle?.close ?? crosshair?.candle.close ?? quote?.price ?? chartData.at(-1)?.close : series.coordinateToPrice(y);
+    if (y !== null) {
+      const nearby = [
+        ...drawings.filter(item => item.visible && item.kind === 'horizontal').map(item => item.points[0].price),
+        ...(JSON.parse(alertLinesKey) as AlertRule[]).flatMap(rule => rule.price === undefined ? [] : [rule.price]),
+      ].map(level => {
+        const coordinate = series.priceToCoordinate(level);
+        return { level, distance: coordinate === null ? Infinity : Math.abs(coordinate - y) };
+      }).sort((a, b) => a.distance - b.distance)[0];
+      if (nearby && nearby.distance <= 6) price = nearby.level;
+    }
+    if (price == null || !Number.isFinite(price) || price <= 0) return;
+    setPriceMenu({ x: pointer?.x ?? rect.left + 20, y: pointer?.y ?? rect.top + 20, price });
+  }
+
+  const placeDrawingPoint = React.useCallback((price: number, time?: Time) => {
+    if (!activeTool || !Number.isFinite(price)) return;
+    if (activeTool === 'alert') {
+      if (replaying || price <= 0) return;
+      openPriceAlert(price);
+    } else {
+      if (time === undefined) return;
+      const candle = magnet ? chartDataRef.current.find(bar => candleTimeKey(bar.time) === candleTimeKey(time)) : undefined;
+      const snapped = candle ? [candle.open, candle.high, candle.low, candle.close]
+        .reduce((best, candidate) => Math.abs(candidate - price) < Math.abs(best - price) ? candidate : best) : price;
+      const next = { time: candleTimeKey(time) as Time, price: snapped };
+      if (draft.at(-1)?.time === next.time && ['trend', 'channel', 'measure'].includes(activeTool)) {
+        setFeedback('Choose a different candle for the next point.');
+        return;
+      }
+      setFeedback('');
+      const points = [...draft, next];
+      if (points.length < DRAWING_POINTS[activeTool]) { setDraft(points); return; }
+      if (activeTool === 'text' && !annotation.trim()) { setFeedback('Enter annotation text before placing it.'); return; }
+      const now = new Date().toISOString();
+      const drawing: Drawing = { id: crypto.randomUUID(), kind: activeTool, symbol, resolution: timeframe,
+        points, text: activeTool === 'text' ? annotation.trim().slice(0, 120) : undefined,
+        color: palette.primary, locked: false, visible: true, createdAt: now, updatedAt: now };
+      setUndo(previous => [...previous.slice(-29), workspaceRef.current.drawings]);
+      setRedo([]);
+      setWorkspace(previous => ({ ...previous, drawings: [...previous.drawings, drawing] }));
+      setFeedback('Drawing saved');
+    }
+    setActiveTool(null);
+    setDraft([]);
+  }, [activeTool, draft, symbol, timeframe, openPriceAlert, magnet, replaying, annotation, palette]);
+
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    const main = seriesRef.current;
+    if (!chart || !main || !activeTool) return;
+    const click: Parameters<IChartApi['subscribeClick']>[0] = ({ point, time }) => {
+      if (!point) return;
+      const price = main.coordinateToPrice(point.y);
+      if (price !== null) placeDrawingPoint(price, time);
+    };
+    chart.subscribeClick(click);
+    return () => { if (chartRef.current === chart) chart.unsubscribeClick(click); };
+  }, [activeTool, placeDrawingPoint, chartType, chartOptions]);
+
+  React.useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !workspace.eventMarkers || !eventMarkers.length || activeTool || movingDrawingPoint !== undefined) return;
+    const openMarker: Parameters<IChartApi['subscribeClick']>[0] = ({ hoveredObjectId }) => {
+      const marker = eventMarkers.find(item => item.id === hoveredObjectId);
+      if (marker) setEventPanel({ scope, id: marker.id });
+    };
+    chart.subscribeClick(openMarker);
+    return () => { if (chartRef.current === chart) chart.unsubscribeClick(openMarker); };
+  }, [workspace.eventMarkers, eventMarkers, activeTool, movingDrawingPoint, scope, chartType, chartOptions]);
+
+  function editDrawingOnCanvas(event: React.MouseEvent<HTMLDivElement>) {
+    const start = drawingPointerStart.current;
+    drawingPointerStart.current = null;
+    const chart = chartRef.current;
+    const main = seriesRef.current;
+    if (activeTool || !chart || !main || !start ||
+        Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const scale = chart.timeScale();
+    const point = { x: event.clientX - rect.left - chart.priceScale('left').width(), y: event.clientY - rect.top };
+    if (point.x < 0 || point.x >= scale.width() || point.y < 0 || point.y >= rect.height - scale.height()) return;
+    const time = scale.coordinateToTime(point.x) ?? undefined;
+    const price = main.coordinateToPrice(point.y);
+    if (selectedDrawing && !selectedDrawing.locked && movingDrawingPoint !== undefined) {
+      const previous = selectedDrawing.points[movingDrawingPoint];
+      if (!previous) return;
+      const priceOnly = selectedDrawing.kind === 'horizontal';
+      const timeOnly = selectedDrawing.kind === 'vertical';
+      if ((!priceOnly && time === undefined) || (!timeOnly && (price === null || !Number.isFinite(price) || price <= 0))) return;
+      const nextTime = priceOnly ? previous.time : candleTimeKey(time!) as Time;
+      if (!selectedDrawing.paperPositionId && ['trend', 'channel', 'measure'].includes(selectedDrawing.kind) &&
+        selectedDrawing.points.some((item, index) => index !== movingDrawingPoint && candleTimeKey(item.time) === candleTimeKey(nextTime))) {
+        setFeedback('Choose a different candle for this point.');
+        return;
+      }
+      const candle = magnet && time !== undefined ? chartDataRef.current.find(bar => candleTimeKey(bar.time) === candleTimeKey(time)) : undefined;
+      const nextPrice = timeOnly ? previous.price : price!;
+      const snapped = candle && !timeOnly ? [candle.open, candle.high, candle.low, candle.close]
+        .reduce((best, candidate) => Math.abs(candidate - nextPrice) < Math.abs(best - nextPrice) ? candidate : best) : nextPrice;
+      if (nextTime !== previous.time || snapped !== previous.price) {
+        replaceDrawings(workspaceRef.current.drawings.map(drawing => drawing.id === selectedDrawing.id ? {
+          ...drawing, updatedAt: new Date().toISOString(),
+          points: drawing.points.map((anchor, index) => index === movingDrawingPoint ? { time: nextTime, price: snapped } : anchor),
+        } : drawing));
+        setFeedback('Drawing updated');
+      }
+      setMovingDrawingPoint(undefined);
+      return;
+    }
+
+    const primitives = drawingPrimitives.current;
+    const selectedHit = selectedDrawing ? primitives.get(selectedDrawing.id)?.hitTest?.(point.x, point.y) : null;
+    const allHits = () => [...primitives.values()].reverse()
+      .map(primitive => primitive.hitTest?.(point.x, point.y)).find(Boolean);
+    const hit = selectedHit ?? allHits();
+    if (!hit) {
+      setSelectedDrawingId(null);
+      return;
+    }
+    const [, id, anchor] = hit.externalId.split(':');
+    const drawing = drawings.find(item => item.id === id && item.visible);
+    if (!drawing) return;
+    setSelectedDrawingId(drawing.id);
+    setFeedback('');
+    if (anchor !== undefined && !drawing.locked) setMovingDrawingPoint(Number(anchor));
+  }
+
+  React.useEffect(() => {
+    if (activeTool === null && keyboardPoint) {
+      chartRef.current?.clearCrosshairPosition();
+      setKeyboardPoint(null);
+    }
+  }, [activeTool, keyboardPoint]);
+
+  function handleDrawingKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!activeTool || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' '].includes(event.key)) return;
+    const chart = chartRef.current;
+    const series = seriesRef.current;
+    if (!chart || !series || !chartData.length) return;
+    event.preventDefault();
+
+    const scale = chart.timeScale();
+    const visible = scale.getVisibleLogicalRange();
+    const lastVisible = Math.max(0, Math.min(chartData.length - 1, Math.floor(visible?.to ?? chartData.length - 1)));
+    const initial = keyboardPoint ?? draft.at(-1);
+    const initialIndex = initial ? chartData.findIndex(bar => candleTimeKey(bar.time) === candleTimeKey(initial.time)) : -1;
+    const current = initialIndex >= 0 ? initialIndex : lastVisible;
+    const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    const index = Math.max(0, Math.min(chartData.length - 1, current + offset));
+    const bar = chartData[index];
+    let price = initial?.price ?? bar.close;
+
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const y = series.priceToCoordinate(price);
+      const height = event.currentTarget.clientHeight - scale.height();
+      if (y !== null && height > 2) {
+        const step = (event.key === 'ArrowUp' ? -1 : 1) * (event.shiftKey ? 24 : 4);
+        price = series.coordinateToPrice(Math.max(1, Math.min(height - 1, y + step))) ?? price;
+      }
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      // Holding the key should never commit several points.
+      if (!event.repeat) placeDrawingPoint(price, bar.time);
+      return;
+    }
+    if (visible && (index < visible.from || index > visible.to)) {
+      const shift = index < visible.from ? index - visible.from : index - visible.to;
+      scale.setVisibleLogicalRange({ from: visible.from + shift, to: visible.to + shift });
+    }
+    chart.setCrosshairPosition(price, bar.time, series);
+    setKeyboardPoint({ time: bar.time, price });
+  }
+
+  const handleTimeframeChange = (value: string) => {
+    const next = chartResolution(value);
+    setWorkspace(previous => ({ ...previous, resolution: next }));
+    const params = new URLSearchParams(searchParams);
+    params.set('resolution', next);
+    setSearchParams(params);
+  };
+  const handleSymbolChange = (value: string) => {
+    const next = normalizeChartSymbol(value);
+    if (!next) return;
+    setWorkspace(previous => ({
+      ...previous, symbol: next, recent: [next, ...previous.recent.filter(item => item !== next)].slice(0, 10),
+      paneSymbols: sanitizePaneSymbols((previous.paneSymbols ?? []).map(item =>
+        chartInstrumentKey(item) === chartInstrumentKey(next) ? symbol : item
+      )),
+    }));
+    const params = new URLSearchParams(searchParams);
+    params.set('symbol', next);
+    params.delete('paperRisk');
+    setSearchParams(params);
+    setSearchOpen(false);
+    setSearchIndex(-1);
   };
 
-  const handleSymbolChange = (sym: string) => {
-    setSymbol(sym);
-    setShowWatchlist(false);
-    setUseLiveData(true);
+  const selected = layouts.find(item => item.id === selectedLayout);
+  const saveLayout = () => {
+    const name = layoutName.trim().slice(0, 60);
+    if (!name) return;
+    const layout = { id: crypto.randomUUID(), name, workspace: { ...workspace, symbol, resolution: timeframe } };
+    setLayouts(previous => [...previous, layout]);
+    setSelectedLayout(layout.id);
+    setLayoutFeedback(`Layout saved · ${name}`);
   };
+  const loadLayout = () => {
+    if (!selected) return;
+    setWorkspace(selected.workspace);
+    setLayoutFeedback(`Layout loaded · ${selected.name}`);
+    setSearchParams({ symbol: selected.workspace.symbol, resolution: selected.workspace.resolution });
+    fittedScope.current = '';
+    setReplayIndex(null);
+  };
+
+  const addPricePane = (event: React.FormEvent) => {
+    event.preventDefault();
+    const ticker = normalizeChartSymbol(paneInput);
+    const key = chartInstrumentKey(ticker);
+    if (!ticker) return setPaneMessage('Enter a valid stock symbol.');
+    if (key === instrument || paneSymbols.some(item => chartInstrumentKey(item) === key)) {
+      return setPaneMessage('That symbol already has a chart.');
+    }
+    if (paneSymbols.length >= MAX_COMPANION_PANES) return setPaneMessage('Remove a pane before adding another.');
+    setWorkspace(previous => ({
+      ...previous, pricePaneLayout: 'multi', paneSymbols: sanitizePaneSymbols([...paneSymbols, ticker]),
+    }));
+    setPaneInput('');
+    setPaneMessage('');
+  };
+  const removePricePane = (ticker: string) => {
+    setWorkspace(previous => ({ ...previous, paneSymbols: (previous.paneSymbols ?? []).filter(item => item !== ticker) }));
+    setPaneMessage('');
+  };
+  const promotePane = (ticker: string) => {
+    handleSymbolChange(ticker);
+    setPaneMessage('');
+  };
+
+  const patchIndicator = (id: string, patch: Partial<Indicator>) => setWorkspace(previous => ({
+    ...previous, indicators: previous.indicators.map(item => item.id === id ? { ...item, ...patch } : item),
+  }));
+  const moveIndicator = (index: number, direction: number) => setWorkspace(previous => {
+    const next = [...previous.indicators];
+    const target = index + direction;
+    if (target < 0 || target >= next.length) return previous;
+    [next[index], next[target]] = [next[target], next[index]];
+    return { ...previous, indicators: next };
+  });
+  const applyRange = (bars: number) => {
+    const scale = chartRef.current?.timeScale();
+    const count = chartData.length;
+    if (scale && count) {
+      if (bars && count > bars) scale.setVisibleLogicalRange({ from: count - bars, to: count - 1 });
+      else scale.fitContent();
+    }
+    setWorkspace(previous => ({ ...previous, range: bars }));
+  };
+
+  const fitChart = React.useCallback(() => {
+    chartRef.current?.timeScale().fitContent();
+    setWorkspace(previous => previous.range === 0 ? previous : { ...previous, range: 0 });
+  }, []);
 
   const handleRefresh = () => {
-    setUseLiveData(false);
-    setTimeout(() => {
-      setUseLiveData(true);
-      chartRef.current?.applyOptions(chartOptions);
-      chartRef.current?.timeScale().fitContent();
-    }, 50);
+    void history.refetch();
+    void quotes.refetch();
   };
-
-  // Fit content when symbol or timeframe changes
-  React.useEffect(() => {
-    if (seriesRef.current) {
-      chartRef.current?.timeScale().fitContent();
-    }
-  }, [symbol, timeframe]);
-
-  // ResizeObserver: lightweight-charts needs to re-measure its container when
-  // the sidebar toggles or the window resizes, otherwise the chart stays blank
-  // (0x0) once the flex height resolves after creation.
-  React.useEffect(() => {
-    if (!containerRef.current || !chartRef.current) return;
-
-    const resizeObserver = new ResizeObserver(() => {
-      chartRef.current?.applyOptions(chartOptions);
-      chartRef.current?.timeScale().fitContent();
-    });
-
-    resizeObserver.observe(containerRef.current);
-    return () => resizeObserver.disconnect();
-  }, [chartOptions]);
 
   const handleFullscreen = () => {
     const el = wrapperRef.current;
@@ -289,235 +1376,698 @@ export function Chart() {
     }
   };
 
-  const currentSymbol = WATCHLIST_SYMBOLS.find((s) => s.symbol === symbol) || WATCHLIST_SYMBOLS[0];
+  React.useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('dialog:modal')) return;
+      if (event.key === 'Escape') { setSelectedDrawingId(null); setMovingDrawingPoint(undefined); setActiveTool(null); setDraft([]); setAlertDraft(null); setPriceMenu(null); return; }
+      if (event.target instanceof HTMLElement && (event.target.matches('input, select, textarea') || event.target.isContentEditable)) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === '/') { event.preventDefault(); setSearchOpen(true); symbolInputRef.current?.focus(); }
+      if (event.key === '0') fitChart();
+      if (event.key.toLowerCase() === 'i') setShowIndicators(value => !value);
+      if (event.key.toLowerCase() === 'f') {
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+        else void wrapperRef.current?.requestFullscreen?.().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [fitChart]);
+
+  const [inspection, setInspection] = React.useState<{ scope: string; index: number } | null>(null);
+  const inspectionIndex = inspection?.scope === scope ? Math.min(inspection.index, chartData.length - 1) : -1;
+  const keyboardCandle = !activeTool && inspectionIndex >= 0 ? chartData[inspectionIndex] : undefined;
+  const latestCandle = !replaying && liveLegend?.history === chartData ? liveLegend.bar : indicators.last;
+  const inspectedCandle = keyboardCandle ?? crosshair?.candle ?? latestCandle;
+  const inspectCandle = (index: number) => {
+    const bar = chartData[index];
+    const series = seriesRef.current;
+    if (!bar || !series) return;
+    chartRef.current?.setCrosshairPosition(bar.close, bar.time, series);
+    paneCrosshair.publish(bar.time, 'main');
+    setInspection({ scope, index });
+  };
+  const stopInspection = () => {
+    if (!inspection) return;
+    setInspection(null);
+    chartRef.current?.clearCrosshairPosition();
+    paneCrosshair.publish(undefined, 'main');
+  };
+  const inspectedTime = inspectedCandle ? candleTimeKey(inspectedCandle.time) : undefined;
+  const legendStudies = inspectedTime === undefined ? [] : studies.flatMap(({ indicator, values }) => values.flatMap(({ label, byTime }) => {
+    const value = byTime.get(inspectedTime);
+    return value === undefined ? [] : [{ key: `${indicator.id}:${label}`, label, value }];
+  }));
+  const [compact, setCompact] = React.useState(false);
+  const [drawSheetOpen, setDrawSheetOpen] = React.useState(false);
+  const watchlistDialog = useRef<HTMLDialogElement>(null);
+  const drawingDialog = useRef<HTMLDialogElement>(null);
+  const focusDrawingPlot = useRef(false);
+
+  React.useLayoutEffect(() => {
+    const workspaceElement = wrapperRef.current;
+    if (!workspaceElement) return;
+    const observer = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width < 960));
+    observer.observe(workspaceElement);
+    return () => observer.disconnect();
+  }, []);
+
+  React.useLayoutEffect(() => {
+    const dialog = watchlistDialog.current;
+    if (!dialog) return;
+    if (compact && showWatchlist) dialog.showModal();
+    else if (showWatchlist) dialog.show();
+    return () => dialog.close();
+  }, [compact, showWatchlist]);
+
+  React.useLayoutEffect(() => {
+    const dialog = drawingDialog.current;
+    if (!dialog) return;
+    if (!compact) {
+      dialog.setAttribute('open', '');
+      return () => dialog.removeAttribute('open');
+    }
+    if (drawSheetOpen) dialog.showModal();
+    else if (focusDrawingPlot.current) {
+      focusDrawingPlot.current = false;
+      containerRef.current?.focus();
+    }
+    return () => dialog.close();
+  }, [compact, drawSheetOpen]);
 
   return (
-    <div ref={wrapperRef} className="relative flex-1 flex flex-col overflow-hidden bg-background">
-      {/* Chart Header Bar + Anchored Watchlist Dropdown */}
+    <div ref={wrapperRef} style={chartThemeStyle(chartTheme)} className="chart-workspace relative flex-1 flex flex-col overflow-auto bg-background [&_:is(button,input,select,summary,a):focus-visible]:outline-2 [&_:is(button,input,select,summary,a):focus-visible]:outline-offset-2 [&_:is(button,input,select,summary,a):focus-visible]:outline-focus-ring">
       <div className="relative shrink-0">
-        <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-card border border-border">
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="relative w-48 md:w-64 shrink-0">
+        <div className="chart-header">
+        <div className="chart-instrument">
+          <div className="relative w-36 sm:w-48 lg:w-56 shrink-0">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
             <Input
-              value={symbol}
-              onChange={(e) => handleSymbolChange(e.target.value)}
+              ref={symbolInputRef}
+              value={symbolInput}
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => { setSearchOpen(false); setSearchIndex(-1); }}
+              aria-label="Chart symbol"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={searchOpen}
+              aria-controls={searchOpen ? symbolResultsId : undefined}
+              aria-activedescendant={activeSuggestion ? `${symbolResultsId}-${searchIndex}` : undefined}
+              aria-keyshortcuts="/"
+              autoComplete="off"
+              onChange={event => { setSymbolInput(event.target.value); setSearchOpen(true); setSearchIndex(-1); }}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  if (searchOpen && searching && symbolQuery.isFetching && !activeSuggestion) return;
+                  const exact = suggestions.find(item => chartInstrumentKey(item.symbol) === chartInstrumentKey(chooseSymbol));
+                  handleSymbolChange(activeSuggestion?.symbol ?? exact?.symbol ?? (searching ? suggestions[0]?.symbol : undefined) ?? symbolInput);
+                }
+                if (event.key === 'Escape' && searchOpen) {
+                  event.stopPropagation();
+                  setSearchOpen(false);
+                  setSearchIndex(-1);
+                }
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  setSearchOpen(true);
+                  setSearchIndex(index => {
+                    if (!suggestions.length) return -1;
+                    if (event.key === 'ArrowDown') return Math.min(suggestions.length - 1, index + 1);
+                    return index < 0 ? suggestions.length - 1 : Math.max(0, index - 1);
+                  });
+                }
+              }}
               placeholder="Search symbol..."
               className="pl-9 pr-3 py-2 text-sm font-mono bg-background border-border focus:ring-primary"
             />
+            {searchOpen && (
+              <div className="absolute z-50 top-full left-0 w-max min-w-full max-w-[min(20rem,calc(100vw-4rem))] bg-card border rounded shadow-lg">
+                <div id={symbolResultsId} role="listbox" aria-label="Symbol suggestions">
+                  {suggestions.map((item, index) => (
+                    <div key={item.symbol} id={`${symbolResultsId}-${index}`} role="option" aria-selected={index === searchIndex}
+                      aria-label={[item.symbol, item.name, item.exchange].filter(Boolean).join(", ")}
+                      className={cn('cursor-pointer px-3 py-2 text-left hover:bg-muted', index === searchIndex && 'bg-muted')}
+                      onPointerDown={event => event.preventDefault()} onClick={() => handleSymbolChange(item.symbol)}>
+                      <span className="font-mono text-sm">{item.symbol}</span>
+                      {item.exchange && <span className="ml-2 text-xs text-muted-foreground">{item.exchange}</span>}
+                      {item.name && <span className="block text-xs text-muted-foreground">{item.name}</span>}
+                    </div>
+                  ))}
+                </div>
+                {!suggestions.length && <p className="px-3 py-2 text-xs text-muted-foreground" role="status">
+                  {!searching ? 'Search by symbol or company name' : symbolQuery.isFetching ? 'Searching…'
+                    : symbolQuery.isError ? 'Symbol search unavailable. Press Enter to try this ticker.'
+                    : 'No matching symbols. Press Enter to try this ticker.'}
+                </p>}
+              </div>
+            )}
           </div>
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-base font-mono text-foreground">{currentSymbol.symbol}</span>
-            <span className="text-sm font-mono text-muted-foreground">
-              ₹{currentSymbol.ltp.toLocaleString()}
-            </span>
-            <Badge
-              variant={currentSymbol.change >= 0 ? 'success' : 'destructive'}
-              size="sm"
-              className="font-mono whitespace-nowrap"
-            >
-              {currentSymbol.change >= 0 ? '+' : ''}{currentSymbol.change.toFixed(2)}%
-            </Badge>
+          <span className="text-xs text-muted-foreground">{exchange}</span>
+          <div className="chart-quote">
+            <strong>{replaying ? 'Replay' : formatQuotePrice(quote?.price)}</strong>
+            {!replaying && <span className={cn('whitespace-nowrap', quote && (quote.changePercent >= 0 ? 'text-bullish' : 'text-bearish'))}>
+              {formatQuoteChange(quote?.changePercent)}
+            </span>}
           </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-9 w-9 ml-2"
-            onClick={() => setShowWatchlist(!showWatchlist)}
-            aria-label="Watchlist"
-          >
-            <ChevronDown
-              className={cn('h-4 w-4 transition-transform', showWatchlist && 'rotate-180')}
-            />
-          </Button>
+          <div className="chart-feed">
+            {!replaying && <span>{sessionState}</span>}
+            {!replaying && <span className={cn((connectionState === 'Offline' || connectionState === 'Reconnecting') && 'text-warning')}>{connectionState}</span>}
+            <span className={cn(replaying ? 'text-info' : currentQuote ? 'text-bullish' : 'text-warning')}>{feedState}</span>
+          </div>
         </div>
 
-        {/* Timeframe segmented control */}
-        <div className="flex items-center gap-0.5 bg-muted/50 p-0.5 rounded-md shrink-0">
-          {TIMEFRAME_OPTIONS.map((tf) => (
-            <button
-              key={tf.value}
-              type="button"
-              onClick={() => handleTimeframeChange(tf.value)}
-              className={cn(
-                'px-3 py-1.5 text-xs font-mono font-medium rounded-md transition-colors',
-                timeframe === tf.value
-                  ? 'bg-primary text-on-primary shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-muted'
-              )}
-            >
-              {tf.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Action icons */}
-        <div className="flex items-center gap-1 shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-9 w-9"
-            onClick={() => setShowIndicators(!showIndicators)}
-            aria-label={showIndicators ? 'Hide indicators' : 'Show indicators'}
-          >
-            <Layers className={cn('h-4 w-4', showIndicators && 'text-primary')} />
-          </Button>
-          <Button variant="ghost" size="icon" className="h-9 w-9" onClick={handleRefresh} aria-label="Refresh">
-            <RefreshCw className="h-4 w-4" />
-          </Button>
-          <Button variant="ghost" size="icon" className="h-9 w-9" onClick={handleFullscreen} aria-label="Fullscreen">
-            <Maximize2 className="h-4 w-4" />
-          </Button>
+        <div className="chart-commands">
+          <div className="chart-favorites">
+            {workspace.favorites.map(item => <Button key={item} size="sm" variant="ghost" className={cn(timeframe === item && 'bg-primary/10 text-primary')}
+              aria-pressed={timeframe === item} onClick={() => handleTimeframeChange(item)}>{RESOLUTIONS[item].label}</Button>)}
+          </div>
+          <select aria-label="Candle resolution" className="bg-card border rounded p-1" value={timeframe} onChange={event => handleTimeframeChange(event.target.value)}>
+            {GROUPS.map(group => <optgroup key={group.label} label={group.label}>
+              {group.resolutions.map(item => <option key={item} value={item}>{RESOLUTIONS[chartResolution(item)].label}</option>)}
+            </optgroup>)}
+          </select>
+          <ChartToolButton label="Favorite current interval" aria-pressed={workspace.favorites.includes(timeframe)}
+            icon={<Star fill={workspace.favorites.includes(timeframe) ? 'currentColor' : 'none'} />}
+            onClick={() => setWorkspace(previous => ({ ...previous, favorites: previous.favorites.includes(timeframe) ? previous.favorites.filter(item => item !== timeframe) : [...previous.favorites, timeframe] }))} />
+          <select aria-label="Chart type" className="bg-card border rounded p-1" value={chartType} onChange={event => setWorkspace(previous => ({ ...previous, chartType: event.target.value as ChartType }))}>
+            <option value="candles">Candles</option><option value="bars">Bars</option><option value="line">Line</option><option value="area">Area</option>
+          </select>
+          <Button size="sm" variant="ghost" aria-pressed={showIndicators} onClick={() => setShowIndicators(value => !value)}><Layers /> Indicators</Button>
+          <Button size="sm" variant="ghost" disabled={replaying || saveAlert.isPending} onClick={() => openPriceAlert(quote?.price ?? chartData.at(-1)?.close ?? 0)}><Bell /> Alert</Button>
+          <Button ref={eventButton} size="sm" variant="ghost" aria-expanded={eventPanelOpen}
+            onClick={() => {
+              if (eventPanelOpen) { closeEvents(); return; }
+              setEventPanel({ scope, id: null });
+            }}><Newspaper aria-hidden="true" /> Events</Button>
+          <Button size="sm" variant="ghost" aria-expanded={showWatchlist} onClick={() => setShowWatchlist(!showWatchlist)}>Watchlist <ChevronDown /></Button>
+          <ChartToolButton label="Fullscreen" icon={<Maximize2 />} shortcut="F" onClick={handleFullscreen} />
+          <div role="group" aria-label="Workspace actions" className="flex items-center gap-1 border-l pl-1">
+            <ChartToolButton label="Workspace tools" icon={<Settings2 />} aria-expanded={showWorkspaceTools}
+              aria-controls="chart-workspace-controls" onClick={() => setShowWorkspaceTools(value => !value)} />
+            <ChartToolButton label="Layouts" icon={<LayoutGrid />} aria-expanded={showLayouts}
+              onClick={() => setShowLayouts(value => !value)} />
+            <ChartToolButton label={replaying ? 'Return to live' : 'Bar Replay'} icon={replaying ? <Radio /> : <Rewind />}
+              disabled={!replaying && historyBars.length < 2} onClick={() => {
+                setReplayIndex(replaying ? null : Math.max(0, historyBars.length - 30));
+                setReplayPlaying(false); fittedScope.current = '';
+              }} />
+          </div>
         </div>
       </div>
 
-      {/* Watchlist Dropdown */}
-      {showWatchlist && (
-        <div className="absolute top-full left-0 right-0 z-50 mt-2 bg-card border border-border rounded-lg shadow-lg overflow-hidden animate-in fade-in slide-in-from-top-2 duration-fast">
+      <section id="chart-workspace-controls" hidden={!showWorkspaceTools} aria-label="Workspace controls">
+        <div className="flex flex-wrap gap-x-3 gap-y-2 items-center px-2 py-1 border-b bg-muted/20">
+          <label className="flex items-center gap-1 text-xs">
+            Price pane layout
+            <select className="rounded border bg-card p-1" aria-label="Price pane layout" value={multiPane ? 'multi' : 'single'}
+              onChange={event => {
+                const pricePaneLayout = event.target.value === 'multi' ? 'multi' : 'single';
+                setWorkspace(previous => ({ ...previous, pricePaneLayout }));
+                setPaneMessage('');
+              }}>
+              <option value="single">Single chart</option><option value="multi">Multiple charts</option>
+            </select>
+          </label>
+          {multiPane && <form className="flex items-center gap-1" onSubmit={addPricePane}>
+            <input className="w-24 rounded border bg-card px-1" aria-label="Pane symbol" placeholder="Symbol"
+              value={paneInput} onChange={event => { setPaneInput(event.target.value); setPaneMessage(''); }} />
+            <Button type="submit" variant="outline" size="sm" disabled={replaying || paneSymbols.length >= MAX_COMPANION_PANES}>Add pane</Button>
+            <span className="text-xs text-muted-foreground">{1 + paneSymbols.length} / 4 charts</span>
+          </form>}
+          {paneMessage && <span role="status" className="text-xs">{paneMessage}</span>}
+          {multiPane && replaying && <span className="text-xs text-muted-foreground">Companion charts are hidden during replay.</span>}
+          <form className="flex items-center gap-1" onSubmit={event => {
+            event.preventDefault(); const next = normalizeChartSymbol(compareInput);
+            if (next && chartInstrumentKey(next) !== instrument) setCompareSymbol(next);
+          }}>
+            <input className="w-24 bg-card border rounded px-1" aria-label="Compare symbol" placeholder="Symbol" value={compareInput}
+              onChange={event => setCompareInput(event.target.value)} />
+            <Button type="submit" variant="ghost" size="sm" disabled={replaying}>Compare</Button>
+            {compareSymbol && <Button variant="ghost" size="sm" onClick={() => { setCompareSymbol(''); setCompareInput(''); }}>Remove {compareSymbol}</Button>}
+          </form>
+          {compareSymbol && <Button size="sm" variant="ghost" aria-pressed={comparePane} onClick={() => setComparePane(value => !value)}>{comparePane ? 'Use overlay' : 'Separate chart'}</Button>}
+          <Button size="sm" variant="ghost" aria-pressed={strategyOverlay} onClick={() => setStrategyOverlay(value => !value)}>ORB levels</Button>
+          <Button size="sm" variant="ghost" disabled={replaying || !chartData.length} onClick={() => openPaperRisk()}>Paper risk and reward</Button>
+          <Button size="sm" variant="ghost" aria-pressed={tradeOverlay} disabled={replaying} onClick={() => setTradeOverlay(value => !value)}>Paper trades</Button>
+          {compareHistory.isError && <span role="status">Comparison history unavailable</span>}
+          <select aria-label="Chart theme" value={workspace.theme} onChange={event => setWorkspace(previous => ({ ...previous, theme: event.target.value as typeof workspace.theme }))}>
+            <option value="inherit">Follow terminal</option><option value="dark">Dark chart</option><option value="light">Light chart</option>
+          </select>
+          <div role="group" aria-label="Price scale controls" className="flex flex-wrap items-center gap-1 border-l pl-2">
+            <label className="flex items-center gap-1 text-xs">
+              Price scale
+              <select className="rounded border bg-card p-1" value={workspace.priceScale ?? 'linear'} onChange={event => {
+                const priceScale = event.target.value === 'logarithmic' ? 'logarithmic' : 'linear';
+                setWorkspace(previous => ({ ...previous, priceScale }));
+              }}>
+                <option value="linear">Linear</option>
+                <option value="logarithmic">Logarithmic</option>
+              </select>
+            </label>
+            <Button size="sm" variant="ghost" onClick={() => chartRef.current?.priceScale('right').applyOptions({ autoScale: true })}>
+              Reset price scale
+            </Button>
+            <Button size="sm" variant="ghost" aria-keyshortcuts="0" onClick={fitChart}>Fit chart</Button>
+          </div>
+        </div>
+      </section>
+      {replaying && (
+        <section className="flex flex-wrap gap-2 items-center px-2 border-b" aria-label="Replay controls">
+          <Button size="sm" onClick={() => setReplayPlaying(value => !value)}>{replayPlaying ? 'Pause' : 'Play'}</Button>
+          <Button size="sm" variant="ghost" onClick={() => setReplayIndex(value => Math.min(historyBars.length - 1, (value ?? 0) + 1))}>Step</Button>
+          <select aria-label="Replay speed" value={replaySpeed} onChange={event => setReplaySpeed(Number(event.target.value))}>
+            <option value={1}>1×</option><option value={2}>2×</option><option value={4}>4×</option>
+          </select>
+          <input aria-label="Replay bar" type="range" min={0} max={historyBars.length - 1} value={replayIndex ?? 0}
+            onChange={event => { setReplayPlaying(false); setReplayIndex(Number(event.target.value)); fittedScope.current = ''; }} />
+          <Button size="sm" variant="outline" onClick={() => {
+            setReplayPlaying(false); setReplayIndex(null); fittedScope.current = '';
+          }}>Return to live</Button>
+          <span role="status">Live updates and new alerts paused</span>
+        </section>
+      )}
+      {workspaceSaveFailed && <div className="flex flex-wrap items-center gap-2 border-b bg-card px-3 py-2 text-sm">
+        <p role="status" className="text-warning">Workspace changes are available for this session. Browser storage is unavailable.</p>
+        <Button size="sm" variant="outline" onClick={persistWorkspace}>Retry workspace storage</Button>
+      </div>}
+      {showLayouts && <section className="flex flex-wrap gap-2 p-2 border-b" aria-label="Named chart layouts">
+        <input className="border rounded px-1" aria-label="Layout name" value={layoutName} onChange={event => setLayoutName(event.target.value)} />
+        <Button size="sm" disabled={!layoutName.trim()} onClick={saveLayout}>Save layout</Button>
+        {layoutSaveFailed ? <>
+          <span role="status" className="text-warning">Layout changes are available for this session. Browser storage is unavailable.</span>
+          <Button size="sm" variant="outline" onClick={retryLayoutSave}>Retry layout storage</Button>
+        </> : layoutFeedback && <span role="status">{layoutFeedback}</span>}
+        <select aria-label="Saved layout" value={selectedLayout} onChange={event => {
+          const item = layouts.find(row => row.id === event.target.value);
+          setSelectedLayout(event.target.value); setLayoutName(item?.name ?? '');
+        }}><option value="">Choose layout</option>{layouts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+        <Button size="sm" disabled={!selected} onClick={loadLayout}>Load</Button>
+        <Button size="sm" disabled={!selected || !layoutName.trim()} onClick={() => setLayouts(previous => previous.map(item => item.id === selectedLayout ? { ...item, name: layoutName.trim().slice(0, 60) } : item))}>Rename</Button>
+        <Button size="sm" disabled={!selected} onClick={() => {
+          if (!selected) return;
+          const copy = { ...selected, id: crypto.randomUUID(), name: `${selected.name} copy` };
+          setLayouts(previous => [...previous, copy]); setSelectedLayout(copy.id); setLayoutName(copy.name);
+        }}>Duplicate</Button>
+        <Button size="sm" disabled={!selected} onClick={() => { setLayouts(previous => previous.filter(item => item.id !== selectedLayout)); setSelectedLayout(''); }}>Delete</Button>
+      </section>}
+      {showIndicators && (
+        <section className="border-b flex flex-wrap gap-2 p-2 items-center bg-card" aria-label="Indicator settings">
+          <select aria-label="Indicator kind" className="bg-card border rounded p-1" value={addKind} onChange={event => setAddKind(event.target.value as IndicatorKind)}>
+            {INDICATOR_KINDS.map(kind => <option key={kind}>{kind}</option>)}
+          </select>
+          <select aria-label="Indicator template" value="" onChange={event => {
+            const kinds: IndicatorKind[] = event.target.value === 'trend' ? ['EMA', 'SMA', 'Volume']
+              : event.target.value === 'momentum' ? ['RSI', 'MACD', 'Volume'] : ['VWAP', 'Bands', 'Volume'];
+            setWorkspace(previous => ({ ...previous, indicators: kinds.map(kind => ({
+              id: crypto.randomUUID(), kind, period: kind === 'RSI' ? 14 : 20, color: studyColors[kind], visible: true,
+            })) }));
+          }}>
+            <option value="" disabled>Indicator templates</option><option value="trend">Trend</option>
+            <option value="momentum">Momentum</option><option value="intraday">Intraday</option>
+          </select>
+          <Button size="sm" onClick={() => setWorkspace(previous => ({ ...previous, indicators: [...previous.indicators, { id: crypto.randomUUID(), kind: addKind, period: addKind === 'RSI' ? 14 : 20, color: studyColors[addKind], visible: true }] }))}>Add indicator</Button>
+          {workspace.indicators.map((item, index) => (
+            <div className="flex items-center gap-1 border rounded px-1" key={item.id}>
+              <label><input type="checkbox" checked={item.visible} onChange={event => patchIndicator(item.id, { visible: event.target.checked })} /> {item.kind}</label>
+              {['EMA', 'SMA', 'RSI', 'Bands'].includes(item.kind) &&
+                <input className="w-14 bg-card" type="number" min={2} max={250} aria-label={`${item.kind} period`} defaultValue={item.period} onBlur={event => {
+                  const period = Math.min(250, Math.max(2, Math.round(Number(event.target.value) || item.period)));
+                  event.target.value = String(period);
+                  patchIndicator(item.id, { period });
+                }} />}
+              <input className="w-6" type="color" value={item.color} aria-label={`${item.kind} color`} onChange={event => patchIndicator(item.id, { color: event.target.value })} />
+              <button type="button" aria-label={`Move ${item.kind} earlier`} disabled={!index} onClick={() => moveIndicator(index, -1)}>↑</button>
+              <button type="button" aria-label={`Move ${item.kind} later`} disabled={index === workspace.indicators.length - 1} onClick={() => moveIndicator(index, 1)}>↓</button>
+              <button type="button" aria-label={`Remove ${item.kind}`} onClick={() => setWorkspace(previous => ({ ...previous, indicators: previous.indicators.filter(row => row.id !== item.id) }))}>×</button>
+            </div>
+          ))}
+          <Button variant="ghost" size="sm" onClick={() => setWorkspace(previous => ({ ...previous, indicators: [] }))}>Clear indicators</Button>
+        </section>
+      )}
+      {!replaying && chartData.length > 0 && (paperRiskEditor?.scope === scope || linkedPositionRequest) && (
+        <PaperRiskPanel key={paperRiskEditor?.drawingId ?? linkedPositionRequest ?? scope} positions={paperPositions}
+          drawing={editedPaperDrawing} initialPositionId={linkedPositionRequest ?? undefined}
+          onClose={closePaperRisk} onSave={savePaperRisk} />
+      )}
+      {showAlerts && (
+        <section className="bg-card border-b p-2 flex flex-wrap gap-2 items-center" aria-label="Chart alerts">
+          <strong>Alerts for {symbol}</strong>
+          <Button size="sm" variant="ghost" aria-pressed={monitorAlerts} disabled={replaying} onClick={() => setMonitorAlerts(value => !value)}>
+            {monitorAlerts ? 'Stop monitoring while open' : 'Monitor while open'}
+          </Button>
+          <Button size="sm" variant="ghost" aria-pressed={showAlertAudit} onClick={() => setShowAlertAudit(value => !value)}>Alert history</Button>
+          <Button size="sm" variant="outline" disabled={replaying || alertsNeedKey || checkAlerts.isPending} onClick={() => checkAlerts.mutate()}>Check alerts now</Button>
+          <Button size="sm" disabled={replaying || saveAlert.isPending} onClick={() => openPriceAlert(quote?.price ?? chartData.at(-1)?.close ?? 0)}>New price alert</Button>
+          {alertDraft && <form className="flex flex-wrap gap-2 items-center" onSubmit={event => { event.preventDefault(); if (!replaying && !alertsNeedKey && !saveAlert.isPending) saveAlert.mutate(alertDraft); }}>
+            <span>{alertDraft.symbol}</span>
+            <select aria-label="Alert condition" value={alertDraft.direction} onChange={event => setAlertDraft({ ...alertDraft, direction: event.target.value, price: event.target.value.startsWith('rsi_') ? 70 : alertDraft.price })}>
+              <option value="above">At or above</option><option value="below">At or below</option>
+              <option value="cross_above">Crosses above</option><option value="cross_below">Crosses below</option>
+              <option value="enter_range">Enters range</option><option value="leave_range">Leaves range</option>
+              <option value="rsi_above">Daily RSI crosses above</option><option value="rsi_below">Daily RSI crosses below</option>
+              <option value="ma_cross_above">Daily SMA crosses above</option><option value="ma_cross_below">Daily SMA crosses below</option>
+            </select>
+            {!alertDraft.direction.startsWith('ma_') && <input className="w-28 border rounded" aria-label="Alert price" type="number" ref={alertPriceInputRef} min="0.01" step="0.01" required value={alertDraft.price || ''}
+              onChange={event => setAlertDraft({ ...alertDraft, price: Number(event.target.value) })} />}
+            {['enter_range', 'leave_range'].includes(alertDraft.direction) && <label>Upper level <input className="w-24" type="number" step="0.01" required
+              value={alertDraft.upper ?? ''} onChange={event => setAlertDraft({ ...alertDraft, upper: Number(event.target.value) })} /></label>}
+            {/^(rsi|ma)_/.test(alertDraft.direction) && <label>Period <input className="w-16" type="number" min={2} max={200} required
+              value={alertDraft.period ?? 14} onChange={event => setAlertDraft({ ...alertDraft, period: Number(event.target.value) })} /></label>}
+            {alertDraft.direction.startsWith('ma_') && <label>Slow period <input className="w-16" type="number" min={3} max={250} required
+              value={alertDraft.slow ?? 21} onChange={event => setAlertDraft({ ...alertDraft, slow: Number(event.target.value) })} /></label>}
+            <label>Expires <input type="date" value={alertDraft.expires ?? ''} onChange={event => setAlertDraft({ ...alertDraft, expires: event.target.value })} /></label>
+            <label><input type="checkbox" checked={alertDraft.sessionOnly ?? true} onChange={event => setAlertDraft({ ...alertDraft, sessionOnly: event.target.checked })} /> NSE session only</label>
+            <label><input type="checkbox" checked={alertDraft.rearm ?? false} onChange={event => setAlertDraft({ ...alertDraft, rearm: event.target.checked })} /> Repeat</label>
+            {typeof Notification !== 'undefined' && <label><input type="checkbox" checked={alertDraft.browser ?? false} onChange={async event => {
+              if (!event.target.checked) { setAlertDraft({ ...alertDraft, browser: false }); return; }
+              const permission = await Notification.requestPermission().catch(() => 'denied');
+              if (permission === 'granted') setAlertDraft(previous => previous ? { ...previous, browser: true } : null);
+              else setFeedback('Browser notifications were not enabled');
+            }} /> Browser notification</label>}
+            <Button size="sm" type="submit" disabled={saveAlert.isPending || replaying || alertsNeedKey}>{saveAlert.isPending ? 'Saving alert…' : 'Save alert'}</Button>
+            <Button size="sm" variant="ghost" type="button" onClick={() => setAlertDraft(null)}>Cancel</Button>
+          </form>}
+          {alertsNeedKey && <AlertApiAccess<AlertRule> onConnect={rules => {
+            saveAlert.reset();
+            deleteAlert.reset();
+            pauseAlert.reset();
+            checkAlerts.reset();
+            queryClient.setQueryData(['chart-alert-rules'], rules);
+            void queryClient.resetQueries({ queryKey: ['chart-alert-audit'] });
+          }} />}
+          {feedback === ALERT_SAVED_MESSAGE && <div ref={alertConfirmation} tabIndex={-1} role="group" aria-label={feedback}
+            className="rounded px-1 py-0.5 text-sm font-medium text-bullish"><span aria-hidden="true">{feedback}</span></div>}
+          {!alertsNeedKey && alertError && <span role="alert" className="text-warning">{saveAlert.isError ? 'Alert rejected. ' : ''}{alertErrorMessage(alertError)}</span>}
+          {alertQuery.isPending ? <span>Loading…</span> : !alertQuery.isError && !activeAlerts.length && <span>No alerts saved</span>}
+          {activeAlerts.map(rule => <div key={rule.id} className="flex gap-1 items-center border rounded px-1">
+            <span>{rule.type} {formatQuotePrice(rule.price)} · {rule.paused ? 'Paused' : rule.expires && rule.expires < sessionDay ? 'Expired' : rule.rung ? 'Triggered' : 'Active'}</span>
+            <button type="button" disabled={alertsNeedKey || pauseAlert.isPending} onClick={() => pauseAlert.mutate(rule)}>{rule.paused ? 'Resume' : 'Pause'}</button>
+            <button aria-label="Delete alert" type="button" disabled={alertsNeedKey || deleteAlert.isPending} onClick={() => deleteAlert.mutate(rule.id)}>×</button>
+          </div>)}
+          {showAlertAudit && <div className="w-full max-h-32 overflow-auto" aria-label="Alert audit history">
+            {alertAudit.isError ? 'History unavailable' : alertAudit.data?.events?.length
+              ? alertAudit.data.events.slice(-20).reverse().map((item, index) => <p key={index}>{item.symbol} · {item.event} · {IST_CLOCK_SECONDS.format(new Date(item.time))} IST</p>)
+              : 'No audit events'}
+          </div>}
+        </section>
+      )}
+      </div>
+
+      <div className={cn('chart-body', showWatchlist && !compact && 'chart-body-docked')}>
+        <dialog ref={watchlistDialog} aria-labelledby="chart-watchlist-title" className="chart-watchlist"
+          onCancel={event => { event.preventDefault(); setShowWatchlist(false); }}
+          onClick={event => { if (event.target === event.currentTarget && compact) setShowWatchlist(false); }}>
+        <div className="chart-watchlist-content" inert={!showWatchlist}>
+
           <div className="px-4 py-3 border-b border-border flex items-center justify-between">
-            <span className="text-xs font-semibold font-mono text-muted-foreground uppercase tracking-wider">
-              Watchlist
-            </span>
+            <h2 id="chart-watchlist-title" className="text-sm font-semibold">Watchlist</h2>
             <Button size="sm" variant="outline" className="h-7" onClick={() => setShowWatchlist(false)}>
               Close
             </Button>
           </div>
-          <div className="max-h-64 overflow-y-auto">
-            {WATCHLIST_SYMBOLS.map((item) => (
-              <button
-                key={item.symbol}
-                type="button"
-                onClick={() => handleSymbolChange(item.symbol)}
-                onMouseDown={(e) => e.preventDefault()}
-                className={cn(
-                  'w-full px-4 py-3 text-left text-sm hover:bg-muted transition-colors border-b border-border/50 last:border-0 flex items-center justify-between',
-                  symbol === item.symbol ? 'bg-primary/10 text-primary' : ''
-                )}
-              >
-                <div className="flex-1 min-w-0">
-                  <p className="font-semibold font-mono text-foreground truncate">{item.symbol}</p>
-                  <p className="text-xs text-muted-foreground truncate">{item.name}</p>
-                </div>
-                <div className="text-right flex-1 min-w-0">
-                  <p className="font-mono text-foreground">{`₹${item.ltp.toLocaleString()}`}</p>
-                  <p className={cn('text-xs font-mono', item.change >= 0 ? 'text-bullish' : 'text-bearish')}>
-                    {item.change >= 0 ? '+' : ''}{item.change.toFixed(2)}%
-                  </p>
-                </div>
-              </button>
-            ))}
-          </div>
+          <nav className="flex flex-wrap gap-1 p-1" aria-label="Chart context">
+            {(['watchlist', 'details', 'fundamentals', 'news'] as const).map(tab => <Button key={tab} size="sm" variant={contextTab === tab ? 'primary' : 'ghost'} onClick={() => setContextTab(tab)} aria-pressed={contextTab === tab}>{tab}</Button>)}
+          </nav>
+          {contextTab !== 'watchlist' && <div className="p-2 max-h-56 overflow-auto">
+            {contextTab === 'news' ? news.isPending ? 'Loading news…' : news.data?.news?.length ? news.data.news.map((item, index) => <p key={index}>{item.title}</p>) : 'No news available'
+              : details.isPending ? 'Loading details…' : details.data ? <>
+                <p>{details.data.name ?? symbol} · {details.data.sector ?? 'Sector unavailable'}</p>
+                {contextTab === 'details' && !replaying && <p>Day high {formatQuotePrice(quote?.dayHigh)} · Day low {formatQuotePrice(quote?.dayLow)}</p>}
+                {contextTab === 'fundamentals' && <p>Market cap {formatQuotePrice(details.data.marketCap)} · P/E {details.data.pe ?? '—'} · ROE {details.data.roe ?? '—'}</p>}
+              </> : 'Details unavailable'}
+          </div>}
+          {contextTab === 'watchlist' && <div>
+            <div className="flex flex-wrap gap-1 p-1">
+              <select aria-label="Watchlist group" value={contextGroup} onChange={event => setContextGroup(event.target.value)}>
+                <option value="my">My Watchlist</option><option value="quick">Quick list</option>
+                <option value="intraday">Intraday</option><option value="portfolio">Portfolio</option>
+                {workspace.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+              </select>
+            </div>
+            <form className="flex flex-wrap gap-1 p-1" onSubmit={event => {
+              event.preventDefault();
+              if (!groupName.trim()) return;
+              const group = { id: crypto.randomUUID(), name: groupName.trim().slice(0, 40), symbols: [symbol] };
+              setWorkspace(previous => ({ ...previous, groups: [...previous.groups, group] }));
+              setContextGroup(group.id);
+              setGroupName('');
+            }}>
+              <input aria-label="New group name" placeholder="Group name" className="border rounded w-32" value={groupName} onChange={event => setGroupName(event.target.value)} />
+              <Button type="submit" size="sm">Create group</Button>
+              {customGroup && <Button type="button" size="sm" onClick={() => setWorkspace(previous => ({ ...previous, groups: previous.groups.map(group =>
+                group.id === customGroup.id ? { ...group, symbols: [...new Set([...group.symbols, symbol])] } : group) }))}>Add {symbol}</Button>}
+            </form>
+            {contextGroup === 'my' && !watchRows.length && <p className="p-2">{watchlistQuery.isPending ? 'Loading watchlist…' : watchlistQuery.error instanceof ApiError && watchlistQuery.error.status === 401 ? 'Sign in to load My Watchlist, or choose Quick list.' : watchlistQuery.isError ? 'Watchlist unavailable' : 'Watchlist is empty'}</p>}
+            {watchRows.length > 0 && (
+              <ChartWatchlistTable rows={watchRows} quotes={contextQuotes.data} quoteFailed={contextQuotes.isError} now={clock}
+                schedule={exchangeSchedule.data} selectedSymbol={symbol}
+                canAlert={!replaying && !saveAlert.isPending} removeDisabled={removeWatch.isPending}
+                onSelect={ticker => { handleSymbolChange(ticker); if (compact) setShowWatchlist(false); }} onDetails={ticker => { handleSymbolChange(ticker); setContextTab('details'); }}
+                onAlert={(ticker, price) => { if (compact) setShowWatchlist(false); openPriceAlert(price, ticker); }}
+                onRemove={contextGroup === 'my' ? ticker => removeWatch.mutate(ticker) : customGroup
+                  ? ticker => setWorkspace(previous => ({ ...previous, groups: previous.groups.map(group => group.id === customGroup.id
+                    ? { ...group, symbols: group.symbols.filter(item => item !== ticker) } : group) })) : undefined} />
+            )}
+          </div>}
         </div>
-      )}
-      </div>
+        </dialog>
 
-      {/* Main Chart Canvas */}
-      <div className="flex-1 relative min-h-[400px] flex flex-col" style={{ position: 'relative' }}>
+        <div className="chart-draw">
+        {compact && <Button size="sm" variant="outline" aria-expanded={drawSheetOpen} onClick={() => setDrawSheetOpen(true)}>
+          Draw
+        </Button>}
+        <dialog ref={drawingDialog} aria-label="Drawing tools" className="chart-draw-tools"
+          onCancel={event => { event.preventDefault(); setDrawSheetOpen(false); }}
+          onClick={event => { if (event.target === event.currentTarget && compact) setDrawSheetOpen(false); }}>
+          <div className="chart-draw-inner">
+          {compact && <Button size="sm" variant="ghost" onClick={() => setDrawSheetOpen(false)}>Close tools</Button>}
+          <div className="flex flex-col items-start">
+            {([['horizontal', 'Horizontal line', Minus], ['trend', 'Trend line', MoveUpRight], ['alert', 'Place alert', Bell]] as const).map(([tool, label, Icon]) =>
+              <ChartToolButton key={tool} label={label} icon={<Icon />} side="right" disabled={(replaying || saveAlert.isPending) && tool === 'alert'}
+                aria-pressed={activeTool === tool} onClick={event => {
+                  setDraft([]); setKeyboardPoint(null); setActiveTool(activeTool === tool ? null : tool);
+                  setDrawSheetOpen(false);
+                  if (activeTool !== tool) {
+                    if (compact) focusDrawingPlot.current = true;
+                    else if (event.detail === 0) containerRef.current?.focus({ preventScroll: true });
+                  }
+                }} />
+            )}
+          </div>
+          <div className="flex flex-col items-start border-t pt-1">
+            <ChartToolButton label="Alerts" icon={<List />} side="right" aria-expanded={showAlerts} onClick={() => { setShowAlerts(value => !value); setDrawSheetOpen(false); }} />
+            <ChartToolButton label="Live price line" icon={<Activity />} side="right" aria-pressed={workspace.priceLine}
+              onClick={() => setWorkspace(previous => ({ ...previous, priceLine: !previous.priceLine }))} />
+            <ChartToolButton label="Snap to OHLC" icon={<Magnet />} side="right" aria-pressed={magnet} onClick={() => setMagnet(value => !value)} />
+          </div>
+          <select aria-label="Advanced drawing tool" className="border rounded bg-card max-w-24" value={activeTool && !['horizontal', 'trend', 'alert'].includes(activeTool) ? activeTool : ''}
+            onChange={event => { setDraft([]); setKeyboardPoint(null); setActiveTool(event.target.value ? event.target.value as DrawKind : null); if (event.target.value !== 'text') setDrawSheetOpen(false); }}>
+            <option value="">More tools</option>
+            <option value="channel">Channel</option><option value="rectangle">Rectangle</option><option value="ellipse">Ellipse</option>
+            <option value="fibonacci">Fibonacci</option><option value="vertical">Vertical line</option>
+            <option value="text">Text annotation</option><option value="measure">Measure</option>
+          </select>
+          {activeTool === 'text' && <input aria-label="Annotation text" maxLength={120} className="border rounded max-w-24" value={annotation} onChange={event => setAnnotation(event.target.value)} />}
+          {activeTool && <Button size="sm" variant="ghost" onClick={() => containerRef.current?.focus({ preventScroll: true })}>Focus chart</Button>}
+          {(drawings.length > 0 || undo.length > 0 || redo.length > 0) && <details>
+            <summary>Drawings</summary>
+            <div className="chart-drawing-list bg-card border rounded p-2">
+              <Button size="sm" disabled={!undo.length} onClick={() => {
+                const previous = undo.at(-1); if (!previous) return;
+                setRedo(items => [...items, workspace.drawings]); setUndo(items => items.slice(0, -1));
+                setWorkspace(state => ({ ...state, drawings: previous }));
+              }}>Undo</Button>
+              <Button size="sm" disabled={!redo.length} onClick={() => {
+                const next = redo.at(-1); if (!next) return;
+                setUndo(items => [...items, workspace.drawings]); setRedo(items => items.slice(0, -1));
+                setWorkspace(state => ({ ...state, drawings: next }));
+              }}>Redo</Button>
+              {drawings.map(drawing => <div key={drawing.id} className="flex gap-2">
+                <button type="button" onClick={() => replaceDrawings(workspace.drawings.map(item => item.id === drawing.id ? { ...item, visible: !item.visible, updatedAt: new Date().toISOString() } : item))}>{drawing.visible ? 'Hide' : 'Show'} {drawing.kind}</button>
+                <button type="button" onClick={() => replaceDrawings([...workspace.drawings, { ...drawing, id: crypto.randomUUID(), locked: false }])}>Copy</button>
+                <button type="button" onClick={() => replaceDrawings(workspace.drawings.map(item => item.id === drawing.id ? { ...item, locked: !item.locked } : item))}>{drawing.locked ? 'Unlock' : 'Lock'}</button>
+                {drawing.kind === 'measure' && <>
+                  {drawing.paperPositionId && <span className="text-xs text-muted-foreground">{paperPositionById.has(drawing.paperPositionId)
+                    ? 'Linked paper measurement' : 'Paper position no longer open'}</span>}
+                  {!drawing.locked && !replaying && <button type="button" onClick={() => openPaperRisk(drawing.id)}>
+                    {drawing.paperPositionId ? 'Edit paper measurement' : 'Link paper position'}
+                  </button>}
+                </>}
+                {!drawing.locked && !drawing.paperPositionId && <details>
+                  <summary>Edit</summary>
+                  {drawing.points.map((point, index) => <label className="block" key={`${index}:${point.price}`}>Point {index + 1} price
+                    <input className="w-24 bg-card border" type="number" step="0.01" defaultValue={point.price.toFixed(2)} onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.currentTarget.closest('details')?.querySelector('summary')?.focus();
+                      }
+                    }} onBlur={event => {
+                      const value = Number(event.target.value);
+                      if (!Number.isFinite(value) || value <= 0) {
+                        event.currentTarget.value = point.price.toFixed(2);
+                        return;
+                      }
+                      if (value === Number(point.price.toFixed(2))) return;
+                      replaceDrawings(workspace.drawings.map(item => item.id === drawing.id ? {
+                        ...item, points: item.points.map((p, i) => i === index ? { ...p, price: value } : p), updatedAt: new Date().toISOString(),
+                      } : item));
+                    }} />
+                  </label>)}
+                </details>}
+                {!drawing.locked && <input className="w-6" aria-label={`Edit ${drawing.kind} color`} type="color" value={drawing.color}
+                  onChange={event => replaceDrawings(workspace.drawings.map(item => item.id === drawing.id ? { ...item, color: event.target.value, updatedAt: new Date().toISOString() } : item))} />}
+                {drawing.kind === 'horizontal' && <button type="button" disabled={replaying || saveAlert.isPending}
+                  onClick={() => openPriceAlert(drawing.points[0].price)}>Create alert at line</button>}
+                <button type="button" disabled={drawing.locked} aria-label={`Delete ${drawing.kind} drawing`} onClick={() => replaceDrawings(workspace.drawings.filter(item => item.id !== drawing.id))}>×</button>
+              </div>)}
+              <button type="button" onClick={() => {
+                if (window.confirm('Clear unlocked drawings for this symbol across all intervals?')) replaceDrawings(workspace.drawings.filter(item => item.locked || drawingSymbolKey(item.symbol) !== drawingKey));
+              }}>Clear drawings</button>
+            </div>
+          </details>}
+          </div>
+        </dialog>
+        </div>
+        <div className="chart-plot">
+          <div className="chart-legend" aria-label="Candle details">
+            <span>{formatChartTime(inspectedCandle?.time ?? null)}</span>
+            {inspectedCandle && <>
+              <span>O {inspectedCandle.open.toFixed(2)}</span>
+              <span>H {inspectedCandle.high.toFixed(2)}</span>
+              <span>L {inspectedCandle.low.toFixed(2)}</span>
+              <span>C {inspectedCandle.close.toFixed(2)}</span>
+              <span>V {inspectedCandle.volume?.toLocaleString('en-IN') ?? '—'}</span>
+            </>}
+            {legendStudies.map(({ key, label, value }) => <span key={key}>{label} {value.toFixed(2)}</span>)}
+          </div>
+          <div className="chart-canvas">
         <div
           ref={containerRef}
-          className="flex-1 w-full h-full"
-          style={{ position: 'relative', width: '100%', height: '100%' }}
+          role="application"
+          aria-label="Price chart"
+          aria-describedby={activeTool ? drawingKeyboardHint : "chart-inspection-hint"}
+          onBlur={event => {
+            if (!(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest('[data-candle-navigation]'))) stopInspection();
+          }}
+          onPointerDown={event => {
+            stopInspection();
+            if (event.isPrimary && event.button === 0) drawingPointerStart.current = { x: event.clientX, y: event.clientY };
+            else drawingPointerStart.current = null;
+          }}
+          onPointerCancel={() => { drawingPointerStart.current = null; }}
+          onClick={editDrawingOnCanvas}
+          tabIndex={0}
+          onContextMenu={event => {
+            event.preventDefault();
+            const pointer = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined;
+            openChartPriceMenu(event.currentTarget.getBoundingClientRect(), pointer);
+          }}
+          onKeyDown={event => {
+            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+              event.preventDefault();
+              openChartPriceMenu(event.currentTarget.getBoundingClientRect());
+              return;
+            }
+            if (!activeTool && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+              event.preventDefault();
+              const index = keyboardCandle ? inspectionIndex + (event.key === 'ArrowLeft' ? -1 : 1) : chartData.length - 1;
+              inspectCandle(Math.max(0, Math.min(chartData.length - 1, index)));
+              return;
+            }
+            if (!activeTool && event.key === 'Escape') stopInspection();
+            handleDrawingKey(event);
+          }}
+          className="peer absolute inset-0 focus-visible:outline focus-visible:outline-primary"
         />
+        <span className="sr-only" id="chart-inspection-hint">Use left and right arrow keys to inspect candles. Press Shift+F10 for price actions.</span>
+        <span className="sr-only" aria-live="polite" aria-atomic="true">{keyboardCandle && `${formatChartTime(keyboardCandle.time)}, open ${keyboardCandle.open}, high ${keyboardCandle.high}, low ${keyboardCandle.low}, close ${keyboardCandle.close}, volume ${keyboardCandle.volume ?? 'unavailable'}${legendStudies.map(({ label, value }) => `, ${label} ${value.toFixed(2)}`).join('')}`}</span>
+        {eventPanelOpen && <ChartEventsPanel markers={eventMarkers} selected={selectedEventMarker}
+          loading={news.isPending || announcements.isPending}
+          partialError={news.isError || announcements.isError}
+          showMarkers={workspace.eventMarkers === true}
+          onToggleMarkers={() => setWorkspace(previous => ({ ...previous, eventMarkers: !previous.eventMarkers }))}
+          onSelect={id => setEventPanel({ scope, id })}
+          onBack={() => setEventPanel({ scope, id: null })} onClose={closeEvents} />}
+        {priceMenu && !replaying && <ChartPriceMenu position={priceMenu} onCreateAlert={openPriceAlert} onDismiss={dismissPriceMenu} onTab={tabFromPriceMenu} theme={chartTheme} />}
 
-        {/* Chart Overlay Info */}
-        <div className="absolute top-3 left-3 right-3 z-10 flex flex-col gap-2 pointer-events-none">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-wrap">
-              <Badge
-                variant={isConnected ? 'success' : 'warning'}
-                className="font-mono text-xs flex items-center gap-1"
-              >
-                {isConnected ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
-                {isConnected ? 'LIVE WS' : 'MOCK DATA'}
-              </Badge>
-              {isLoading && <span className="text-xs text-muted-foreground animate-pulse">Loading…</span>}
-              {!isConnected && !isLoading && (
-                <Badge variant="warning" className="font-mono text-xs">
-                  Fallback: Mock Data
-                </Badge>
-              )}
-              {isConnected && (
-                <>
-                  <Badge variant="default" className="font-mono text-xs">
-                    ORB 15m: ₹2,965 – ₹2,985
-                  </Badge>
-                  <Badge variant="success" className="font-mono text-xs">
-                    VWAP: ₹2,972.10
-                  </Badge>
-                  <Badge variant="info" className="font-mono text-xs">
-                    RSI: 64.2
-                  </Badge>
-                </>
-              )}
-              {showIndicators && isConnected && (
-                <>
-                  <Badge variant="warning" className="font-mono text-xs">
-                    EMA 20: ₹2,968.40
-                  </Badge>
-                  <Badge variant="destructive" className="font-mono text-xs">
-                    EMA 50: ₹2,945.20
-                  </Badge>
-                  <Badge variant="default" className="font-mono text-xs">
-                    MACD: +12.4
-                  </Badge>
-                </>
-              )}
-            </div>
-
-            <div className="flex items-center gap-3 pointer-events-auto">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground font-mono">
-                <Zap className="h-3 w-3" />
-                <span>
-                  {currentSymbol.change >= 0 ? '+' : ''}{currentSymbol.change.toFixed(2)}%
-                </span>
-              </div>
-              <div className="flex items-center gap-1 text-xs text-muted-foreground font-mono">
-                <TrendingUp className="h-3 w-3 text-bullish" />
-                <span>High: ₹{(currentSymbol.ltp + 15).toLocaleString()}</span>
-              </div>
-              <div className="flex items-center gap-1 text-xs text-muted-foreground font-mono">
-                <TrendingDown className="h-3 w-3 text-bearish" />
-                <span>Low: ₹{(currentSymbol.ltp - 25).toLocaleString()}</span>
-              </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8"
-                onClick={() => setUseLiveData(!useLiveData)}
-                aria-label={useLiveData ? 'Switch to mock data' : 'Switch to live data'}
-                title={useLiveData ? 'Using live WebSocket data' : 'Using mock data (click for live)'}
-              >
-                {useLiveData ? (
-                  <Wifi className="h-3.5 w-3.5 text-bullish" />
-                ) : (
-                  <WifiOff className="h-3.5 w-3.5 text-warning" />
-                )}
-              </Button>
-            </div>
-          </div>
+        <p className={activeTool ? 'absolute bottom-12 left-3 z-20 bg-card border p-1' : 'sr-only'} aria-live="polite" aria-atomic="true">
+          {activeTool && (activeTool === 'trend' ? draft.length ? 'Select the second point' : 'Select the first point' : activeTool === 'alert' ? 'Select a price on the chart' : activeTool === 'measure' ? ['Select entry', 'Select target', 'Select stop'][draft.length] : `Select point ${draft.length + 1} of ${DRAWING_POINTS[activeTool]}`)}
+        </p>
+        {activeTool && <p id={drawingKeyboardHint} className="sr-only peer-focus-visible:not-sr-only peer-focus-visible:absolute peer-focus-visible:bottom-32 peer-focus-visible:left-3 peer-focus-visible:right-2 peer-focus-visible:z-20 peer-focus-visible:rounded peer-focus-visible:border peer-focus-visible:bg-card peer-focus-visible:p-1 peer-focus-visible:text-xs">
+          Use left and right to choose a candle and up and down to adjust price. Press Enter to place a point or Escape to cancel.
+        </p>}
+        {activeTool && keyboardPoint && <span className="sr-only" role="status">
+          {formatChartTime(keyboardPoint.time)}, {formatQuotePrice(keyboardPoint.price)}
+        </span>}
+        {selectedDrawing && <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-center gap-2 rounded border bg-card px-2 py-1 text-xs">
+          <span role="status">{selectedDrawing.locked ? 'Drawing locked'
+            : movingDrawingPoint !== undefined ? 'Choose a new position for this point'
+            : 'Click a handle to move its point'}</span>
+          {movingDrawingPoint !== undefined && <Button size="sm" variant="ghost" onClick={() => setMovingDrawingPoint(undefined)}>Cancel move</Button>}
+          {selectedRisk && <span className="tabular-nums">Paper {selectedPaperPosition?.type} · Risk {formatQuotePrice(selectedRisk.risk)} · Reward {formatQuotePrice(selectedRisk.reward)} · Reward/risk {selectedRisk.rewardToRisk.toFixed(2)}:1</span>}
+          {selectedDrawing.kind === 'measure' && !selectedDrawing.locked && !replaying &&
+            <Button size="sm" variant="ghost" onClick={() => openPaperRisk(selectedDrawing.id)}>
+              {selectedDrawing.paperPositionId ? 'Edit paper measurement' : 'Link paper position'}
+            </Button>}
+          <Button size="sm" variant="ghost" onClick={() => { setSelectedDrawingId(null); setMovingDrawingPoint(undefined); }}>Deselect drawing</Button>
+        </div>}
+        <p className={feedback && feedback !== ALERT_SAVED_MESSAGE ? 'absolute bottom-20 left-3 z-20 bg-card border p-1' : 'sr-only'}
+          aria-live="polite" aria-atomic="true">{feedback === ALERT_SAVED_MESSAGE ? '' : feedback}</p>
+        <div className="absolute top-2 left-2 z-10">
+          {isLoading && <span className="text-xs text-muted-foreground" role="status">Loading candles…</span>}
+          {!isLoading && !chartData.length && <Button size="sm" onClick={handleRefresh}>
+            {history.isError ? 'History unavailable' : 'No candles for this interval'} · Retry
+          </Button>}
         </div>
-
-        {/* Bottom status bar */}
-        <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between pointer-events-none">
-          <div className="flex items-center gap-3 text-xs text-muted-foreground font-mono">
-            <span>Crosshair: ₹{currentSymbol.ltp.toLocaleString()}</span>
-            <span>Volume: 4.8M</span>
-            <span>Time: 15:29</span>
-          </div>
-          <div className="flex items-center gap-1 text-xs text-muted-foreground pointer-events-auto">
-            <kbd className="px-1.5 py-0.5 rounded bg-muted border border-border text-[10px]">
-              ←/→
-            </kbd>
-            <span className="text-[10px]">Navigate</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-muted border border-border text-[10px] mx-1">
-              +/-
-            </kbd>
-            <span className="text-[10px]">Zoom</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-muted border border-border text-[10px]">R</kbd>
-            <span className="text-[10px]">Reset</span>
-          </div>
+        </div>
         </div>
       </div>
+
+      <footer className="chart-footer">
+        <select aria-label="Visible range" value={range} onChange={event => applyRange(Number(event.target.value))}>
+          <option value={0}>All bars</option><option value={30}>30 bars</option><option value={100}>100 bars</option><option value={250}>250 bars</option>
+        </select>
+        <Button size="sm" variant="ghost" onClick={fitChart}>Fit chart</Button>
+        <div className="flex flex-wrap items-center gap-1" data-candle-navigation
+          onBlur={event => {
+            if (event.relatedTarget !== containerRef.current && !event.currentTarget.contains(event.relatedTarget)) stopInspection();
+          }}>
+          <Button size="sm" variant="ghost" aria-pressed={!!keyboardCandle} disabled={!!activeTool || !chartData.length} onClick={event => {
+            if (keyboardCandle) { stopInspection(); return; }
+            if (event.detail === 0) containerRef.current?.focus({ preventScroll: true });
+            inspectCandle(chartData.length - 1);
+          }}>Inspect candle</Button>
+          {keyboardCandle && <>
+            <Button size="sm" variant="ghost" disabled={inspectionIndex <= 0} onClick={() => inspectCandle(inspectionIndex - 1)}>Previous candle</Button>
+            <Button size="sm" variant="ghost" disabled={inspectionIndex >= chartData.length - 1} onClick={() => inspectCandle(inspectionIndex + 1)}>Next candle</Button>
+            <Button size="sm" variant="outline" disabled={replaying || saveAlert.isPending}
+              onClick={() => openPriceAlert(keyboardCandle.close)}>Alert at candle close</Button>
+          </>}
+        </div>
+        <ChartToolButton label="Refresh" icon={<RefreshCw />} onClick={handleRefresh} />
+        {!replaying && Number.isFinite(tradeTime) && <span>Last trade {IST_DATE.format(tradeTime)}, {IST_CLOCK_SECONDS.format(tradeTime)} IST</span>}
+        {!replaying && receivedAt !== undefined && <span>Quote received {IST_DATE.format(receivedAt)}, {IST_CLOCK_SECONDS.format(receivedAt)} IST</span>}
+        <span className="ml-auto">Time (IST)</span>
+      </footer>
+      {comparePane && comparisonInstrument !== instrument && !replaying && mainChart && seriesRef.current && compareHistory.data?.candles.length ? (
+        <ComparisonPane key={compareSymbol} symbol={compareSymbol} main={mainChart} crosshair={paneCrosshair}
+          timeline={chartData} comparison={compareHistory.data.candles} theme={chartTheme} />
+      ) : null}
+      {multiPane && !replaying && companionSymbols.length > 0 && mainChart && (
+        <div role="region" aria-label="Companion price charts"
+          className={cn('grid shrink-0 grid-cols-1 gap-2 p-2', companionSymbols.length > 1 && 'md:grid-cols-2',
+            companionSymbols.length > 2 && '2xl:grid-cols-3')}>
+          {companionSymbols.map(ticker => <SymbolChartPane key={ticker} symbol={ticker} resolution={resolution}
+            main={mainChart} timeline={chartData} crosshair={paneCrosshair} theme={chartTheme}
+            quote={contextQuotes.data?.[chartInstrumentKey(ticker)]?.price} onRemove={() => removePricePane(ticker)}
+            onPromote={() => promotePane(ticker)} />)}
+        </div>
+      )}
+      {oscillators.map(({ indicator, series }) => (
+        <OscillatorPane key={indicator.id} main={mainChart} indicator={indicator} bars={chartData} series={series}
+          theme={chartTheme} height={workspace.paneHeights[indicator.id] ?? 120}
+          onResize={height => setWorkspace(previous => ({ ...previous, paneHeights: { ...previous.paneHeights, [indicator.id]: height } }))} />
+      ))}
     </div>
   );
 }

@@ -1,0 +1,65 @@
+.research-workspace {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.research-workspace :is(input, select) {
+  border-color: var(--color-control-outline);
+}
+
+.research-workspace :is(button, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.research-table {
+  position: relative;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.research-table > :first-child:has(> table) {
+  overflow: visible;
+}
+
+.research-table > table,
+.research-table > :first-child > table {
+  min-width: max-content;
+}
+
+.research-table :is(th, td) {
+  white-space: nowrap;
+}
+
+.research-table :is(th, td):first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background-color: var(--color-card);
+}
+
+.research-workspace [role="tablist"] {
+  flex-wrap: wrap;
+}
+
+@media (width < 640px) {
+  .research-workspace :is(input:not([type="checkbox"]), select) {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+
+.research-stock-dialog {
+  width: min(26rem, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+}
+
+.research-stock-dialog::backdrop {
+  background: #0009;
+}

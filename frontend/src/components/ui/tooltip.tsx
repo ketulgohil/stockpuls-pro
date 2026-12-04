@@ -162,11 +162,40 @@ export function Tooltip({
   );
 
   const clonedChild = React.isValidElement(children)
-    ? React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
-        ref: triggerRef,
-        ...triggerProps,
-        ...(children.props as Record<string, unknown>),
-      })
+    ? (() => {
+        const childProps = (children.props ?? {}) as Record<string, unknown>;
+        const composed: Record<string, unknown> = {};
+
+        // Run both the caller's handler and the tooltip's own handler instead of
+        // letting the child spread silently replace the tooltip behaviour.
+        (Object.keys(triggerProps) as Array<keyof typeof triggerProps>).forEach((eventName) => {
+          const childHandler = childProps[eventName] as
+            | ((event: React.SyntheticEvent) => void)
+            | undefined;
+          const tooltipHandler = triggerProps[eventName] as (event: React.SyntheticEvent) => void;
+          composed[eventName] = (event: React.SyntheticEvent) => {
+            childHandler?.(event);
+            tooltipHandler(event);
+          };
+        });
+
+        // Merge refs so both the tooltip positioning and the caller's ref work.
+        const childRef = (children.props as { ref?: React.Ref<HTMLElement> }).ref;
+        const mergedRef = (node: HTMLElement | null) => {
+          triggerRef.current = node;
+          if (typeof childRef === 'function') {
+            childRef(node);
+          } else if (childRef && typeof childRef === 'object') {
+            (childRef as React.MutableRefObject<HTMLElement | null>).current = node;
+          }
+        };
+
+        return React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
+          ...childProps,
+          ...composed,
+          ref: mergedRef,
+        });
+      })()
     : children;
 
   const tooltipContent = state.isOpen
@@ -175,7 +204,7 @@ export function Tooltip({
           ref={tooltipRef}
           role="tooltip"
           className={cn(
-            'absolute z-[var(--z-tooltip)] px-3 py-1.5 text-xs font-medium text-on-accent bg-accent rounded-md shadow-3',
+            'absolute z-[var(--z-tooltip)] px-3 py-1.5 text-xs font-medium text-foreground bg-card border border-border rounded-md shadow-3',
             'animate-fade-in',
             'pointer-events-none',
           )}
@@ -188,15 +217,15 @@ export function Tooltip({
               [side === 'top' ? 'bottom' : side === 'bottom' ? 'top' : side === 'left' ? 'right' : 'left']: '-8px',
               [side === 'top' || side === 'bottom' ? 'left' : 'top']: `${state.arrowX}px`,
               transform: 'translateX(-50%) translateY(-50%)',
-              borderTopColor: side === 'bottom' ? 'var(--color-accent)' : undefined,
-              borderBottomColor: side === 'top' ? 'var(--color-accent)' : undefined,
-              borderLeftColor: side === 'right' ? 'var(--color-accent)' : undefined,
-              borderRightColor: side === 'left' ? 'var(--color-accent)' : undefined,
+              borderTopColor: side === 'bottom' ? 'var(--color-card)' : undefined,
+              borderBottomColor: side === 'top' ? 'var(--color-card)' : undefined,
+              borderLeftColor: side === 'right' ? 'var(--color-card)' : undefined,
+              borderRightColor: side === 'left' ? 'var(--color-card)' : undefined,
             }}
             aria-hidden="true"
           />
         </div>,
-        document.body,
+        document.fullscreenElement ?? document.body,
       )
     : null;
 

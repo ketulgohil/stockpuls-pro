@@ -36,6 +36,15 @@ export function formatPercent(value: number): string {
   return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
 }
 
+// Compact Indian currency formatting (₹1.2 K / ₹3.4 L / ₹5.6 Cr).
+export function formatCompactCurrency(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)} Cr`;
+  if (abs >= 1_00_000) return `₹${(value / 1_00_000).toFixed(2)} L`;
+  if (abs >= 1_000) return `₹${(value / 1_000).toFixed(1)} K`;
+  return `₹${value.toLocaleString('en-IN')}`;
+}
+
 export function formatDate(timestamp: number, options: FormatOptions = {}): string {
   const { locale = DEFAULT_LOCALE } = options;
   return new Date(timestamp).toLocaleDateString(locale, {

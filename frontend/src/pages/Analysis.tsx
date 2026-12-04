@@ -1,3 +1,6 @@
+import { formatQuoteChange } from '@/api/liveQuotes';
+import { ResearchTableRegion } from '@/features/research/researchTable';
+import '@/features/research/research.css';
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { BarChart2, Loader2, TrendingUp, TrendingDown, Target, RefreshCw, DollarSign, Activity, PieChart, LineChart as LucideLineChart } from 'lucide-react';
@@ -165,7 +168,7 @@ const generateExposureData = (trades: Trade[]): ExposureData[] => {
   const colors = [
     'var(--color-bullish)', 'var(--color-primary)', 'var(--color-info)',
     'var(--color-warning)', 'var(--color-destructive)', 'var(--color-accent)',
-    '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16',
+    'var(--color-chart-text-muted)', 'var(--color-primary)', 'var(--color-info)', 'var(--color-warning)',
   ];
 
   return Array.from(sectorMap.entries())
@@ -196,7 +199,7 @@ const formatCurrency = (value: number): string => {
 };
 
 const formatPercent = (value: number): string => {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
+  return formatQuoteChange(value);
 };
 
 export function Analysis() {
@@ -255,7 +258,7 @@ export function Analysis() {
   const avgLossPct = losingTrades > 0 ? Math.abs(filteredTrades.filter(t => t.pnl <= 0).reduce((sum, t) => sum + t.pnlPercent, 0) / losingTrades) : 0;
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-lg md:space-y-xl">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -264,7 +267,7 @@ export function Analysis() {
             Deep Analytics
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Multi-factor scoring, valuation models, peer benchmarking, and AI narrative generation
+            Sample trades for exploring P&L, sector exposure, and drawdown.
           </p>
         </div>
         <div className="flex items-center gap-sm">
@@ -272,6 +275,7 @@ export function Analysis() {
             value={dateRange}
             onChange={e => setDateRange(e.target.value as DateRange)}
             options={DATE_RANGES.map(d => ({ value: d.value, label: d.label }))}
+            aria-label="Analysis date range"
             placeholder="Select range"
             size="sm"
             className="w-36"
@@ -281,7 +285,7 @@ export function Analysis() {
             Refresh
           </Button>
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+            Sample loaded: {lastUpdated.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })} IST
           </span>
         </div>
       </div>
@@ -298,11 +302,12 @@ export function Analysis() {
                 onClick={() => setActiveTab(tab.value)}
                 className="rounded-none border-0 hover:bg-muted/50 transition-colors"
                 role="tab"
+                id={`${tab.value}-tab`}
                 aria-selected={activeTab === tab.value}
                 aria-controls={`panel-${tab.value}`}
               >
                 <tab.icon className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden sm:inline ml-1">{tab.label}</span>
+                <span className="ml-1">{tab.label}</span>
               </Button>
             ))}
           </div>
@@ -365,7 +370,7 @@ export function Analysis() {
                             <stop offset="95%" stopColor="var(--color-bullish)" stopOpacity={0} />
                           </linearGradient>
                         </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" vertical={false} />
                         <XAxis dataKey="date" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} interval="preserveStartEnd" />
                         <YAxis tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} tickFormatter={v => formatCurrency(v).replace('₹', '').replace('Cr', '').trim()} width={60} />
                         <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} labelFormatter={d => new Date(d).toLocaleDateString('en-IN')} formatter={(v: number) => [formatCurrency(v), 'Cumulative P&L']} />
@@ -386,7 +391,7 @@ export function Analysis() {
                   <CardBody className="p-0 px-lg pb-lg h-[300px]">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={winLossData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }} layout="vertical">
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" horizontal={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" horizontal={false} />
                         <XAxis type="number" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} />
                         <YAxis type="category" dataKey="range" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} width={100} />
                         <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} formatter={(v: number, name: string) => [name === 'count' ? v : formatCurrency(v), name === 'count' ? 'Trades' : 'Total P&L']} />
@@ -417,7 +422,7 @@ export function Analysis() {
                           cy="50%"
                           innerRadius={60}
                           outerRadius={100}
-                          fill="#8884d8"
+                          fill="var(--color-primary)"
                           dataKey="value"
                           nameKey="sector"
                           label={({ sector, percent }) => `${sector} ${(percent * 100).toFixed(0)}%`}
@@ -451,7 +456,7 @@ export function Analysis() {
                             <stop offset="95%" stopColor="var(--color-destructive)" stopOpacity={0} />
                           </linearGradient>
                         </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" vertical={false} />
                         <XAxis dataKey="date" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} interval="preserveStartEnd" />
                         <YAxis tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} tickFormatter={v => formatCurrency(v).replace('₹', '').replace('Cr', '').trim()} width={60} reversed />
                         <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} labelFormatter={d => new Date(d).toLocaleDateString('en-IN')} formatter={(v: number) => [formatCurrency(v), 'Drawdown']} />
@@ -505,7 +510,7 @@ export function Analysis() {
                           <stop offset="95%" stopColor="var(--color-bullish)" stopOpacity={0} />
                         </linearGradient>
                       </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" vertical={false} />
                       <XAxis dataKey="date" tick={{ fontSize: 12, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} interval="preserveStartEnd" />
                       <YAxis tick={{ fontSize: 12, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} tickFormatter={v => formatCurrency(v)} width={80} />
                       <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} labelFormatter={d => new Date(d).toLocaleDateString('en-IN')} formatter={(v: number) => [formatCurrency(v), 'Cumulative P&L']} />
@@ -527,7 +532,7 @@ export function Analysis() {
                 <CardBody className="p-0 px-lg pb-lg h-[300px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={pnlData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" vertical={false} />
                       <XAxis dataKey="date" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} interval="preserveStartEnd" />
                       <YAxis tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} tickFormatter={v => formatCurrency(v)} width={60} />
                       <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} labelFormatter={d => new Date(d).toLocaleDateString('en-IN')} formatter={(v: number) => [formatCurrency(v), 'Daily P&L']} />
@@ -557,7 +562,7 @@ export function Analysis() {
                   <CardBody className="p-0 px-lg pb-lg h-[400px]">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={winLossData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }} layout="vertical">
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" horizontal={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" horizontal={false} />
                         <XAxis type="number" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} />
                         <YAxis type="category" dataKey="range" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} width={100} />
                         <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} formatter={(v: number) => [v, 'Trades']} />
@@ -577,7 +582,7 @@ export function Analysis() {
                   <CardBody className="p-0 px-lg pb-lg h-[400px]">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={winLossData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }} layout="vertical">
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" horizontal={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" horizontal={false} />
                         <XAxis type="number" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} tickFormatter={v => formatCurrency(v)} />
                         <YAxis type="category" dataKey="range" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} width={100} />
                         <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} formatter={(v: number) => [formatCurrency(v), 'Total P&L']} />
@@ -600,36 +605,36 @@ export function Analysis() {
                   </CardTitle>
                 </CardHeader>
                 <CardBody className="p-0 px-lg pb-lg">
-                  <div className="overflow-x-auto">
-                    <table className="w-full" role="table">
+                  <ResearchTableRegion label="Distribution summary, scroll for more columns">
+                    <table className="w-full text-sm" aria-label="Distribution summary">
                       <thead>
                         <tr className="border-b border-border bg-muted/30">
                           <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Return Range</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Trade Count</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Total P&L</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Avg P&L/Trade</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">% of Trades</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Trade Count</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Total P&L</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Avg P&L/Trade</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">% of Trades</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/50">
                         {winLossData.map((entry, index) => (
                           <tr key={entry.range} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                             <td className="px-4 py-3 font-mono text-sm text-foreground">{entry.range}</td>
-                            <td className="px-4 py-3 text-center font-mono text-foreground">{entry.count}</td>
-                            <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: entry.totalPnL >= 0 ? 'var(--color-bullish)' : 'var(--color-destructive)' }}>
+                            <td className="px-4 py-3 text-right tabular-nums text-foreground">{entry.count}</td>
+                            <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: entry.totalPnL >= 0 ? 'var(--color-bullish)' : 'var(--color-destructive)' }}>
                               {entry.totalPnL >= 0 ? '+' : ''}{formatCurrency(entry.totalPnL)}
                             </td>
-                            <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: entry.count > 0 && entry.totalPnL / entry.count >= 0 ? 'var(--color-bullish)' : 'var(--color-destructive)' }}>
+                            <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: entry.count > 0 && entry.totalPnL / entry.count >= 0 ? 'var(--color-bullish)' : 'var(--color-destructive)' }}>
                               {entry.count > 0 ? (entry.totalPnL / entry.count >= 0 ? '+' : '') + formatCurrency(entry.totalPnL / entry.count) : '—'}
                             </td>
-                            <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">
+                            <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">
                               {totalTrades > 0 ? ((entry.count / totalTrades) * 100).toFixed(1) + '%' : '0%'}
                             </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </ResearchTableRegion>
                 </CardBody>
               </Card>
             </div>
@@ -655,7 +660,7 @@ export function Analysis() {
                           cy="50%"
                           innerRadius={60}
                           outerRadius={130}
-                          fill="#8884d8"
+                          fill="var(--color-primary)"
                           dataKey="value"
                           nameKey="sector"
                           label={({ sector, percent }) => `${sector} ${(percent * 100).toFixed(1)}%`}
@@ -682,7 +687,7 @@ export function Analysis() {
                   <CardBody className="p-0 px-lg pb-lg h-[450px]">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={exposureData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }} layout="vertical">
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" horizontal={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" horizontal={false} />
                         <XAxis type="number" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} tickFormatter={v => formatCurrency(v)} />
                         <YAxis type="category" dataKey="sector" tick={{ fontSize: 11, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} width={140} />
                         <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} formatter={(v: number) => [formatCurrency(v), 'Exposure']} />
@@ -705,14 +710,14 @@ export function Analysis() {
                   </CardTitle>
                 </CardHeader>
                 <CardBody className="p-0 px-lg pb-lg">
-                  <div className="overflow-x-auto">
-                    <table className="w-full" role="table">
+                  <ResearchTableRegion label="Exposure details, scroll for more columns">
+                    <table className="w-full text-sm" aria-label="Exposure details">
                       <thead>
                         <tr className="border-b border-border bg-muted/30">
                           <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Sector</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Exposure</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">% of Total</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Trades</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Exposure</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">% of Total</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Trades</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/50">
@@ -739,15 +744,15 @@ export function Analysis() {
                                   <span className="font-medium text-foreground">{entry.sector}</span>
                                 </div>
                               </td>
-                              <td className="px-4 py-3 text-center font-mono text-foreground">{formatCurrency(entry.value)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-foreground">{totalExposure > 0 ? ((entry.value / totalExposure) * 100).toFixed(1) + '%' : '0%'}</td>
-                              <td className="px-4 py-3 text-center font-mono text-muted-foreground">{sectorTrades.length}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-foreground">{formatCurrency(entry.value)}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-foreground">{totalExposure > 0 ? ((entry.value / totalExposure) * 100).toFixed(1) + '%' : '0%'}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-muted-foreground">{sectorTrades.length}</td>
                             </tr>
                           );
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </ResearchTableRegion>
                 </CardBody>
               </Card>
             </div>
@@ -772,7 +777,7 @@ export function Analysis() {
                           <stop offset="95%" stopColor="var(--color-destructive)" stopOpacity={0} />
                         </linearGradient>
                       </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-chart-grid)" vertical={false} />
                       <XAxis dataKey="date" tick={{ fontSize: 12, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={{ stroke: 'var(--color-border)' }} interval="preserveStartEnd" />
                       <YAxis tick={{ fontSize: 12, fill: 'var(--color-muted-foreground)' }} tickLine={false} axisLine={false} tickFormatter={v => formatCurrency(v)} width={80} reversed />
                       <Tooltip contentStyle={{ backgroundColor: 'var(--color-card)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }} labelFormatter={d => new Date(d).toLocaleDateString('en-IN')} formatter={(v: number) => [formatCurrency(v), 'Drawdown']} />
@@ -827,16 +832,16 @@ export function Analysis() {
                   </CardTitle>
                 </CardHeader>
                 <CardBody className="p-0 px-lg pb-lg">
-                  <div className="overflow-x-auto">
-                    <table className="w-full" role="table">
+                  <ResearchTableRegion label="Drawdown periods, scroll for more columns">
+                    <table className="w-full text-sm" aria-label="Drawdown periods">
                       <thead>
                         <tr className="border-b border-border bg-muted/30">
                           <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Peak Date</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Valley Date</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Peak Value</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Valley Value</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Drawdown</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Duration</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Valley Date</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Peak Value</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Valley Value</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Drawdown</th>
+                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Duration</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/50">
@@ -850,17 +855,17 @@ export function Analysis() {
                           return (
                             <tr key={period.date} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                               <td className="px-4 py-3 font-mono text-sm text-foreground">{peakDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{valleyDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(period.peak)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(valley.valley)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-destructive">{formatCurrency(period.drawdown)}</td>
-                              <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{durationDays}d</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{valleyDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCurrency(period.peak)}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatCurrency(valley.valley)}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-destructive">{formatCurrency(period.drawdown)}</td>
+                              <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{durationDays}d</td>
                             </tr>
                           );
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </ResearchTableRegion>
                 </CardBody>
               </Card>
             </div>

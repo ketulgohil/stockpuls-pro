@@ -1,3 +1,6 @@
+import '@/features/trading/trading.css';
+import { TradeModeBadge, OrderStateBadge } from '@/features/trading/tradeLabels';
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
 import { useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -5,29 +8,29 @@ import { Compass, Search, Target, Flag, Zap, Scale, FileText, Clock, Building2, 
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/components/ui/cn';
+import { cn, formatCompactCurrency, formatPercent } from '@/components/ui/cn';
 import { useAppStore } from '@/stores/useAppStore';
 
 const STEPS = [
-  { id: 'step-1', num: 1, title: 'Scanner', desc: 'Identify high-probability setups', icon: Search, color: '#3B82F6' },
-  { id: 'step-2', num: 2, title: 'Entry Trigger', desc: 'Confluence validation & timing', icon: Target, color: '#22C55E' },
-  { id: 'step-3', num: 3, title: 'Exit Strategy', desc: 'Target levels & trailing rules', icon: Flag, color: '#F59E0B' },
-  { id: 'step-4', num: 4, title: 'Position Size', desc: 'Capital allocation & risk sizing', icon: Scale, color: '#8B5CF6' },
-  { id: 'step-5', num: 5, title: 'Risk Check', desc: 'Max risk per trade validation', icon: Shield, color: '#EF4444' },
-  { id: 'step-6', num: 6, title: 'Order Execution', desc: 'Submit paper/live order', icon: FileText, color: '#06B6D4' },
-  { id: 'step-7', num: 7, title: 'Time Machine', desc: 'Historical trade replay', icon: Clock, color: '#EC4899' },
-  { id: 'step-8', num: 8, title: 'Institutional Flow', desc: 'FII/DII block trades analysis', icon: Building2, color: '#84CC16' },
-  { id: 'step-9', num: 9, title: 'Analyst Consensus', desc: 'Price targets & ratings', icon: Users, color: '#F97316' },
-  { id: 'step-10', num: 10, title: 'Alerts & Guard', desc: 'Automated trade monitor', icon: Bell, color: '#6366F1' },
+  { id: 'step-1', num: 1, title: 'Scanner', desc: 'Identify high-probability setups', icon: Search, color: 'var(--color-primary)' },
+  { id: 'step-2', num: 2, title: 'Entry Trigger', desc: 'Confluence validation & timing', icon: Target, color: 'var(--color-primary)' },
+  { id: 'step-3', num: 3, title: 'Exit Strategy', desc: 'Target levels & trailing rules', icon: Flag, color: 'var(--color-primary)' },
+  { id: 'step-4', num: 4, title: 'Position Size', desc: 'Capital allocation & risk sizing', icon: Scale, color: 'var(--color-primary)' },
+  { id: 'step-5', num: 5, title: 'Risk Check', desc: 'Max risk per trade validation', icon: Shield, color: 'var(--color-primary)' },
+  { id: 'step-6', num: 6, title: 'Order Review', desc: 'Review sample order states', icon: FileText, color: 'var(--color-primary)' },
+  { id: 'step-7', num: 7, title: 'Time Machine', desc: 'Historical trade replay', icon: Clock, color: 'var(--color-primary)' },
+  { id: 'step-8', num: 8, title: 'Institutional Flow', desc: 'FII/DII block trades analysis', icon: Building2, color: 'var(--color-primary)' },
+  { id: 'step-9', num: 9, title: 'Example Analyst Targets', desc: 'Price targets & ratings', icon: Users, color: 'var(--color-primary)' },
+  { id: 'step-10', num: 10, title: 'Alerts & Guard', desc: 'Automated trade monitor', icon: Bell, color: 'var(--color-primary)' },
 ];
 
 // Mock data for each step
 const SCANNER_RESULTS = [
-  { symbol: 'TATAMOTORS', name: 'Tata Motors', price: 985.40, change: 3.45, signal: 'ORB Breakout', score: 92, volume: '4.8M', timeframe: '15m' },
-  { symbol: 'RELIANCE', name: 'Reliance Industries', price: 2980.40, change: 2.15, signal: 'VWAP Reclaim', score: 88, volume: '3.2M', timeframe: '15m' },
-  { symbol: 'SBIN', name: 'State Bank of India', price: 825.40, change: 1.85, signal: 'Supertrend Flip', score: 85, volume: '5.1M', timeframe: '30m' },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank', price: 1089.30, change: 1.25, signal: 'RSI 60 Cross', score: 82, volume: '2.8M', timeframe: '15m' },
-  { symbol: 'BAJFINANCE', name: 'Bajaj Finance', price: 7245.60, change: 2.80, signal: 'Volume Surge', score: 79, volume: '890K', timeframe: '5m' },
+  { symbol: 'TATAMOTORS', name: 'Tata Motors', signal: 'ORB Breakout', score: 92, volume: '4.8M', timeframe: '15m' },
+  { symbol: 'RELIANCE', name: 'Reliance Industries', signal: 'VWAP Reclaim', score: 88, volume: '3.2M', timeframe: '15m' },
+  { symbol: 'SBIN', name: 'State Bank of India', signal: 'Supertrend Flip', score: 85, volume: '5.1M', timeframe: '30m' },
+  { symbol: 'ICICIBANK', name: 'ICICI Bank', signal: 'RSI 60 Cross', score: 82, volume: '2.8M', timeframe: '15m' },
+  { symbol: 'BAJFINANCE', name: 'Bajaj Finance', signal: 'Volume Surge', score: 79, volume: '890K', timeframe: '5m' },
 ];
 
 const ENTRY_TRIGGERS = [
@@ -80,10 +83,10 @@ const INSTITUTIONAL_FLOWS = [
 ];
 
 const ANALYST_CONSENSUS = [
-  { symbol: 'TATAMOTORS', rating: 'BUY', target: 1150, current: 985.40, upside: 16.7, analysts: 28, strongBuy: 12, buy: 10, hold: 6 },
-  { symbol: 'RELIANCE', rating: 'BUY', target: 3200, current: 2980.40, upside: 7.4, analysts: 32, strongBuy: 15, buy: 12, hold: 5 },
-  { symbol: 'SBIN', rating: 'BUY', target: 950, current: 825.40, upside: 15.1, analysts: 25, strongBuy: 10, buy: 11, hold: 4 },
-  { symbol: 'ICICIBANK', rating: 'BUY', target: 1250, current: 1089.30, upside: 14.8, analysts: 30, strongBuy: 14, buy: 12, hold: 4 },
+  { symbol: 'TATAMOTORS', rating: 'BUY', target: 1150, analysts: 28, strongBuy: 12, buy: 10, hold: 6 },
+  { symbol: 'RELIANCE', rating: 'BUY', target: 3200, analysts: 32, strongBuy: 15, buy: 12, hold: 5 },
+  { symbol: 'SBIN', rating: 'BUY', target: 950, analysts: 25, strongBuy: 10, buy: 11, hold: 4 },
+  { symbol: 'ICICIBANK', rating: 'BUY', target: 1250, analysts: 30, strongBuy: 14, buy: 12, hold: 4 },
 ];
 
 const ALERTS = [
@@ -92,17 +95,6 @@ const ALERTS = [
   { id: 'ALT-003', symbol: 'SBIN', type: 'VOLUME SPIKE', message: 'Unusual volume: 3.4x avg in last 5 min', severity: 'info', time: '11:25:30', acknowledged: true },
   { id: 'ALT-004', symbol: 'ICICIBANK', type: 'ENTRY TRIGGERED', message: 'ORB 30m breakout confirmed at ₹1092', severity: 'success', time: '11:25:00', acknowledged: false },
 ];
-
-const formatCurrency = (value: number): string => {
-  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)} Cr`;
-  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(2)} L`;
-  if (value >= 1_000) return `₹${(value / 1_000).toFixed(1)} K`;
-  return `₹${value.toLocaleString('en-IN')}`;
-};
-
-const formatPercent = (value: number): string => {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
-};
 
 const formatNumber = (value: number): string => {
   return value.toLocaleString('en-IN');
@@ -114,6 +106,8 @@ export function TraderDesk() {
   const { setActiveSubTab } = useAppStore();
   const currentStepId = subTab || 'step-1';
   const currentStep = STEPS.find((s) => s.id === currentStepId) || STEPS[0];
+  const quotes = useLiveQuotes(currentStepId === 'step-1' ? SCANNER_RESULTS.map(row => row.symbol)
+    : currentStepId === 'step-9' ? ANALYST_CONSENSUS.map(row => row.symbol) : []);
   const currentStepIndex = STEPS.findIndex(s => s.id === currentStepId);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -148,8 +142,8 @@ export function TraderDesk() {
             <CardTitle className="text-base font-semibold">Scanner Results</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -168,8 +162,8 @@ export function TraderDesk() {
                     <tr key={stock.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                       <td className="px-4 py-3 font-semibold text-foreground font-mono">{stock.symbol}</td>
                       <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(stock.price)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm" style={{ color: stock.change >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(stock.change)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[stock.symbol]?.price)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quotes.data?.[stock.symbol]?.change ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatQuoteChange(quotes.data?.[stock.symbol]?.changePercent)}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="default" size="sm" className="text-[10px]">{stock.signal}</Badge>
                       </td>
@@ -181,7 +175,7 @@ export function TraderDesk() {
                           <span className="font-bold font-mono text-sm">{stock.score}</span>
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{stock.volume}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{quotes.data?.[stock.symbol]?.volume?.toLocaleString() ?? '—'}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="default" size="sm" className="text-[10px]">{stock.timeframe}</Badge>
                       </td>
@@ -205,8 +199,8 @@ export function TraderDesk() {
             <CardTitle className="text-base font-semibold">Entry Triggers & Confluence</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -239,7 +233,7 @@ export function TraderDesk() {
                           ))}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{trigger.time}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{trigger.time}</td>
                       <td className="px-4 py-3 text-center">
                         <Button size="sm" variant={trigger.status === 'TRIGGERED' ? 'primary' : 'outline'} onClick={() => handleStepChange('step-3')}>
                           {trigger.status === 'TRIGGERED' ? 'Proceed to Exit' : 'Monitor'}
@@ -262,8 +256,8 @@ export function TraderDesk() {
             <CardTitle className="text-base font-semibold">Exit Strategy & Targets</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -281,12 +275,12 @@ export function TraderDesk() {
                   {EXIT_LEVELS.map((exit, index) => (
                     <tr key={exit.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                       <td className="px-4 py-3 font-semibold text-foreground font-mono">{exit.symbol}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(exit.entry)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(exit.target1)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(exit.target2)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{formatCurrency(exit.target3)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-destructive">{formatCurrency(exit.stopLoss)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{exit.trailing}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(exit.entry)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target1)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target2)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target3)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-destructive">{formatCompactCurrency(exit.stopLoss)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{exit.trailing}</td>
                       <td className="px-4 py-3 text-center font-bold font-mono text-primary">{exit.rrRatio}</td>
                       <td className="px-4 py-3 text-center">
                         <Button size="sm" variant="outline" onClick={() => handleStepChange('step-4')}>Next</Button>
@@ -308,8 +302,8 @@ export function TraderDesk() {
             <CardTitle className="text-base font-semibold">Position Sizing Calculator</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -327,13 +321,13 @@ export function TraderDesk() {
                   {POSITION_SIZING.map((pos, index) => (
                     <tr key={pos.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
                       <td className="px-4 py-3 font-semibold text-foreground font-mono">{pos.symbol}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(pos.capital)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">{pos.riskPerTrade}%</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-warning">{formatCurrency(pos.riskAmount)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatNumber(pos.shares)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(pos.positionValue)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm font-bold text-primary">{pos.portfolioPct}%</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">{pos.leverage}x</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(pos.capital)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">{pos.riskPerTrade}%</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-warning">{formatCompactCurrency(pos.riskAmount)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatNumber(pos.shares)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatCompactCurrency(pos.positionValue)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm font-bold text-primary">{pos.portfolioPct}%</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">{pos.leverage}x</td>
                       <td className="px-4 py-3 text-center">
                         <Button size="sm" variant="outline" onClick={() => handleStepChange('step-5')}>Validate</Button>
                       </td>
@@ -351,7 +345,7 @@ export function TraderDesk() {
       <div className="space-y-md">
         <Card className="card-dashboard">
           <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Risk Management Validation</CardTitle>
+            <CardTitle className="text-base font-semibold">Example Risk Checks</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
             <div className="space-y-sm">
@@ -379,11 +373,12 @@ export function TraderDesk() {
       <div className="space-y-md">
         <Card className="card-dashboard">
           <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Order Execution</CardTitle>
+            <CardTitle className="text-base font-semibold">Sample orders</CardTitle>
+            <p className="text-sm text-muted-foreground">Example order states for the workflow preview.</p>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Order ID</th>
@@ -405,20 +400,14 @@ export function TraderDesk() {
                       <td className="px-4 py-3 text-center">
                         <Badge variant={order.type === 'BUY' ? 'success' : 'destructive'} size="sm" dot>{order.type}</Badge>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">{formatNumber(order.qty)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(order.price)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">{order.orderType}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">{formatNumber(order.qty)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(order.price)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">{order.orderType}</td>
                       <td className="px-4 py-3 text-center">
-                        <Badge
-                          variant={order.status === 'FILLED' ? 'success' : order.status === 'PARTIAL' ? 'warning' : 'default'}
-                          size="sm"
-                          dot
-                        >
-                          {order.status}
-                          {order.filled && ` (${order.filled})`}
-                        </Badge>
+                        <OrderStateBadge status={order.status} />
+                        {order.filled !== undefined && <span className="ml-2 text-xs text-muted-foreground">{order.filled} of {order.qty}</span>}
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{order.time}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{order.time}</td>
                       <td className="px-4 py-3 text-center">
                         <Button size="sm" variant="outline" onClick={() => handleStepChange('step-7')}>Next</Button>
                       </td>
@@ -439,8 +428,8 @@ export function TraderDesk() {
             <CardTitle className="text-base font-semibold">Time Machine - Historical Trade Replay</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Date</th>
@@ -462,11 +451,11 @@ export function TraderDesk() {
                       <td className="px-4 py-3 text-center">
                         <Badge variant={trade.side === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{trade.side}</Badge>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(trade.entry)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(trade.exit)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnl >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatCurrency(trade.pnl)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatCompactCurrency(trade.entry)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(trade.exit)}</td>
+                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnl >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatCompactCurrency(trade.pnl)}</td>
                       <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnlPct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(trade.pnlPct)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{trade.duration}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{trade.duration}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="default" size="sm" className="text-[10px]">{trade.setup}</Badge>
                       </td>
@@ -487,8 +476,8 @@ export function TraderDesk() {
             <CardTitle className="text-base font-semibold">Institutional Flow Tracker</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Date</th>
@@ -508,8 +497,8 @@ export function TraderDesk() {
                       <td className="px-4 py-3 text-center">
                         <Badge variant={flow.type.includes('BUY') ? 'success' : 'destructive'} size="sm" dot>{flow.type}</Badge>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">{flow.qty}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(flow.price)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">{flow.qty}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(flow.price)}</td>
                       <td className="px-4 py-3 text-center font-bold font-mono text-sm text-primary">{flow.value}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant={flow.impact === 'HIGH' ? 'destructive' : 'warning'} size="sm">{flow.impact}</Badge>
@@ -528,11 +517,11 @@ export function TraderDesk() {
       <div className="space-y-md">
         <Card className="card-dashboard">
           <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Analyst Consensus & Price Targets</CardTitle>
+            <CardTitle className="text-base font-semibold">Example Analyst Targets & Price Targets</CardTitle>
           </CardHeader>
           <CardBody className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full" role="table">
+            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
+              <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted/30">
                     <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -553,13 +542,13 @@ export function TraderDesk() {
                       <td className="px-4 py-3 text-center">
                         <Badge variant="success" size="sm" dot>{analyst.rating}</Badge>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm font-bold text-primary">{formatCurrency(analyst.target)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{formatCurrency(analyst.current)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm text-bullish">{formatPercent(analyst.upside)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm">{analyst.analysts}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-bullish">{analyst.strongBuy}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-foreground">{analyst.buy}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{analyst.hold}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm font-bold text-primary">{formatCompactCurrency(analyst.target)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatQuotePrice(quotes.data?.[analyst.symbol]?.price)}</td>
+                      <td className="px-4 py-3 text-center font-bold font-mono text-sm text-bullish">{quotes.data?.[analyst.symbol]?.price ? formatQuoteChange((analyst.target / quotes.data[analyst.symbol].price - 1) * 100) : '—'}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm">{analyst.analysts}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{analyst.strongBuy}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{analyst.buy}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{analyst.hold}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -601,7 +590,7 @@ export function TraderDesk() {
                   <div className="flex items-center gap-sm">
                     <span className="text-xs font-mono text-muted-foreground">{alert.time}</span>
                     {!alert.acknowledged && (
-                      <Button size="sm" variant="ghost" onClick={() => {}}>Acknowledge</Button>
+                      <Button size="sm" variant="ghost" disabled>Sample alert</Button>
                     )}
                     {alert.acknowledged && (
                       <Badge variant="success" size="sm" className="text-[10px]">ACK</Badge>
@@ -618,7 +607,7 @@ export function TraderDesk() {
   };
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="trading-workspace space-y-lg md:space-y-xl">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -626,18 +615,13 @@ export function TraderDesk() {
             <Compass className="h-6 w-6 text-primary" aria-hidden="true" />
             Trader Desk - 10 Step Workflow
           </h1>
+          <p className="text-xs text-muted-foreground">Live stock quotes alongside sample workflows.</p>
           <p className="text-sm text-muted-foreground mt-xs">
-            Systematic trade execution: Scanner → Entry → Exit → Size → Risk → Order → Replay → Institutional → Analyst → Alerts
+            Review example setups, sizing, risk checks, and order outcomes.
           </p>
         </div>
         <div className="flex items-center gap-sm">
-          <Badge variant="info" size="sm" className="flex items-center gap-1">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-info opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-info" />
-            </span>
-            WORKFLOW ACTIVE
-          </Badge>
+          <TradeModeBadge mode="sample" />
         </div>
       </div>
 
@@ -705,7 +689,7 @@ function StepNavigation({ currentStep, onNext, onPrev, onRun, isLoading }: {
   isLoading: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between pt-md border-t border-border/50">
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-md border-t border-border/50">
       <div className="flex items-center gap-sm">
         <Button variant="outline" size="sm" onClick={onPrev} disabled={currentStep.num === 1}>
           <ChevronLeft className="h-4 w-4 mr-1" />
@@ -720,7 +704,7 @@ function StepNavigation({ currentStep, onNext, onPrev, onRun, isLoading }: {
           ) : (
             <>
               <Zap className="h-4 w-4 mr-1" />
-              Run Step
+              Preview step
             </>
           )}
         </Button>

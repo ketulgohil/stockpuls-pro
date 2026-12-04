@@ -1,27 +1,4 @@
-let chart = null;
-let candleSeries = null;
-let volumeSeries = null;
 let currentSymbol = 'RELIANCE';
-let currentTimeframe = '1d';
-let liveInterval = null;
-
-// Chart indicator series (from Indian Day Trader)
-let emaSeries = {};      // ema9, ema21, ema50, ema200
-let vwapSeries = {};     // vwap, upper1, lower1, upper2, lower2
-let oscChart = null;
-let oscSeries = { rsi: null, macd: null, signal: null, hist: null };
-let pivotLines = [];
-let patternMarkers = [];
-
-// Strategy level price lines (ORB / Target / Stop)
-let lineBreakout = null;
-let lineTarget = null;
-let lineStopLoss = null;
-let orbLevels = null;
-let barTimerInterval = null;
-
-// Active indicators state
-const activeIndicators = { ema: true, vwap: true, pivots: true, patterns: true, oscillator: false };
 
 // Price formatter - rounds to 2 decimals to avoid floating point issues
 function fmtPrice(val) {
@@ -215,7 +192,7 @@ async function checkAuthStatus() {
 }
 
 // Tab Navigation
-function showTab(tabName) {
+function showTab(tabName, chartSymbol) {
     document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
     document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
 
@@ -232,6 +209,12 @@ function showTab(tabName) {
 
     // Load data for specific tabs
     switch(tabName) {
+        case 'chart':
+            stopSectorRefresh();
+            return activateChartTab(chartSymbol);
+        case 'upstox-intraday':
+            initUpstoxDesk();
+            break;
         case 'dashboard': stopSectorRefresh(); loadDashboardGainersLosers(); break;
         case 'market': stopSectorRefresh(); loadMarket(); break;
         case 'signals': stopSectorRefresh(); loadSignals(); break;
@@ -256,225 +239,11 @@ function showTab(tabName) {
     }
 }
 
-// Chart Functions
-// Active ResizeObserver for the legacy chart container. Kept so a re-init can
-// disconnect the previous observer instead of leaking one per init call.
-let chartResizeObserver = null;
-
-function initChart() {
-    const container = document.getElementById('chartContainer');
-    if (!container) {
-        // The dedicated chart lives in a hidden tab until the user opens it.
-        // Its controller is initialized by the chart-tab visibility handler.
-        return;
-    }
-
-    chart = LightweightCharts.createChart(container, {
-        width: container.clientWidth,
-        height: 400,
-        layout: {
-            background: { color: getChartBg() },
-            textColor: '#8888a0'
-        },
-        grid: {
-            vertLines: { color: 'rgba(255,255,255,0.04)' },
-            horzLines: { color: 'rgba(255,255,255,0.04)' }
-        },
-        crosshair: {
-            mode: LightweightCharts.CrosshairMode.Normal
-        },
-        rightPriceScale: {
-            borderColor: 'rgba(255,255,255,0.06)'
-        },
-        timeScale: {
-            borderColor: 'rgba(255,255,255,0.06)',
-            timeVisible: true
-        }
-    });
-
-    candleSeries = chart.addCandlestickSeries({
-        upColor: '#10b981',
-        downColor: '#ef4444',
-        borderDownColor: '#ef4444',
-        borderUpColor: '#10b981',
-        wickDownColor: '#ef4444',
-        wickUpColor: '#10b981',
-        lastValueVisible: false,
-        priceLineVisible: false
-    });
-
-    volumeSeries = chart.addHistogramSeries({
-        priceFormat: { type: 'volume' },
-        priceScaleId: 'volume',
-        lastValueVisible: false,
-        priceLineVisible: false
-    });
-
-    chart.priceScale('volume').applyOptions({
-        scaleMargins: { top: 0.8, bottom: 0 }
-    });
-
-    // EMA ribbon series (9, 21, 50, 200)
-    const emaConfigs = [
-        { key: 'ema9', length: 9, color: '#38bdf8', width: 1 },
-        { key: 'ema21', length: 21, color: '#3b82f6', width: 2 },
-        { key: 'ema50', length: 50, color: '#f59e0b', width: 2 },
-        { key: 'ema200', length: 200, color: '#a855f7', width: 2 }
-    ];
-    emaConfigs.forEach(({ key, color, width }) => {
-        emaSeries[key] = chart.addLineSeries({
-            color: color,
-            lineWidth: width,
-            title: '',
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false
-        });
-    });
-
-    // VWAP series with bands
-    const vwapConfigs = [
-        { key: 'vwap', color: '#eab308', width: 2, style: 0 },
-        { key: 'upper1', color: 'rgba(234,179,8,0.45)', width: 1, style: 1 },
-        { key: 'lower1', color: 'rgba(234,179,8,0.45)', width: 1, style: 1 },
-        { key: 'upper2', color: 'rgba(239,68,68,0.35)', width: 1, style: 2 },
-        { key: 'lower2', color: 'rgba(16,185,129,0.35)', width: 1, style: 2 }
-    ];
-    vwapConfigs.forEach(({ key, color, width, style }) => {
-        vwapSeries[key] = chart.addLineSeries({
-            color: color,
-            lineWidth: width,
-            lineStyle: style,
-            title: '',
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false
-        });
-    });
-
-    if (chartResizeObserver) chartResizeObserver.disconnect();
-    chartResizeObserver = new ResizeObserver(() => {
-        chart.applyOptions({ width: container.clientWidth });
-    });
-    chartResizeObserver.observe(container);
+function loadChart() {
+    return document.getElementById('chart')?.classList.contains('active')
+        ? loadChartChart(currentSymbol)
+        : openChart(currentSymbol);
 }
-
-async function loadChart() {
-    // Legacy chart container is gone; the Live Chart tab uses loadChartChart().
-    // Do NOT initialize chart here - it will be initialized when the Chart tab is shown.
-    if (!document.getElementById('chartContainer')) {
-        return;
-    }
-    showLoading();
-    try {
-        const data = await api(`/api/stocks/${currentSymbol}/history?period=${currentTimeframe}`);
-        
-        if (data.error) {
-            console.error(data.error);
-            return;
-        }
-
-        document.getElementById('chartStockName').textContent = currentSymbol.replace('.NS', '');
-        
-        // Get current price from info
-        const info = await api(`/api/stocks/${currentSymbol}`);
-        const price = info.currentPrice || info.price || (data.history && data.history.length > 0 ? data.history[data.history.length - 1].close : '-');
-        document.getElementById('chartPrice').textContent = fmtPrice(price);
-        document.getElementById('livePrice').textContent = fmtPrice(price);
-        
-        if (info.indicators) {
-            document.getElementById('chartRsi').textContent = info.indicators.rsi?.toFixed(2) || '-';
-            document.getElementById('chartMacd').textContent = info.indicators.macd?.toFixed(2) || '-';
-            document.getElementById('chartSma20').textContent = fmtPrice(info.indicators.sma20);
-            document.getElementById('chartSma50').textContent = fmtPrice(info.indicators.sma50);
-            document.getElementById('chartAtr').textContent = info.indicators.atr?.toFixed(2) || '-';
-        }
-
-        const isIntraday = ['5m', '15m', '30m', '1h'].includes(currentTimeframe);
-
-        // Show/hide strategy badges for intraday
-        const stratBadge = document.getElementById('chartStrategyBadges');
-        const barTimer = document.getElementById('chartBarTimer');
-        if (stratBadge) stratBadge.style.display = isIntraday ? 'flex' : 'none';
-        if (barTimer) {
-            barTimer.parentElement.style.display = isIntraday ? 'flex' : 'none';
-        }
-
-        if (data.data && data.data.length > 0) {
-            const candles = data.data.map(d => ({
-                time: d.date,
-                open: d.open,
-                high: d.high,
-                low: d.low,
-                close: d.close,
-                volume: d.volume || 0
-            }));
-
-            const volumes = data.data.map(d => ({
-                time: d.date,
-                value: d.volume || 0,
-                color: d.close >= d.open ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)'
-            }));
-
-            candleSeries.setData(candles);
-            volumeSeries.setData(volumes);
-            chart.timeScale().fitContent();
-
-            // --- Indian Day Trader chart enhancements ---
-
-            // 1. ORB Levels (opening range breakout) for intraday
-            if (isIntraday) {
-                orbLevels = computeOrbLevels(candles);
-                drawStrategyLines(orbLevels);
-                updateOrbBadge(orbLevels);
-                startBarTimer(currentTimeframe);
-            } else {
-                clearStrategyLines();
-                stopBarTimer();
-            }
-
-            // 2. EMA ribbon
-            if (activeIndicators.ema) {
-                updateEmaSeries(candles);
-            }
-
-            // 3. VWAP with bands (intraday only)
-            if (activeIndicators.vwap && isIntraday) {
-                updateVwapSeries(candles);
-            }
-
-            // 4. Camarilla pivots (daily+)
-            if (activeIndicators.pivots && !isIntraday) {
-                updatePivotLines(candles);
-            }
-
-            // 5. Candlestick pattern markers
-            if (activeIndicators.patterns) {
-                updatePatternMarkers(candles);
-            }
-
-            // 6. Oscillator sub-pane (RSI/MACD) - client-side computed
-            if (activeIndicators.oscillator) {
-                initOscillatorChart();
-                renderOscillatorData(candles);
-            }
-        }
-    } catch (err) {
-        console.error('Chart error:', err);
-    }
-    hideLoading();
-}
-
-function changeTimeframe(tf, btn) {
-    currentTimeframe = tf;
-    document.querySelectorAll('.timeframe-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    loadChart();
-}
-
-// ============================================================================
-// DEDICATED LIVE CHART VIEW (TradingView-style)
-// ============================================================================
 
 // Dedicated chart variables
 let chartChart = null;
@@ -482,8 +251,6 @@ let candleSeriesChart = null;
 let volumeSeriesChart = null;
 // Request ID system: replaces chartLoadingLock for latest-request-wins behavior
 let chartRequestId = 0;
-let emaSeriesChart = {};
-let vwapSeriesChart = {};
 let oscChartChart = null;
 let oscSeriesChart = {};
 let pivotLinesChart = [];
@@ -492,6 +259,7 @@ let lineTargetChart = null;
 let lineStopLossChart = null;
 let orbLevelsChart = null;
 let barTimerIntervalChart = null;
+let drawingScopeChart;
 let drawingToolChart = null; // 'horizontal', 'trend', 'pricealert', or null
 let drawingStartPointChart = null;
 let drawingLinesChart = [];
@@ -551,12 +319,23 @@ async function initChartChart() {
         window.chartController.init();
         console.log('[initChartChart] ChartController.init() completed');
 
+        // Keep the module-scoped series reference in sync when the chart type
+        // is swapped (the old series is removed and a new one is created).
+        window.__setChartSeries = (series) => {
+            candleSeriesChart = series;
+            chartLivePriceLineChart = null;
+        };
+
+        // Make the indicator picker reachable and bind it to this controller.
+        if (window.ChartIndicatorPicker && typeof window.ChartIndicatorPicker.init === 'function') {
+            window.ChartIndicatorPicker.init(window.chartController);
+            console.log('[initChartChart] Indicator picker initialized');
+        }
+
         // Expose chart and series for backward compatibility
         chartChart = window.chartController.chart;
         candleSeriesChart = window.chartController.candleSeries;
         volumeSeriesChart = window.chartController.volumeSeries;
-        emaSeriesChart = window.chartController.emaSeries;
-        vwapSeriesChart = window.chartController.vwapSeries;
         console.log('[initChartChart] Chart and series exposed:', !!chartChart, !!candleSeriesChart, !!volumeSeriesChart);
         if (!chartChart || !candleSeriesChart || !volumeSeriesChart) {
             throw new Error('Chart controller could not create the chart and price/volume series.');
@@ -564,6 +343,7 @@ async function initChartChart() {
 
         // Initialize drawing event handlers
         initChartDrawingEvents();
+        window.chartController.setChartType(window.ChartState?.chartType || 'candles');
         console.log('[initChartChart] Drawing events initialized');
     })();
 
@@ -571,6 +351,9 @@ async function initChartChart() {
         await chartInitPromise;
         console.log('[initChartChart] Initialization complete, chartChart:', !!chartChart);
     } catch (e) {
+        window.chartController?.destroy();
+        window.chartController = null;
+        chartChart = candleSeriesChart = volumeSeriesChart = null;
         console.error('[initChartChart] ERROR:', e);
         throw e;
     } finally {
@@ -610,24 +393,68 @@ function clearChartOverlayChart() {
 // the new data and render an empty chart. If a persistent zoom is ever added,
 // clamp the saved range against the freshly loaded data before applying it.
 // Keys MUST match the data-tf values on the timeframe buttons in
-// static/index.html (1d, 5d, 1mo, 3m, 6m, 1y, 5m, 15m, 30m, 1h).
+// static/index.html (1d, 5d, 1wk, 1mo, 3m, 6m, 1y, 5m, 15m, 30m, 1h).
 // A key missing here silently falls back to the 1d mapping below.
 const TIMEFRAME_CONFIG = {
-    '1d':   { period: '1y', interval: '1d' },   // 1 year of daily candles
-    '5d':   { period: '1y', interval: '1d' },   // 1 year of daily candles
-    '1mo':  { period: '2y', interval: '1mo' },  // 2 years of monthly candles
-    '3mo':  { period: '3mo', interval: '1d' },  // 3 months of daily candles (legacy key)
-    '3m':   { period: '3mo', interval: '1d' },  // 3M button: 3 months of daily candles
-    '6mo':  { period: '6mo', interval: '1d' },  // 6 months of daily candles (legacy key)
-    '6m':   { period: '6mo', interval: '1d' },  // 6M button: 6 months of daily candles
-    '1y':   { period: '5y', interval: '1mo' },  // 5 years of monthly candles
-    '5m':   { period: '1d', interval: '5m' },   // 1 day of 5-min candles
-    '15m':  { period: '1d', interval: '15m' },  // 1 day of 15-min candles
-    '30m':  { period: '1d', interval: '30m' },  // 1 day of 30-min candles
-    '1h':   { period: '1d', interval: '1h' },   // 1 day of 1-hour candles
+    '1d':   { days: 365, interval: '1d' },   // 1 year of daily candles
+    '5d':   { days: 365, interval: '1d', visibleBars: 5 },
+    '1wk':  { days: 730, interval: '1wk' },
+    '1mo':  { days: 730, interval: '1mo' },  // 2 years of monthly candles
+    '3m':   { days: 92, interval: '1d' },  // 3M button: 3 months of daily candles
+    '6m':   { days: 183, interval: '1d' },  // 6M button: 6 months of daily candles
+    '1y':   { days: 1826, interval: '1mo' },  // 5 years of monthly candles
+    '5m':   { days: 5, interval: '5m' },   // Recent sessions of 5-min candles
+    '15m':  { days: 5, interval: '15m' },  // Recent sessions of 15-min candles
+    '30m':  { days: 5, interval: '30m' },  // Recent sessions of 30-min candles
+    '1h':   { days: 5, interval: '1h' },   // Recent sessions of 1-hour candles
 };
 
-// The history API serializes pandas timestamps as ISO datetime strings, while
+const CHART_FAVORITES_KEY = 'stockpulse-chart-favorite-intervals';
+const defaultFavoriteIntervals = ['1d', '5m', '15m', '1h'];
+let favoriteIntervals = defaultFavoriteIntervals;
+try {
+    const saved = JSON.parse(localStorage.getItem(CHART_FAVORITES_KEY));
+    if (Array.isArray(saved)) favoriteIntervals = [...new Set(saved.filter(tf => Object.hasOwn(TIMEFRAME_CONFIG, tf)))];
+} catch (_) {}
+
+function renderFavoriteTimeframes() {
+    const buttons = [...document.querySelectorAll('.chart-controls [data-tf]')];
+    const current = buttons.find(button => button.classList.contains('active'))?.dataset.tf || '1d';
+    const quick = document.getElementById('chartIntervalFavorites');
+    const toggle = document.getElementById('chartFavoriteToggle');
+    if (!quick || !toggle) return;
+    quick.replaceChildren();
+    for (const button of buttons) {
+        button.setAttribute('aria-pressed', String(button.dataset.tf === current));
+        if (!favoriteIntervals.includes(button.dataset.tf)) continue;
+        const shortcut = button.cloneNode(true);
+        shortcut.removeAttribute('onclick');
+        shortcut.onclick = () => setChartTimeframe(button.dataset.tf, button);
+        quick.append(shortcut);
+    }
+    const selected = favoriteIntervals.includes(current);
+    toggle.textContent = selected ? '★ Remove favorite' : '☆ Add favorite';
+    toggle.setAttribute('aria-pressed', String(selected));
+}
+
+function toggleFavoriteTimeframe() {
+    const current = document.querySelector('.chart-controls [data-tf].active')?.dataset.tf || '1d';
+    favoriteIntervals = favoriteIntervals.includes(current)
+        ? favoriteIntervals.filter(tf => tf !== current)
+        : [...favoriteIntervals, current];
+    try { localStorage.setItem(CHART_FAVORITES_KEY, JSON.stringify(favoriteIntervals)); } catch (_) {}
+    renderFavoriteTimeframes();
+}
+
+function chartHistoryRequest(symbol, resolution, days, limit = 5000, end = new Date()) {
+    const start = new Date(end.getTime() - days * 86400000);
+    const params = new URLSearchParams({
+        resolution, from: start.toISOString(), to: end.toISOString(), limit: String(limit)
+    });
+    return api(`/api/stocks/${encodeURIComponent(symbol)}/history?${params}`);
+}
+
+// The history API returns ISO datetime strings, while
 // Lightweight Charts expects daily bars as YYYY-MM-DD and intraday bars as
 // Unix seconds. Normalize once before candles reach any chart series.
 function normalizeChartTime(value, interval) {
@@ -647,113 +474,6 @@ function normalizeChartTime(value, interval) {
 
     const milliseconds = Date.parse(raw);
     return Number.isFinite(milliseconds) ? Math.floor(milliseconds / 1000) : null;
-}
-
-function chartDateKeyIST(value = new Date()) {
-    const date = value instanceof Date ? value : new Date(value);
-    if (!Number.isFinite(date.getTime())) return '';
-    const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
-    }).formatToParts(date);
-    const part = Object.fromEntries(parts.map(item => [item.type, item.value]));
-    return `${part.year}-${part.month}-${part.day}`;
-}
-
-function apiCandleDateKeyIST(value) {
-    const raw = String(value || '').trim();
-    // API intraday strings are formatted in IST without a timezone suffix.
-    const localDate = raw.match(/^(\d{4}-\d{2}-\d{2})(?:\s|T00:00:00(?:\.\d+)?$)/);
-    if (localDate && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)) return localDate[1];
-    return chartDateKeyIST(raw);
-}
-
-/**
- * Fetch intraday candles (5m) for today and build a live daily OHLC candle.
- * Returns { time: 'YYYY-MM-DD', open, high, low, close, volume, isLive: true } or null.
- */
-async function fetchTodayLiveDaily(symbol) {
-    try {
-        console.log('[fetchTodayLiveDaily] Starting for', symbol);
-        // Fetch 5m candles for today (period=1d, interval=5m)
-        const url = `/api/stocks/${symbol}/history?period=1d&interval=5m`;
-        console.log('[fetchTodayLiveDaily] Fetching:', url);
-        const data = await api(url);
-        console.log('[fetchTodayLiveDaily] Response:', data);
-        
-        if (data.error || !data.data || data.data.length === 0) {
-            console.log('[fetchTodayLiveDaily] No data or error:', data.error);
-            return null;
-        }
-        
-        const today = chartDateKeyIST();
-        const intraday = data.data.filter(d => apiCandleDateKeyIST(d.date) === today);
-        console.log('[fetchTodayLiveDaily] Intraday candles for today:', intraday.length);
-        
-        if (intraday.length > 0) {
-            // Aggregate to daily OHLC from intraday data
-            const opens = intraday.map(d => Number(d.open));
-            const highs = intraday.map(d => Number(d.high));
-            const lows = intraday.map(d => Number(d.low));
-            const closes = intraday.map(d => Number(d.close));
-            const volumes = intraday.map(d => Number(d.volume || 0));
-            
-            const result = {
-                time: today,
-                open: opens[0],
-                high: Math.max(...highs),
-                low: Math.min(...lows),
-                close: closes[closes.length - 1], // Latest close (live)
-                volume: volumes.reduce((a, b) => a + b, 0)
-            };
-            console.log('[fetchTodayLiveDaily] Built from intraday:', result);
-            return result;
-        }
-        
-        // Fallback: if no intraday data yet, try to build from live LTP (WebSocket)
-        console.log('[fetchTodayLiveDaily] No intraday data, trying live quote fallback');
-        const liveQuote = getLiveQuote(symbol);
-        console.log('[fetchTodayLiveDaily] liveQuote:', liveQuote);
-        if (liveQuote && liveQuote.price > 0) {
-            // We have live price but no intraday history - create a minimal live candle
-            // Use previous close as open, LTP as close, and build high/low from LTP
-            const rawCandles = await fetchRecentDailyCandles(symbol, 1);
-            console.log('[fetchTodayLiveDaily] fetchRecentDailyCandles:', rawCandles);
-            if (rawCandles && rawCandles.length > 0) {
-                const prevClose = rawCandles[0].close;
-                const ltp = liveQuote.price;
-                const result = {
-                    time: today,
-                    open: prevClose,
-                    high: Math.max(prevClose, ltp),
-                    low: Math.min(prevClose, ltp),
-                    close: ltp,
-                    volume: 0 // Unknown until intraday data arrives
-                };
-                console.log('[fetchTodayLiveDaily] Built from live quote:', result);
-                return result;
-            }
-        }
-        
-        console.log('[fetchTodayLiveDaily] No live quote available');
-        return null;
-    } catch (e) {
-        console.warn('[fetchTodayLiveDaily] Failed:', e);
-        return null;
-    }
-}
-
-/**
- * Fetch the most recent completed daily candle(s) for fallback.
- */
-async function fetchRecentDailyCandles(symbol, limit) {
-    try {
-        const url = `/api/stocks/${symbol}/history?period=5d&interval=1d`;
-        const data = await api(url);
-        if (data.error || !data.data || data.data.length === 0) return null;
-        return data.data.slice(-limit);
-    } catch (e) {
-        return null;
-    }
 }
 
 async function loadChartChart(symbolArg) {
@@ -785,6 +505,7 @@ async function loadChartChart(symbolArg) {
 
     // Keep the global/topbar selection in sync with the loaded chart
     currentSymbol = symbol;
+    window.ChartToolbarManager?.refreshContext();
     localStorage.setItem('lastStock', symbol);
     const topbarNameEl = document.getElementById('currentStockName');
     if (topbarNameEl) topbarNameEl.textContent = dispSym;
@@ -811,7 +532,13 @@ async function loadChartChart(symbolArg) {
     if (loadingEl) loadingEl.style.display = 'flex';
     if (containerEl) containerEl.style.display = 'block';
 
-    const tf = document.querySelector('#chart .tf-btn.active')?.dataset.tf || '1d';
+    const tf = activeChartTimeframe();
+    const drawingScope = `${symbol}:${tf}`;
+    if (chartChart && drawingScopeChart !== drawingScope) clearDrawingTools();
+    drawingScopeChart = drawingScope;
+    loadingChartScope = drawingScope;
+    clearChartOverlayChart();
+
     const tfConfig = TIMEFRAME_CONFIG[tf] || TIMEFRAME_CONFIG['1d'];
     console.log('[loadChartChart] timeframe:', tf, 'config:', tfConfig);
 
@@ -825,9 +552,7 @@ async function loadChartChart(symbolArg) {
             return;
         }
 
-        const url = `/api/stocks/${symbol}/history?period=${tfConfig.period}&interval=${tfConfig.interval}`;
-        console.log('[loadChartChart] fetching:', url);
-        const data = await api(url);
+        const data = await chartHistoryRequest(symbol, tfConfig.interval, tfConfig.days);
         console.log('[loadChartChart] response:', data);
 
         // Check again after fetch
@@ -836,13 +561,13 @@ async function loadChartChart(symbolArg) {
             return;
         }
 
-        if (data.error || !data.data || data.data.length === 0) {
+        if (data.error || !data.candles || data.candles.length === 0) {
             if (loadingEl) loadingEl.style.display = 'none';
             // Error text originates from the API/user input — escape before it
             // goes into innerHTML (Phase 1).
             const msg = data.error ? escapeHtml(String(data.error)) : 'No data available for ' + escapeHtml(symbol);
             let suggestion = '';
-            if (data.error && data.error.includes('not found')) {
+            if (String(data.error || '').includes('not found')) {
                 suggestion = '<p class="placeholder" style="font-size:11px; margin-top:4px;">Try searching for the stock in the search box or try a different symbol.</p>';
             }
             // Keep previous chart visible if this was a symbol change that failed
@@ -851,11 +576,11 @@ async function loadChartChart(symbolArg) {
         }
 
         // Validate candle data before rendering (Phase 2)
-        const rawCandles = data.data;
+        const rawCandles = data.candles;
         const candles = [];
         for (const d of rawCandles) {
             const o = Number(d.open), h = Number(d.high), l = Number(d.low), c = Number(d.close), v = Number(d.volume || 0);
-            const t = normalizeChartTime(d.date, tfConfig.interval);
+            const t = normalizeChartTime(d.time, tfConfig.interval);
             if (t == null) continue;
             if (!Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) continue;
             if (l > Math.min(o, c) || h < Math.max(o, c)) continue; // low ≤ open/close ≤ high
@@ -871,38 +596,9 @@ async function loadChartChart(symbolArg) {
         candles.sort((a, b) => new Date(a.time) - new Date(b.time));
         console.log('[loadChartChart] candles loaded:', candles.length, 'last:', candles[candles.length-1]?.time);
 
-        // For daily timeframe, refresh today's bar from intraday candles. The
-        // daily endpoint may already contain a partial/stale current-day bar.
-        if (tf === '1d') {
-            const today = chartDateKeyIST();
-            const dailyIndex = candles.findIndex(c => c.time === today);
-            console.log('[loadChartChart] refreshing IST daily bar:', today, 'existing index:', dailyIndex);
-            const liveDaily = await fetchTodayLiveDaily(symbol);
-            if (thisRequestId !== chartRequestId) return;
-            if (liveDaily) {
-                liveDaily.isLive = true;
-                if (dailyIndex >= 0) candles.splice(dailyIndex, 1);
-                candles.push(liveDaily);
-                candles.sort((a, b) => String(a.time).localeCompare(String(b.time)));
-                console.log('[loadChartChart] Upserted today daily candle:', liveDaily);
-            } else if (dailyIndex < 0) {
-                console.log('[loadChartChart] No intraday aggregate available for today');
-            }
-        }
-
-        // Fetch stock info and price using clean un-namespaced ticker if needed
-        try {
-            const rawTick = displaySymbol(symbol);
-            const info = await api(`/api/stocks/${rawTick}`);
-            const price = info.currentPrice || info.price || (candles.length > 0 ? candles[candles.length - 1].close : '-');
-            const priceEl = document.getElementById('chartPrice');
-            if (priceEl) priceEl.textContent = fmtPrice(price);
-        } catch(e) {
-            if (candles.length > 0) {
-                const priceEl = document.getElementById('chartPrice');
-                if (priceEl) priceEl.textContent = fmtPrice(candles[candles.length - 1].close);
-            }
-        }
+        // Render as soon as history is available. The socket supplies newer quotes.
+        const priceEl = document.getElementById('chartPrice');
+        if (priceEl) priceEl.textContent = fmtPrice(candles.at(-1).close);
 
         // Build volumes array from candles (includes live daily if appended)
         const volumes = candles.map(d => ({
@@ -911,14 +607,19 @@ async function loadChartChart(symbolArg) {
             color: d.close >= d.open ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)'
         }));
 
-        // Use the new ChartController's setData method which also updates crosshair legend
+        // The controller also updates the crosshair legend.
         console.log('[loadChartChart] Calling setData with', candles.length, 'candles');
-        if (window.chartController) {
-            window.chartController.setData(candles, volumes);
-        } else {
-            candleSeriesChart.setData(candles);
-            volumeSeriesChart.setData(volumes);
-            chartChart.timeScale().fitContent();
+        window.chartController.setData(candles, volumes);
+        displayedChartScope = drawingScope;
+        if (window.ChartState) {
+            window.ChartState.symbol = symbol;
+            window.ChartState.save();
+        }
+        if (tfConfig.visibleBars && candles.length > tfConfig.visibleBars) {
+            chartChart.timeScale().setVisibleRange({
+                from: candles[candles.length - tfConfig.visibleBars].time,
+                to: candles[candles.length - 1].time
+            });
         }
         clearChartOverlayChart();
 
@@ -942,42 +643,66 @@ async function loadChartChart(symbolArg) {
             stopBarTimerChart();
         }
 
-        // Indicators - clear stale overlays first (Phase 2/3)
-        if (window.chartController) {
-            window.chartController.clearStaleOverlays?.(symbol);
-        }
-        updateEmaSeriesChart(candles);
-        if (isIntraday) updateVwapSeriesChart(candles);
-        else updatePivotLinesChart(candles);
-        updatePatternMarkersChart(candles);
+        updatePivotLinesChart(isIntraday ? [] : candles);
 
         // Subscribe to WebSocket for live updates (Phase 4)
         subscribeToChartSymbol(symbol);
 
         // Update data freshness timestamp (Phase 4)
-        updateChartFreshness(new Date());
+        updateChartFreshness(new Date(data.data_as_of || Date.now()));
 
         // Hide loading state
         if (loadingEl) loadingEl.style.display = 'none';
 
     } catch (err) {
+        if (thisRequestId !== chartRequestId) return;
         console.error('[loadChartChart] ERROR:', err);
         if (loadingEl) loadingEl.style.display = 'none';
         // Safe error display - escape untrusted text before interpolation
         const safeMsg = escapeHtml(String(err.message || err));
         showChartOverlayChart('<p class="placeholder">Error loading chart: ' + safeMsg + '</p><br><button class="btn-secondary" onclick="loadChartChart(currentSymbol)" style="margin-top:8px;">Retry</button>');
     } finally {
-        console.log('[loadChartChart] FINALLY', { requestId: thisRequestId, currentRequestId: chartRequestId });
-        if (loadBtn) { loadBtn.disabled = false; loadBtn.textContent = 'Load'; }
+        if (thisRequestId === chartRequestId) {
+            loadingChartScope = null;
+            if (loadBtn) { loadBtn.disabled = false; loadBtn.textContent = 'Load'; }
+        }
     }
+}
+
+let chartWorkspaceRestored = false;
+let displayedChartScope;
+let loadingChartScope;
+
+function activateChartTab(symbol) {
+    if (!chartWorkspaceRestored) {
+        chartWorkspaceRestored = true;
+        window.ChartState?.load();
+        const saved = window.ChartState?.resolution;
+        const buttons = [...document.querySelectorAll('.chart-controls [data-tf]')];
+        const selected = buttons.find(button => button.dataset.tf === saved);
+        if (selected) buttons.forEach(button => button.classList.toggle('active', button === selected));
+        renderFavoriteTimeframes();
+    }
+    const ticker = normalizeSymbol(symbol || localStorage.getItem('lastStock') || window.ChartState?.symbol || currentSymbol);
+    const scope = `${ticker}:${activeChartTimeframe()}`;
+    loadChartWatchlist();
+    resizeChartCanvas();
+    if (loadingChartScope === scope) return;
+    if (displayedChartScope === scope && !document.querySelector('#chartContainerChart .chart-state-overlay')) return;
+    return loadChartChart(ticker);
+}
+
+function activeChartTimeframe() {
+    return document.querySelector('.chart-controls [data-tf].active')?.dataset.tf || '1d';
 }
 
 // Live price line for the dedicated chart (handler lives below)
 let chartLivePriceLineChart = null;
 
 function setChartTimeframe(tf, btn) {
-    document.querySelectorAll('#chart .tf-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.chart-controls [data-tf]').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
+    renderFavoriteTimeframes();
 
     // Visible-range policy: every load ends with fitContent() (see
     // TIMEFRAME_CONFIG). Do NOT save/restore the viewport range across
@@ -986,6 +711,7 @@ function setChartTimeframe(tf, btn) {
     // leaving the viewport empty = blank chart.
 
     loadChartChart(currentSymbol);
+    updateChartStatusBar({ interval: tf });
 
     // Save timeframe to chart state (Phase 5)
     if (window.ChartState) {
@@ -1073,32 +799,6 @@ function stopBarTimerChart() {
     if (el) el.textContent = '--:--';
 }
 
-function updateEmaSeriesChart(candles) {
-    if (!window.Indicators || !window.Indicators.computeEma) return;
-    const emaConfigsChart = [
-        { key: 'ema9', length: 9 },
-        { key: 'ema21', length: 21 },
-        { key: 'ema50', length: 50 },
-        { key: 'ema200', length: 200 }
-    ];
-    emaConfigsChart.forEach(({ key, length }) => {
-        const emaData = window.Indicators.computeEma(candles, length);
-        if (emaSeriesChart[key]) {
-            emaSeriesChart[key].setData(emaData || []);
-        }
-    });
-}
-
-function updateVwapSeriesChart(candles) {
-    if (!window.Indicators || !window.Indicators.computeVwap) return;
-    const result = window.Indicators.computeVwap(candles);
-    if (!result) return;
-    const keys = ['vwap', 'upper1', 'lower1', 'upper2', 'lower2'];
-    keys.forEach(k => {
-        if (vwapSeriesChart[k]) vwapSeriesChart[k].setData(result[k] || []);
-    });
-}
-
 function updatePivotLinesChart(candles) {
     if (!candleSeriesChart) return;
     pivotLinesChart.forEach(l => { try { candleSeriesChart.removePriceLine(l); } catch(e) {} });
@@ -1150,11 +850,6 @@ function updatePivotLinesChart(candles) {
     });
 }
 
-function updatePatternMarkersChart(candles) {
-    // Keep chart clean and professional without marker clutter
-    try { candleSeriesChart.setMarkers([]); } catch(e) {}
-}
-
 // --- WebSocket for dedicated chart ---
 function subscribeToChartSymbol(symbol) {
     const normalized = normalizeSymbol(symbol);
@@ -1185,17 +880,61 @@ function setChartWsStatus(status) {
     };
     if (statusEl) statusEl.textContent = labels[status] || 'Offline';
     if (dotEl) dotEl.className = 'ws-dot' + (status === 'live' ? ' live' : '');
+    updateChartStatusBar({ status });
+}
+
+// Bottom status bar (injected by chart-toolbar.js) used to be static text.
+function updateChartStatusBar(opts = {}) {
+    if (opts.interval) {
+        const intervalEl = document.getElementById('statusInterval');
+        if (intervalEl) intervalEl.textContent = String(opts.interval).toUpperCase();
+    }
+    if (opts.status) {
+        const stateEl = document.getElementById('statusLiveState');
+        if (stateEl) {
+            const states = {
+                live: ['Connected', 'var(--emerald)'],
+                connecting: ['Connecting', '#f59e0b'],
+                offline: ['Offline', 'var(--text-muted)'],
+                error: ['Feed Error', '#ef4444']
+            };
+            const [label, color] = states[opts.status] || states.offline;
+            stateEl.textContent = label;
+            stateEl.style.color = color;
+        }
+    }
+    if (opts.lastUpdate instanceof Date && !isNaN(opts.lastUpdate)) {
+        const updateEl = document.getElementById('statusLastUpdate');
+        if (updateEl) {
+            updateEl.textContent = opts.lastUpdate.toLocaleTimeString('en-IN', {
+                hour: '2-digit', minute: '2-digit', second: '2-digit'
+            });
+        }
+    }
+}
+
+// Chart-type selector handler: re-apply price-line overlays that live on the
+// main series after the series is swapped.
+function onChartTypeChange(value) {
+    if (!window.chartController) return;
+    clearDrawingTools();
+    window.chartController.setChartType(value);
+    if (typeof orbLevelsChart !== 'undefined' && orbLevelsChart) {
+        drawStrategyLinesChart(orbLevelsChart);
+    } else if (window.chartController.currentCandles) {
+        updatePivotLinesChart(window.chartController.currentCandles);
+    }
 }
 
 // Update chart with live price from WebSocket
-function updateChartLivePrice(symbol, price, change, changePercent) {
+function updateChartLivePrice(symbol, price, change, changePercent, timestamp) {
     if (!candleSeriesChart) return;
 
     const symbolInput = document.getElementById('chartSymbolInput');
     if (!symbolInput) return; // Chart tab not initialized yet
 
     const activeSymbol = normalizeSymbol(symbolInput.value.trim());
-    if (normalizeSymbol(symbol) !== activeSymbol) return;
+    if (normalizeSymbol(symbol) !== activeSymbol || displayedChartScope !== `${activeSymbol}:${activeChartTimeframe()}`) return;
 
     const ltp = Number(price);
     if (!Number.isFinite(ltp)) return;
@@ -1245,90 +984,65 @@ function updateChartLivePrice(symbol, price, change, changePercent) {
             title: 'Live: ₹' + ltp.toFixed(2) + ' (' + (changeNum >= 0 ? '+' : '') + changeNum.toFixed(2) + ', ' + (changePctNum >= 0 ? '+' : '') + changePctNum.toFixed(2) + '%)'
         });
     } catch(e) {}
+
+    // Update the active candle itself, not just the header/price line (R2).
+    if (marketStatus.isOpen) window.chartController?.updateLiveCandle(ltp);
+    updateChartStatusBar({ lastUpdate: new Date(Number.isFinite(timestamp) ? timestamp : Date.now()) });
 }
 
 // --- Drawing Tools ---
 function activateDrawingTool(tool) {
     drawingToolChart = tool;
-    document.querySelectorAll('#chart .tool-btn').forEach(b => b.classList.remove('active-tool'));
-    if (tool) {
-        event.target.classList.add('active-tool');
-    }
-    document.getElementById('drawingToolIndicator').textContent = tool ? tool.charAt(0).toUpperCase() + tool.slice(1) : 'None';
     drawingStartPointChart = null;
+    document.querySelectorAll('#chart .tool-btn[data-tool]').forEach(button => {
+        const selected = button.dataset.tool === tool;
+        button.classList.toggle('active-tool', selected);
+        button.setAttribute('aria-pressed', String(selected));
+    });
+    const labels = { horizontal: 'Horizontal line', trend: 'Trend line', pricealert: 'Alert marker' };
+    document.getElementById('drawingToolIndicator').textContent = labels[tool] || 'No drawing tool selected';
 }
 
 function clearDrawingTools() {
-    drawingLinesChart.forEach(l => {
-        try { candleSeriesChart.removePriceLine(l); } catch(e) {}
-    });
+    for (const drawing of drawingLinesChart) {
+        if (drawing.series) chartChart.removeSeries(drawing.series);
+        else candleSeriesChart.removePriceLine(drawing.line);
+    }
     drawingLinesChart = [];
-    drawingToolChart = null;
-    drawingStartPointChart = null;
-    document.getElementById('drawingToolIndicator').textContent = 'None';
-    document.querySelectorAll('#chart .tool-btn').forEach(b => b.classList.remove('active-tool'));
+    activateDrawingTool(null);
 }
 
-// --- Drawing Interaction Handlers ---
 function initChartDrawingEvents() {
-    const container = document.getElementById('chartContainerChart');
-    if (!container || container.dataset.drawingInit) return;
-    container.dataset.drawingInit = 'true';
-
-    let trendStartPoint = null; // { time, price } for trend line drawing
-
-    container.addEventListener('mousedown', (e) => {
-        if (!candleSeriesChart || !chartChart) return;
-        if (!drawingToolChart) return;
-        if (e.target.closest('.tool-btn')) return;
-
-        const timeScale = chartChart.timeScale();
-        const priceScale = candleSeriesChart.priceScale();
-
-        const logicalTime = timeScale.coordinateToLogic(e.offsetX);
-        const priceValue = priceScale.coordinateToPrice(e.offsetY);
-
-        if (priceValue === null || priceValue === undefined) return;
-
-        const price = Number(priceValue.toFixed(2));
-
-        if (drawingToolChart === 'horizontal' || drawingToolChart === 'pricealert') {
-            // Horizontal line - single click
-            const color = drawingToolChart === 'pricealert' ? '#f59e0b' : '#3b82f6';
-            const line = candleSeriesChart.createPriceLine({
-                price: price,
-                color: color,
-                lineWidth: 2,
-                lineStyle: 2,
-                axisLabelVisible: true,
-                title: drawingToolChart === 'pricealert' ? 'Alert: ₹' + price.toFixed(2) : 'H-Line: ₹' + price.toFixed(2)
-            });
-            drawingLinesChart.push(line);
-            showToast(drawingToolChart === 'pricealert' ? 'Price alert line added' : 'Horizontal line added', 'success');
-            activateDrawingTool(null);
-        } else if (drawingToolChart === 'trend') {
-            // Trend line - two clicks using horizontal lines at each point
-            // (LightweightCharts v4 does not have a native trend line API on series)
-            if (!trendStartPoint) {
-                trendStartPoint = { time: logicalTime, price: price };
-                showToast('Click second point for trend line', 'info');
-            } else {
-                // Draw a horizontal line at the second point (trend line approximation)
-                const line = candleSeriesChart.createPriceLine({
-                    price: price,
-                    color: '#3b82f6',
-                    lineWidth: 2,
-                    lineStyle: 0,
-                    axisLabelVisible: false,
-                    title: 'Trend line end: ₹' + price.toFixed(2)
-                });
-                drawingLinesChart.push(line);
-                trendStartPoint = null;
-                showToast('Trend line point added', 'success');
-                activateDrawingTool(null);
+    chartChart.subscribeClick(({ point, time }) => {
+        if (!drawingToolChart || !point || !candleSeriesChart) return;
+        const price = candleSeriesChart.coordinateToPrice(point.y);
+        if (!Number.isFinite(price)) return;
+        if (drawingToolChart === 'trend') {
+            if (time == null) return;
+            const end = { time, value: price };
+            if (!drawingStartPointChart) {
+                drawingStartPointChart = end;
+                showToast('Click the second point for the trend line', 'info');
+                return;
             }
+            if (time === drawingStartPointChart.time) return;
+            const series = chartChart.addLineSeries({
+                color: '#3b82f6', lineWidth: 2, lastValueVisible: false,
+                priceLineVisible: false, crosshairMarkerVisible: false
+            });
+            const start = drawingStartPointChart;
+            series.setData(time < start.time ? [end, start] : [start, end]);
+            drawingLinesChart.push({ series });
+        } else {
+            const alert = drawingToolChart === 'pricealert';
+            const line = candleSeriesChart.createPriceLine({
+                price, color: alert ? '#f59e0b' : '#3b82f6', lineWidth: 2,
+                lineStyle: 2, axisLabelVisible: true, title: alert ? 'Alert marker' : 'H-Line'
+            });
+            drawingLinesChart.push({ line });
         }
-    }, { passive: false });
+        activateDrawingTool(null);
+    });
 }
 
 // --- Fullscreen ---
@@ -1376,7 +1090,7 @@ function computeOrbLevels(candles) {
 
     if (orbBars.length === 0) return null;
 
-    const minBars = currentTimeframe === '1m' ? 10 : 3;
+    const minBars = 3;
     if (orbBars.length < minBars) return null;
 
     const orbHigh = Math.max(...orbBars.map(b => b.high));
@@ -1391,233 +1105,6 @@ function computeOrbLevels(candles) {
     };
 }
 
-function drawStrategyLines(levels) {
-    if (!candleSeries) return;
-
-    clearStrategyLines();
-
-    if (!levels) return;
-
-    lineBreakout = candleSeries.createPriceLine({
-        price: levels.breakout,
-        color: '#3b82f6',
-        lineWidth: 2,
-        lineStyle: 2,
-        axisLabelVisible: true,
-        title: 'ORB HIGH'
-    });
-
-    lineTarget = candleSeries.createPriceLine({
-        price: levels.target,
-        color: '#10b981',
-        lineWidth: 2,
-        lineStyle: 2,
-        axisLabelVisible: false,
-        title: 'TARGET (1.5R)'
-    });
-
-    lineStopLoss = candleSeries.createPriceLine({
-        price: levels.stopLoss,
-        color: '#ef4444',
-        lineWidth: 2,
-        lineStyle: 2,
-        axisLabelVisible: true,
-        title: 'STOP LOSS'
-    });
-}
-
-function clearStrategyLines() {
-    if (lineBreakout) {
-        try { candleSeries.removePriceLine(lineBreakout); } catch (e) {}
-        lineBreakout = null;
-    }
-    if (lineTarget) {
-        try { candleSeries.removePriceLine(lineTarget); } catch (e) {}
-        lineTarget = null;
-    }
-    if (lineStopLoss) {
-        try { candleSeries.removePriceLine(lineStopLoss); } catch (e) {}
-        lineStopLoss = null;
-    }
-}
-
-function updateOrbBadge(levels) {
-    if (!levels) return;
-    const elBreakout = document.getElementById('stratBreakoutVal');
-    const elStop = document.getElementById('stratStopVal');
-    const elTarget = document.getElementById('stratTargetVal');
-    if (elBreakout) elBreakout.textContent = '₹' + levels.breakout.toFixed(2);
-    if (elStop) elStop.textContent = '₹' + levels.stopLoss.toFixed(2);
-    if (elTarget) elTarget.textContent = '₹' + levels.target.toFixed(2);
-}
-
-// --- Bar Close Timer (intraday) ---
-function startBarTimer(timeframe) {
-    stopBarTimer();
-    const stepSec = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600 }[timeframe] || 300;
-    const el = document.getElementById('chartBarTimer');
-    if (!el) return;
-
-    function update() {
-        const now = new Date();
-        const istTime = new Date(now.getTime() + (now.getTimezoneOffset() * 60000) + (5.5 * 3600000));
-        const totalSecToday = istTime.getHours() * 3600 + istTime.getMinutes() * 60 + istTime.getSeconds();
-        const sessionOpen = 9 * 3600 + 15 * 60; // 09:15 IST
-        let elapsed = totalSecToday - sessionOpen;
-        if (elapsed < 0) elapsed = 0;
-        const secsIntoCandle = elapsed % stepSec;
-        const secsRemaining = stepSec - secsIntoCandle;
-        const remM = Math.floor(secsRemaining / 60);
-        const remS = secsRemaining % 60;
-        el.textContent = String(remM).padStart(2, '0') + ':' + String(remS).padStart(2, '0');
-    }
-    update();
-    barTimerInterval = setInterval(update, 1000);
-}
-
-function stopBarTimer() {
-    if (barTimerInterval) {
-        clearInterval(barTimerInterval);
-        barTimerInterval = null;
-    }
-    const el = document.getElementById('chartBarTimer');
-    if (el) el.textContent = '--:--';
-}
-
-// --- EMA Ribbon ---
-function updateEmaSeries(candles) {
-    if (!window.Indicators || !window.Indicators.computeEma) return;
-    const emaConfigs = [
-        { key: 'ema9', length: 9 },
-        { key: 'ema21', length: 21 },
-        { key: 'ema50', length: 50 },
-        { key: 'ema200', length: 200 }
-    ];
-    emaConfigs.forEach(({ key, length }) => {
-        const emaData = window.Indicators.computeEma(candles, length);
-        if (emaSeries[key]) {
-            emaSeries[key].setData(emaData || []);
-        }
-    });
-}
-
-// --- VWAP with bands ---
-function updateVwapSeries(candles) {
-    if (!window.Indicators || !window.Indicators.computeVwap) return;
-    const result = window.Indicators.computeVwap(candles);
-    if (!result) return;
-    const keys = ['vwap', 'upper1', 'lower1', 'upper2', 'lower2'];
-    keys.forEach(k => {
-        if (vwapSeries[k]) vwapSeries[k].setData(result[k] || []);
-    });
-}
-
-// --- Camarilla Pivots ---
-function updatePivotLines(candles) {
-    if (!candleSeries) return;
-    // Clear existing
-    pivotLines.forEach(l => {
-        try { candleSeries.removePriceLine(l); } catch (e) {}
-    });
-    pivotLines = [];
-
-    if (!window.Indicators || !window.Indicators.computePivots) return;
-
-    // Group by date, find previous day
-    const toIstDateKey = (isoString) => {
-        const d = new Date(isoString + 'T00:00:00+05:30');
-        return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
-    };
-    const datesMap = new Map();
-    candles.forEach(b => {
-        const k = toIstDateKey(b.time);
-        if (!datesMap.has(k)) datesMap.set(k, []);
-        datesMap.get(k).push(b);
-    });
-    const sortedDates = Array.from(datesMap.keys()).sort();
-    if (sortedDates.length < 2) return;
-    const prevKey = sortedDates[sortedDates.length - 2];
-    const prevBars = datesMap.get(prevKey);
-    if (!prevBars || !prevBars.length) return;
-
-    let prevHigh = -Infinity, prevLow = Infinity;
-    prevBars.forEach(b => {
-        if (b.high > prevHigh) prevHigh = b.high;
-        if (b.low < prevLow) prevLow = b.low;
-    });
-    const prevClose = prevBars[prevBars.length - 1].close;
-
-    const pivots = window.Indicators.computePivots({ high: prevHigh, low: prevLow, close: prevClose });
-    if (!pivots) return;
-
-    const levels = [
-        { price: pivots.r4, color: '#f43f5e', title: 'CAM R4' },
-        { price: pivots.r3, color: '#fb923c', title: 'CAM R3' },
-        { price: pivots.s3, color: '#34d399', title: 'CAM S3' },
-        { price: pivots.s4, color: '#38bdf8', title: 'CAM S4' }
-    ];
-    levels.forEach(({ price, color, title }) => {
-        try {
-            const line = candleSeries.createPriceLine({
-                price: price,
-                color: color,
-                lineWidth: 1,
-                lineStyle: 2,
-                axisLabelVisible: false,
-                title: title + ' ₹' + price.toFixed(2)
-            });
-            pivotLines.push(line);
-        } catch (e) {}
-    });
-}
-
-// --- Candlestick Pattern Markers ---
-function updatePatternMarkers(candles) {
-    if (!candleSeries || !window.Indicators || !window.Indicators.detectCandlestickPatterns) return;
-    const markers = window.Indicators.detectCandlestickPatterns(candles);
-    try {
-        candleSeries.setMarkers(markers || []);
-    } catch (e) {}
-}
-
-// --- Oscillator Sub-Chart (RSI / MACD) ---
-function initOscillatorChart() {
-    if (oscChart) return;
-    const container = document.getElementById('oscillator-container');
-    if (!container || typeof LightweightCharts === 'undefined') return;
-
-    oscChart = LightweightCharts.createChart(container, {
-        width: container.clientWidth || 800,
-        height: 120,
-        layout: { background: { color: '#0a0d14' }, textColor: '#94a3b8', fontSize: 10 },
-        grid: { vertLines: { color: '#161c2d' }, horzLines: { color: '#161c2d' } },
-        crosshair: { mode: 1, vertLine: { color: '#3b82f6', width: 1, style: 2 }, horzLine: { color: '#3b82f6', width: 1, style: 2 } },
-        rightPriceScale: { borderColor: '#1e2638', scaleMargins: { top: 0.1, bottom: 0.1 } },
-        timeScale: { borderColor: '#1e2638', timeVisible: true, secondsVisible: false }
-    });
-
-    oscSeries.rsi = oscChart.addLineSeries({ color: '#a855f7', lineWidth: 1, title: 'RSI' });
-    oscSeries.macd = oscChart.addLineSeries({ color: '#3b82f6', lineWidth: 1, title: 'MACD' });
-    oscSeries.signal = oscChart.addLineSeries({ color: '#f59e0b', lineWidth: 1, title: 'Signal' });
-    oscSeries.hist = oscChart.addHistogramSeries({ color: '#10b981', priceFormat: { type: 'volume' }, priceScaleId: 'volume', lastValueVisible: false, priceLineVisible: false });
-}
-
-function renderOscillatorData(candles) {
-    if (!window.Indicators) return;
-    const rsiData = window.Indicators.computeRsi(candles, 14);
-    const macdResult = window.Indicators.computeMacd(candles, 12, 26, 9);
-
-    if (oscSeries.rsi) oscSeries.rsi.setData(rsiData || []);
-    if (oscSeries.macd && macdResult) oscSeries.macd.setData(macdResult.macd || []);
-    if (oscSeries.signal && macdResult) oscSeries.signal.setData(macdResult.signal || []);
-    if (oscSeries.hist && macdResult) {
-        const histData = (macdResult.histogram || []).map(h => ({ time: h.time, value: h.value, color: h.value >= 0 ? 'rgba(16,185,129,0.5)' : 'rgba(239,68,68,0.5)' }));
-        oscSeries.hist.setData(histData);
-    }
-}
-
-// Dashboard Gainers/Losers
-// Track if dashboard data is loading to prevent duplicate requests
 let dashboardLoading = false;
 
 async function loadDashboardGainersLosers() {
@@ -1687,52 +1174,8 @@ function openStockChart(symbol) {
     selectStock(symbol);
 }
 
-async function openChart(symbol) {
-    if (!symbol) return;
-    const sym = normalizeSymbol(symbol);
-    const disp = displaySymbol(sym);
-    // Set the selection before activating the tab. Its state-restore handler
-    // may run while chart initialization is pending.
-    currentSymbol = sym;
-
-    // Update all stock name / badge elements across UI
-    document.querySelectorAll('#chartStockName, #currentStockName, #chartSymbolBadge').forEach(el => {
-        if (el) el.textContent = disp;
-    });
-
-    localStorage.setItem('lastStock', sym);
-
-    // Set the chart symbol input
-    const chartInput = document.getElementById('chartSymbolInput');
-    if (chartInput) chartInput.value = sym;
-
-    // Subscribe to WebSocket for live price updates on this symbol
-    subscribeToChartSymbol(sym);
-
-    // Show loading price
-    const priceEl = document.getElementById('chartPrice');
-    if (priceEl) priceEl.textContent = 'Loading...';
-
-    console.log('[openChart] opening chart for:', sym);
-    showTab('chart');
-    
-    try {
-        // Wait for the tab's chart canvas to have real dimensions before init.
-        await initChartChart();
-        await loadChartChart(sym);
-
-        // Save chart state (Phase 5)
-        if (window.ChartState) {
-            window.ChartState.symbol = sym;
-            window.ChartState.save();
-        }
-    } catch (error) {
-        console.error('[openChart] Could not initialize chart:', error);
-        const loading = document.getElementById('chartLoadingChart');
-        if (loading) loading.style.display = 'none';
-        const message = escapeHtml(String(error?.message || error));
-        showChartOverlayChart(`<p class="placeholder">Could not open chart: ${message}</p><button class="btn-secondary" onclick="openChart('${escapeHtml(sym)}')" style="margin-top:8px;">Retry</button>`);
-    }
+function openChart(symbol) {
+    if (symbol) return showTab('chart', normalizeSymbol(symbol));
 }
 
 async function loadChartWatchlist() {
@@ -2016,107 +1459,6 @@ document.getElementById('chartWatchlistSearch')?.addEventListener('keydown', (e)
         addToChartWatchlist();
     }
 });
-
-// Initialize chart watchlist when tab opens
-const _originalShowTabChart2 = window.showTab;
-window.showTab = function(tabName) {
-    console.log('[showTab] called with:', tabName);
-    
-    // Cleanup when leaving chart tab
-    const chartTab = document.getElementById('chart');
-    if (chartTab && chartTab.classList.contains('active') && tabName !== 'chart') {
-        console.log('[showTab] Leaving chart tab, cleaning up...');
-        chartTab.style.display = '';
-        chartTab.classList.remove('chart-visible');
-        // Force reflow to ensure layout updates
-        chartTab.offsetHeight;
-    }
-    
-    _originalShowTabChart2(tabName);
-    
-    if (tabName === 'chart') {
-        console.log('[showTab] chart tab activated');
-        // Force the tab to be visible immediately (bypass animation for layout)
-        const chartTab = document.getElementById('chart');
-        if (chartTab) {
-            chartTab.style.display = 'flex';
-            // Add class to disable animation for layout
-            chartTab.classList.add('chart-visible');
-        }
-        // Wait for tab to be fully visible and container to have dimensions
-        const waitForContainer = () => {
-            const container = document.getElementById('chartContainerChart');
-            if (!container) {
-                console.log('[showTab] container not found, retrying...');
-                requestAnimationFrame(waitForContainer);
-                return;
-            }
-            // Force reflow to ensure layout is computed
-            container.offsetHeight;
-            console.log('[showTab] DEBUG container:', {
-                clientWidth: container.clientWidth,
-                clientHeight: container.clientHeight,
-                offsetWidth: container.offsetWidth,
-                offsetHeight: container.offsetHeight,
-                style: container.style.cssText,
-                computed: getComputedStyle(container)
-            });
-            if (container.clientWidth > 0 && container.clientHeight > 0) {
-                console.log('[showTab] container ready:', container.clientWidth, 'x', container.clientHeight);
-                // Remove the temporary class after layout is stable
-                const ct = document.getElementById('chart');
-                if (ct) ct.classList.remove('chart-visible');
-                if (!chartChart) {
-                    console.log('[showTab] initializing chartChart');
-                    initChartChart().then(() => {
-                        // Load saved chart workspace (Phase 5)
-                        if (window.ChartState) {
-                            window.ChartState.load();
-                            // Restore symbol if no explicit symbol was passed
-                            if (!currentSymbol || currentSymbol === 'RELIANCE.NS') {
-                                const savedSymbol = window.ChartState.symbol || 'RELIANCE.NS';
-                                if (savedSymbol) currentSymbol = savedSymbol;
-                            }
-                            const savedTf = window.ChartState.resolution || '1d';
-                            if (savedTf) {
-                                const tfBtn = document.querySelector(`#chart .tf-btn[data-tf="${savedTf}"]`);
-                                if (tfBtn) tfBtn.click();
-                            }
-                        }
-                    }).catch((e) => {
-                        console.error('[showTab] initChartChart failed:', e);
-                        // If init failed due to zero dimensions, retry after a delay
-                        if (e.message && e.message.includes('zero dimensions')) {
-                            console.log('[showTab] Retrying init after dimension error...');
-                            setTimeout(() => {
-                                if (!chartChart) waitForContainer();
-                            }, 100);
-                        }
-                    });
-                } else {
-                    // Chart already initialized - ensure it resizes to new container dimensions
-                    console.log('[showTab] chart already initialized, resizing...');
-                    setTimeout(() => {
-                        resizeChartCanvas();
-                    }, 50);
-                }
-                loadChartWatchlist();
-            } else {
-                console.log('[showTab] waiting for container dimensions...', container?.clientWidth, container?.clientHeight);
-                // Use setTimeout as fallback to ensure layout is computed
-                setTimeout(waitForContainer, 50);
-            }
-        };
-        // Don't start waitForContainer immediately - give CSS time to apply display:flex
-        // Use a small delay to let the tab's display:flex take effect
-        setTimeout(() => {
-            requestAnimationFrame(waitForContainer);
-        }, 100);
-    }
-    if (tabName === 'upstox-intraday') {
-        initUpstoxDesk();
-    }
-};
 
 // Search - input listener
 // Main search input - type as we go with debouncing
@@ -4085,7 +3427,6 @@ async function runSentimentScan() {
 
 // Live Updates - now driven by WebSocket instead of REST polling
 function startLiveUpdates() {
-    if (liveInterval) clearInterval(liveInterval);
     // WebSocket handles live prices; just ensure connection is active
     if (!ws || ws.readyState !== WebSocket.OPEN) {
         connectWebSocket();
@@ -5917,6 +5258,44 @@ document.addEventListener('keydown', (e) => {
     if (key === 'arrowright' && chart) { chart.scrollByLogicalPosition(5, 0); }
 });
 
+// ===== CHART KEYBOARD SHORTCUTS (R5) =====
+document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    const chartTab = document.getElementById('chart');
+    if (!chartTab || chartTab.offsetParent === null) return;
+
+    const key = e.key;
+    if (key === 'Escape') {
+        if (window.ChartIndicatorPicker) {
+            ChartIndicatorPicker.closePicker();
+            ChartIndicatorPicker.closeSettings();
+        }
+        if (typeof drawingToolChart !== 'undefined' && drawingToolChart) {
+            clearDrawingTools();
+        }
+        return;
+    }
+    if (key === 'i' || key === 'I') {
+        if (window.ChartIndicatorPicker) {
+            e.preventDefault();
+            ChartIndicatorPicker.openPicker();
+        }
+        return;
+    }
+    if (key === 'f' || key === 'F') {
+        e.preventDefault();
+        toggleChartFullscreen();
+        return;
+    }
+    if (key === '0') {
+        if (window.chartController) {
+            e.preventDefault();
+            window.chartController.handleZoomAction('reset');
+        }
+    }
+});
+
 // ===== PDF EXPORT (txt format) =====
 function exportPortfolioPDF() {
     const data = JSON.parse(localStorage.getItem('portfolio') || '{"holdings":[]}');
@@ -5988,7 +5367,7 @@ function renderBacktestEquityCurve(containerId, equityData) {
 // ===== WEBSOCKET LIVE PRICES =====
 let ws = null;
 let wsReconnectAttempts = 0;
-const MAX_WS_RECONNECT = 5;
+let liveReconnectTimer;
 const WS_INDEX_SYMBOLS = ['^NSEI', '^BSESN', '^NSEBANK', '^CNXIT', '^NSEMDCP50'];
 const WS_MAX_SYMBOLS = 200;
 
@@ -6001,7 +5380,8 @@ const liveQuoteCacheTS = new Map();
 // Symbols rendered on the current DOM (market cards, watchlist, tables, ...).
 let liveDomSymbols = new Set();
 let lastWsSubscriptionKey = '';
-let lastWsMessageAt = 0;
+const wsQuoteReceivedAt = new Map();
+const LIVE_QUOTE_TIMEOUT_MS = 12000;
 
 // Market hours: NSE 09:15-15:30 IST
 function getMarketStatus() {
@@ -6025,6 +5405,7 @@ function updateChartFreshness(date) {
     if (el) {
         el.textContent = 'Data: ' + date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' IST';
     }
+    updateChartStatusBar({ lastUpdate: date });
 }
 
 // Live quote cache helpers (used by WS message handler and applyLiveDomQuotes)
@@ -6036,19 +5417,42 @@ function getLiveQuoteTimestamp(symbol) {
     return liveQuoteCacheTS.get(normalizeSymbol(symbol)) || 0;
 }
 
-function cacheLiveQuotes(prices) {
+function cacheLiveQuotes(prices, fromSocket) {
     const now = Date.now();
+    const accepted = {};
     Object.entries(prices || {}).forEach(([symbol, quote]) => {
         const price = Number(quote && quote.price);
         if (!Number.isFinite(price) || price <= 0) return;
         const norm = normalizeSymbol(symbol);
+        if (!norm) return;
+        if (fromSocket) wsQuoteReceivedAt.set(norm, now);
+        const timestamp = Date.parse(quote.timestamp || '');
+        const previousTimestamp = liveQuoteCache.get(norm)?.timestamp;
+        if (Number.isFinite(timestamp) && Number.isFinite(previousTimestamp) && timestamp < previousTimestamp) return;
         liveQuoteCache.set(norm, {
+            timestamp,
             price: price,
             change: Number(quote.change) || 0,
             changePercent: Number(quote.changePercent) || 0
         });
         liveQuoteCacheTS.set(norm, now);
+        accepted[norm] = liveQuoteCache.get(norm);
     });
+    return accepted;
+}
+
+function applyIncomingLiveQuotes(prices, fromSocket) {
+    const quotes = cacheLiveQuotes(prices, fromSocket);
+    if (!Object.keys(quotes).length) return false;
+    updateMarketOverviewLive(quotes);
+    const chartSymbol = normalizeSymbol(currentSymbol);
+    const quote = quotes[chartSymbol];
+    if (quote && chartWsSymbols.has(chartSymbol)) {
+        updateChartLivePrice(chartSymbol, quote.price, quote.change, quote.changePercent, quote.timestamp);
+    }
+    updateMarketPulseFromLiveQuotes();
+    applyLiveDomQuotes();
+    return true;
 }
 
 function collectLiveDomSymbols() {
@@ -6110,8 +5514,8 @@ function connectWebSocket() {
     ws.onopen = function() {
         console.log('[WS] Connected to live prices');
         wsReconnectAttempts = 0;
-        lastWsMessageAt = Date.now();
-        updateConnectionStatus('connected');
+        wsQuoteReceivedAt.clear();
+        updateConnectionStatus('connecting');
         lastWsSubscriptionKey = '';
         // Pick up everything already rendered on the page before subscribing.
         liveDomSymbols = collectLiveDomSymbols();
@@ -6122,28 +5526,7 @@ function connectWebSocket() {
     ws.onmessage = function(event) {
         try {
             const data = JSON.parse(event.data);
-            if (data.prices) {
-                lastWsMessageAt = Date.now();
-                cacheLiveQuotes(data.prices);
-                updateMarketOverviewLive(data.prices);
-                updateMarketPulseFromLiveQuotes();
-
-                // Also update chart if it's showing this symbol
-                Object.entries(data.prices).forEach(([symbol, q]) => {
-                    // Phase 4: Only update chart if this is the currently subscribed symbol
-                    // and the quote is fresh (within last 2 seconds to handle brief delays)
-                    if (chartWsSymbols.has(symbol)) {
-                        const quoteTS = getLiveQuoteTimestamp(symbol);
-                        const age = Date.now() - quoteTS;
-                        if (age < 2000) { // Only apply quotes less than 2s old
-                            updateChartLivePrice(symbol, q.price, q.change, q.changePercent);
-                        }
-                    }
-                });
-
-                // Refresh every table/card rendered with data-live-* hooks
-                applyLiveDomQuotes();
-            }
+            if (applyIncomingLiveQuotes(data.prices, true)) updateConnectionStatus('connected');
         } catch (e) {
             console.error('[WS] Parse error:', e);
         }
@@ -6154,15 +5537,10 @@ function connectWebSocket() {
         updateConnectionStatus('disconnected');
         setChartWsStatus('offline');
         lastWsSubscriptionKey = '';
-        if (wsReconnectAttempts < MAX_WS_RECONNECT) {
-            wsReconnectAttempts++;
-            const delay = 3000 * wsReconnectAttempts;
-            console.log(`[WS] Reconnecting in ${delay / 1000}s (attempt ${wsReconnectAttempts}/${MAX_WS_RECONNECT})`);
-            setTimeout(connectWebSocket, delay);
-        } else {
-            console.log('[WS] Max reconnect attempts reached');
-            updateConnectionStatus('error');
-        }
+        wsReconnectAttempts++;
+        const delay = Math.min(30000, 3000 * wsReconnectAttempts);
+        clearTimeout(liveReconnectTimer);
+        liveReconnectTimer = setTimeout(connectWebSocket, delay);
     };
 
     ws.onerror = function() {
@@ -6181,12 +5559,16 @@ let liveFallbackInFlight = false;
 function startLivePriceFallback() {
     if (liveFallbackTimer) return;
     liveFallbackTimer = setInterval(async () => {
-        const wsHealthy = ws && ws.readyState === WebSocket.OPEN &&
-            (Date.now() - lastWsMessageAt) < 12000;
-        if (wsHealthy || liveFallbackInFlight) return;
-
+        if (liveFallbackInFlight) return;
         liveDomSymbols = collectLiveDomSymbols();
-        const symbols = buildWsSymbolList();
+        sendWsSubscription();
+        const now = Date.now();
+        const symbols = buildWsSymbolList().filter(symbol =>
+            now - (wsQuoteReceivedAt.get(symbol) || 0) >= LIVE_QUOTE_TIMEOUT_MS
+        );
+        if (chartWsSymbols.size && now - getLiveQuoteTimestamp(currentSymbol) >= LIVE_QUOTE_TIMEOUT_MS) {
+            setChartWsStatus('offline');
+        }
         if (!symbols.length) return;
 
         liveFallbackInFlight = true;
@@ -6194,11 +5576,12 @@ function startLivePriceFallback() {
             const data = await api(
                 `/api/market/quotes?symbols=${encodeURIComponent(symbols.join(','))}`
             );
-            if (data && data.prices) {
-                cacheLiveQuotes(data.prices);
-                updateMarketOverviewLive(data.prices);
-                updateMarketPulseFromLiveQuotes();
-                applyLiveDomQuotes();
+            if (applyIncomingLiveQuotes(data?.prices, false)) {
+                if (![...wsQuoteReceivedAt.values()].some(received => now - received < LIVE_QUOTE_TIMEOUT_MS)) {
+                    updateConnectionStatus('polling');
+                }
+            } else if (symbols.length === buildWsSymbolList().length) {
+                updateConnectionStatus('error');
             }
         } catch (err) {
             // Silent: the WebSocket reconnect path keeps trying too.
@@ -6348,8 +5731,10 @@ function updateConnectionStatus(status) {
     if (liveText) {
         if (status === 'connected') {
             liveText.textContent = 'Live Mode';
-        } else if (status === 'disconnected') {
-            liveText.textContent = 'Reconnecting...';
+        } else if (status === 'polling') {
+            liveText.textContent = 'Quotes via refresh';
+        } else if (status === 'connecting' || status === 'disconnected') {
+            liveText.textContent = 'Connecting…';
         } else {
             liveText.textContent = 'Offline';
         }
@@ -7267,7 +6652,7 @@ function initApp() {
 
     checkAuthStatus();
 
-    initChart();
+    renderFavoriteTimeframes();
 
     const lastStock = localStorage.getItem('lastStock');
     const lastTab = localStorage.getItem('lastTab');
@@ -7282,8 +6667,6 @@ function initApp() {
 
     if (lastTab) {
         showTab(lastTab);
-    } else {
-        loadChart();
     }
 
     // Dashboard gainers/losers will be loaded when dashboard tab is shown

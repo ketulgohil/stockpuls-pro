@@ -193,3 +193,42 @@ test.describe('Accessibility', () => {
     await expect(buttons.first()).toBeVisible();
   });
 });
+test.describe('Sub-tab routing & paper trading flows', () => {
+  test('deep-links to a paper-trading sub-tab and keeps URL in sync', async ({ page }) => {
+    await page.goto('/paper-trading/orders');
+    await page.waitForLoadState('networkidle');
+
+    await expect(page).toHaveURL(/\/paper-trading\/orders$/);
+    await expect(page.getByText('Order Terminal').first()).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Positions' }).click();
+    await expect(page).toHaveURL(/\/paper-trading\/positions$/);
+    await expect(page.getByText('No open positions')).toBeVisible();
+  });
+
+  test('places a market order and shows the resulting position', async ({ page }) => {
+    await page.goto('/paper-trading/orders');
+    await page.waitForLoadState('networkidle');
+
+    const terminal = page.getByText('Order Terminal').first();
+    await expect(terminal).toBeVisible();
+
+    // Default symbol is reloaded from the bundled symbol list; submit the form.
+    const submit = page.locator('button[type="submit"]').last();
+    await expect(submit).toBeEnabled();
+    await submit.click();
+
+    await page.getByRole('tab', { name: 'Positions' }).click();
+    await expect(page).toHaveURL(/\/paper-trading\/positions$/);
+    await expect(page.getByText('No open positions')).toHaveCount(0);
+  });
+
+  test('falls back to reference news content when the API is unavailable', async ({ page }) => {
+    await page.route('**/api/news', (route) => route.abort());
+    await page.goto('/news');
+    await page.waitForLoadState('networkidle');
+
+    await expect(page.getByText('Financial News & Sentiment')).toBeVisible();
+    await expect(page.locator('[class*="card"]').first()).toBeVisible();
+  });
+});

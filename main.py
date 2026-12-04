@@ -41,7 +41,7 @@ from api import (
     correlation, breadth, fundamentals, analysis, alerts, export, ai, gemini, advanced, more, features,
     mutual_funds, block_deals, quarterly_results, screener_strategies, downstox, sentinel, upstox_trading,
     exit, budget, risk, scanner, entry, timemachine, analyst, alerts, broker, institutional, news, dashboard, auth,
-    portfolio_recommendations, paper_trading
+    portfolio_recommendations, paper_trading, gold
 )
 from core.auth import verify_api_key
 import inngest.fast_api
@@ -53,7 +53,7 @@ from core.upstox.stream import upstox_engine
 from core import upstox_data
 from core.data_fetcher import ALL_SYMBOLS, get_stock_data, get_live_price
 from core.upstox_data import ensure_instruments
-from core.trader_core import IST
+from core.trader_core import IST, get_session_phase
 from core.portfolio_recommendations import daily_portfolio_recommendation_loop
 from starlette.requests import Request
 from fastapi.responses import PlainTextResponse
@@ -225,6 +225,7 @@ app.include_router(institutional.router)
 app.include_router(more.router)
 app.include_router(features.router)
 app.include_router(mutual_funds.router)
+app.include_router(gold.router)
 app.include_router(block_deals.router)
 app.include_router(quarterly_results.router)
 app.include_router(screener_strategies.router)
@@ -312,6 +313,9 @@ async def _fetch_live_prices(symbols):
             "price": q["price"],
             "change": q["change"],
             "changePercent": q["changePercent"],
+            "timestamp": q.get("timestamp"),
+            "tradeTimestamp": q.get("tradeTimestamp"),
+            "volume": q.get("volume"),
         }
         for sym, q in cached_results.items()
     }
@@ -397,31 +401,46 @@ async def websocket_market(websocket: WebSocket):
 
 # ===== WebSocket Chart Data (provides candlestick data) =====
 
-async def _fetch_candles(symbol: str, timeframe: str = "15m", limit: int = 500):
+async def _fetch_candles(
+    symbol: str,
+    resolution: str = "15m",
+    from_ts: Optional[int] = None,
+    to_ts: Optional[int] = None,
+    limit: int = 500,
+):
     """Fetch historical candles for a symbol."""
     try:
         from core.upstox_data import get_stock_data
         import pandas as pd
+        import datetime
 
         interval_map = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h", "1D": "1d", "1W": "1wk"}
-        interval = interval_map.get(timeframe, "15m")
+        interval = interval_map.get(resolution, "15m")
 
-        df = await asyncio.to_thread(get_stock_data, symbol, "6mo", interval)
+        # Fallback to default period if no from/to
+        period = "6mo"
+        if from_ts and to_ts:
+            # Map from/to timestamps to a period if necessary or pass directly to get_stock_data
+            # Assuming get_stock_data can handle date ranges
+            from_dt = datetime.datetime.fromtimestamp(from_ts)
+            to_dt = datetime.datetime.fromtimestamp(to_ts)
+            # Placeholder: update get_stock_data call if it supports range
+            period = "custom"
+
+        df = await asyncio.to_thread(get_stock_data, symbol, period, interval)
         if df is None or df.empty:
             return []
+
+        # Filter by range if provided
+        if from_ts and to_ts:
+            df = df[(df.index >= pd.to_datetime(from_ts, unit='s')) & (df.index <= pd.to_datetime(to_ts, unit='s'))]
 
         # Take the last `limit` candles
         df = df.tail(limit)
 
         candles = []
         for ts, row in df.iterrows():
-            if isinstance(ts, str):
-                # Parse timestamp string back to unix time
-                ts_dt = pd.to_datetime(ts)
-            else:
-                ts_dt = ts
-
-            # Convert to unix timestamp (seconds)
+            ts_dt = pd.to_datetime(ts)
             unix_time = int(ts_dt.timestamp())
 
             candles.append({
@@ -446,7 +465,7 @@ async def websocket_chart(websocket: WebSocket):
         return
 
     symbol = "^NSEI"  # default
-    timeframe = "15m"
+    resolution = "15m"
 
     try:
         # Wait for client's subscription message
@@ -454,12 +473,12 @@ async def websocket_chart(websocket: WebSocket):
             data = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
             params = json.loads(data)
             symbol = params.get("symbol", "^NSEI")
-            timeframe = params.get("timeframe", "15m")
+            resolution = params.get("resolution", params.get("timeframe", "15m"))
         except asyncio.TimeoutError:
             pass
 
         # Send initial snapshot of historical candles
-        candles = await _fetch_candles(symbol, timeframe)
+        candles = await _fetch_candles(symbol, resolution=resolution)
         await websocket.send_text(json.dumps({
             "type": "snapshot",
             "symbol": symbol,
@@ -476,8 +495,8 @@ async def websocket_chart(websocket: WebSocket):
                 # Handle subscription changes
                 if params.get("symbol"):
                     symbol = params["symbol"]
-                    timeframe = params.get("timeframe", timeframe)
-                    candles = await _fetch_candles(symbol, timeframe)
+                    resolution = params.get("resolution", params.get("timeframe", resolution))
+                    candles = await _fetch_candles(symbol, resolution=resolution)
                     await websocket.send_text(json.dumps({
                         "type": "snapshot",
                         "symbol": symbol,
@@ -485,7 +504,7 @@ async def websocket_chart(websocket: WebSocket):
                     }))
             except asyncio.TimeoutError:
                 # Send updated snapshot
-                candles = await _fetch_candles(symbol, timeframe)
+                candles = await _fetch_candles(symbol, resolution=resolution)
                 if candles:
                     await websocket.send_text(json.dumps({
                         "type": "snapshot",
@@ -568,28 +587,14 @@ def root():
 async def get_market_status():
     """Get current market status for NSE/BSE"""
     now = datetime.now(IST)
-    hour = now.hour
-    minute = now.minute
-    weekday = now.weekday()  # 0=Mon, 6=Sun
-
-    if weekday >= 5:
-        status = "CLOSED"
-        message = "Market closed (Weekend)"
-    elif hour < 9 or (hour == 9 and minute < 15):
-        status = "PRE_OPEN"
-        message = f"Pre-open session. Market opens at 9:15 AM"
-    elif hour == 9 and minute >= 15 and minute < 30:
-        status = "OPENING"
-        message = "Market is opening"
-    elif (hour == 9 and minute >= 30) or (hour >= 10 and hour < 15) or (hour == 15 and minute <= 30):
-        status = "OPEN"
-        message = "Market is open"
-    elif hour == 15 and minute > 30:
-        status = "CLOSING"
-        message = "Closing session"
-    else:
-        status = "CLOSED"
-        message = "Market closed"
+    phase = get_session_phase(now)
+    status, message = {
+        "closed": ("CLOSED", "Market closed"),
+        "pre-open": ("PRE_OPEN", "Pre-open session"),
+        "orb": ("OPENING", "Market is opening"),
+        "active": ("OPEN", "Market is open"),
+        "pre-close": ("CLOSING", "Closing session"),
+    }.get(phase, ("OPEN", "Special trading session"))
 
     return {
         "status": status,

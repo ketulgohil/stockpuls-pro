@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import type { UTCTimestamp } from 'lightweight-charts';
+import { chartHistoryOptions } from './history';
+import { chartWatchlistExchange, exchangeSessionState, quoteBucket, quoteDisplayState } from './sessions';
+import { chartInstrumentKey, sanitizePaneSymbols } from './workspace';
+
+const seconds = (iso: string) => (Date.parse(iso) / 1000) as UTCTimestamp;
+
+describe('chart instrument identity', () => {
+  it('shares history and companion identity for NSE aliases and keeps BSE separate', () => {
+    expect(chartHistoryOptions('RELIANCE.NS', '5m').queryKey).toEqual(chartHistoryOptions('RELIANCE', '5m').queryKey);
+    expect(chartInstrumentKey('NIFTY 50')).toBe(chartInstrumentKey('^NSEI'));
+    expect(sanitizePaneSymbols(['RELIANCE.NS', 'RELIANCE', 'RELIANCE.BO'])).toEqual(['RELIANCE.NS', 'RELIANCE.BO']);
+  });
+});
+
+describe('live candle timestamps', () => {
+  const day = '2026-12-04';
+  const at = (time: string) => `${day}T${time}:00+05:30`;
+  const now = Date.parse(at('16:00'));
+  const schedule = {
+    date: day,
+    exchanges: { NSE: [{ start: at('09:15'), end: at('15:30') }] },
+  };
+
+  it('continues the historical candle grid and uses the IST date for daily candles', () => {
+    const latest = seconds(at('10:15'));
+    expect(quoteBucket(at('10:24'), '5m', 'NSE', schedule, latest, now)).toBe(seconds(at('10:20')));
+    expect(quoteBucket(at('10:59'), '1h', 'NSE', schedule, latest, now)).toBe(latest);
+    expect(quoteBucket(at('10:24'), '1d', 'NSE', schedule, day, now)).toBe(day);
+  });
+
+  it('excludes pre-open, closing, stale, future and unmatched exchange quotes', () => {
+    const latest = seconds(at('10:15'));
+    expect(quoteBucket(at('09:14'), '5m', 'NSE', schedule, latest, now)).toBeUndefined();
+    expect(quoteBucket(at('15:30'), '5m', 'NSE', schedule, latest, now)).toBeUndefined();
+    expect(quoteBucket('2026-12-03T10:24:00+05:30', '5m', 'NSE', schedule, latest, now)).toBeUndefined();
+    expect(quoteBucket(at('10:24'), '5m', 'NSE', schedule, latest, Date.parse(at('10:23')))).toBeUndefined();
+    expect(quoteBucket(at('10:24'), '5m', 'BSE', schedule, latest, now)).toBeUndefined();
+    expect(quoteBucket(at('10:24'), '5m', 'NSE', undefined, latest, now)).toBeUndefined();
+  });
+
+  it('skips a holiday and starts a weekend special session on its published grid', () => {
+    const holiday = '2026-12-25T10:00:00+05:30';
+    const previous = seconds('2026-12-24T15:25:00+05:30');
+    expect(quoteBucket(holiday, '5m', 'NSE', { date: '2026-12-25', exchanges: {} }, previous, Date.parse(holiday))).toBeUndefined();
+    const special = { date: '2026-11-08', exchanges: { NSE: [
+      { start: '2026-11-08T14:20:00+05:30', end: '2026-11-08T15:30:00+05:30' },
+    ] } };
+    const trade = '2026-11-08T14:42:00+05:30';
+    expect(quoteBucket(trade, '30m', 'NSE', special, seconds('2026-11-06T15:15:00+05:30'), Date.parse(trade)))
+      .toBe(seconds('2026-11-08T14:20:00+05:30'));
+  });
+});
+
+describe('quote and market status', () => {
+  const now = Date.parse('2026-12-04T10:00:00+05:30');
+  const quote = { price: 100, change: 1, changePercent: 1, receivedAt: now, tradeTimestamp: new Date(now).toISOString() };
+
+  it('labels closed markets, delayed trades, stale receipts, and failed refreshes separately', () => {
+    expect(quoteDisplayState(quote, now, 'Market open')).toBe('Current quote');
+    expect(quoteDisplayState(quote, now, 'Market closed')).toBe('Last known price');
+    expect(quoteDisplayState({ ...quote, tradeTimestamp: new Date(now - 180_000).toISOString() }, now, 'Market open')).toBe('No recent trade');
+    expect(quoteDisplayState({ ...quote, receivedAt: now - 21_000 }, now, 'Market open')).toBe('Stale quote');
+    expect(quoteDisplayState(quote, now, 'Market open', true)).toBe('Stale quote');
+    expect(quoteDisplayState({ ...quote, tradeTimestamp: null }, now, 'Market open')).toBe('Trade time unavailable');
+  });
+
+  it('uses separate NSE and BSE windows for watchlist instruments', () => {
+    const schedule = { date: '2026-12-04', exchanges: {
+      NSE: [{ start: '2026-12-04T09:15:00+05:30', end: '2026-12-04T15:30:00+05:30' }],
+      BSE: [],
+    } };
+    expect(exchangeSessionState(schedule, chartWatchlistExchange('RELIANCE.NS'), now)).toBe('Market open');
+    expect(exchangeSessionState(schedule, chartWatchlistExchange('RELIANCE.BO'), now)).toBe('Market closed');
+    expect(exchangeSessionState(undefined, chartWatchlistExchange('SENSEX'), now)).toBe('Schedule unavailable');
+  });
+});

@@ -1,7 +1,12 @@
-from fastapi import APIRouter, Query
+from datetime import date, datetime
+
+import httpx
+from fastapi import APIRouter, HTTPException, Query
 
 from core import upstox_data
-from core.data_fetcher import ALL_SYMBOLS
+from core.cache import Cache, cached
+from core.trader_core.calendar import IST
+from core.data_fetcher import ALL_SYMBOLS, SECTOR_MAP
 
 router = APIRouter(prefix="/api/market", tags=["market"], redirect_slashes=False)
 
@@ -12,6 +17,42 @@ INDEX_META = {
     "^CNXIT": {"name": "NIFTY IT", "exchange": "NSE"},
     "^NSEMDCP50": {"name": "NIFTY Midcap", "exchange": "NSE"},
 }
+
+
+_session_cache = Cache(ttl_seconds=300, namespace="market-sessions")
+
+
+@cached(_session_cache)
+def _exchange_sessions(day: date):
+    client = upstox_data.get_client()
+    try:
+        response = httpx.get(
+            f"https://api.upstox.com/v2/market/timings/{day.isoformat()}",
+            headers=client._get_headers(),
+            timeout=8,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = payload["data"]
+        if payload.get("status") != "success" or not isinstance(rows, list):
+            raise ValueError("Unexpected market timings response")
+        exchanges = {}
+        for row in rows:
+            start = datetime.fromtimestamp(row["start_time"] / 1000, IST)
+            end = datetime.fromtimestamp(row["end_time"] / 1000, IST)
+            if start.date() != day or end <= start:
+                raise ValueError("Invalid session bounds")
+            exchanges.setdefault(row["exchange"], []).append({
+                "start": start.isoformat(), "end": end.isoformat(),
+            })
+        return exchanges
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        raise HTTPException(503, "Exchange session schedule unavailable") from exc
+
+
+@router.get("/sessions")
+def market_sessions(day: date):
+    return {"date": day.isoformat(), "exchanges": _exchange_sessions(day)}
 
 
 @router.get("")
@@ -94,6 +135,13 @@ def market_quotes(symbols: str = Query("", description="Comma-separated symbols"
             "price": quote.get("price", 0),
             "change": quote.get("change", 0),
             "changePercent": quote.get("changePercent", 0),
+            "timestamp": quote.get("timestamp"),
+            "tradeTimestamp": quote.get("tradeTimestamp"),
+            "dayHigh": quote.get("dayHigh"),
+            "dayLow": quote.get("dayLow"),
+            "volume": quote.get("volume"),
+            "vwap": quote.get("vwap"),
+            "sector": SECTOR_MAP.get(symbol) or SECTOR_MAP.get(symbol + ".NS"),
         }
     return {"prices": prices, "count": len(prices)}
 

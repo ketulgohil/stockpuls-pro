@@ -1,11 +1,18 @@
+import { Link } from 'react-router-dom';
+import { ResearchTableRegion } from '@/features/research/researchTable';
+import '@/features/research/research.css';
+import { FeedStatus, formatFeedTime } from '@/features/feeds/FeedEntry';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/api/client';
+import { formatQuotePrice } from '@/api/liveQuotes';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { Wrench, Calendar, Clock, FileText, Search, ExternalLink, CheckCircle, BarChart2, DollarSign, TrendingUp, Settings } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { cn } from '@/components/ui/cn';
+import { cn, formatCompactCurrency } from '@/components/ui/cn';
 
 type ToolCategory = 'market-hours' | 'holiday-calendar' | 'expiry-calendar' | 'block-deals' | 'corporate-actions' | 'symbol-search' | 'contract-details' | 'brokerage-calculator';
 
@@ -34,13 +41,12 @@ interface ExpiryDate {
 
 interface BlockDeal {
   symbol: string;
-  name: string;
-  quantity: number;
-  price: number;
-  value: number;
-  buyer: string;
-  seller: string;
-  time: string;
+  quantity: number | string;
+  price: number | string;
+  value: number | string;
+  client: string;
+  dealType: string;
+  date: string;
 }
 
 interface CorporateAction {
@@ -97,17 +103,6 @@ const MOCK_EXPIRIES: ExpiryDate[] = [
   { date: '2024-03-28', day: 'Thursday', type: 'monthly', index: 'FINNIFTY' },
 ];
 
-const MOCK_BLOCK_DEALS: BlockDeal[] = [
-  { symbol: 'RELIANCE', name: 'Reliance Industries', quantity: 1500000, price: 2980.50, value: 4470750000, buyer: 'SBI MF', seller: 'Foreign Portfolio', time: '09:15:23' },
-  { symbol: 'TCS', name: 'Tata Consultancy Services', quantity: 800000, price: 4120.00, value: 3296000000, buyer: 'HDFC MF', seller: 'Promoter Group', time: '09:22:11' },
-  { symbol: 'HDFCBANK', name: 'HDFC Bank', quantity: 2000000, price: 1742.00, value: 3484000000, buyer: 'ICICI Pru MF', seller: 'Insurance Co', time: '09:30:45' },
-  { symbol: 'INFY', name: 'Infosys', quantity: 1200000, price: 1845.00, value: 2214000000, buyer: 'Nippon MF', seller: 'FII', time: '09:35:12' },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank', quantity: 2500000, price: 1245.00, value: 3112500000, buyer: 'Axis MF', seller: 'DII', time: '09:40:33' },
-  { symbol: 'BHARTIARTL', name: 'Bharti Airtel', quantity: 3000000, price: 1180.00, value: 3540000000, buyer: 'Kotak MF', seller: 'Foreign Portfolio', time: '09:45:22' },
-  { symbol: 'KOTAKBANK', name: 'Kotak Mahindra Bank', quantity: 1000000, price: 1945.00, value: 1945000000, buyer: 'UTI MF', seller: 'Promoter', time: '09:50:11' },
-  { symbol: 'LT', name: 'Larsen & Toubro', quantity: 800000, price: 3420.00, value: 2736000000, buyer: 'Aditya Birla MF', seller: 'Insurance Co', time: '09:55:44' },
-];
-
 const MOCK_CORPORATE_ACTIONS: CorporateAction[] = [
   { symbol: 'RELIANCE', name: 'Reliance Industries', action: 'Dividend', exDate: '2024-02-15', recordDate: '2024-02-16', details: '₹9.00 per share (Final Dividend)' },
   { symbol: 'TCS', name: 'Tata Consultancy Services', action: 'Dividend', exDate: '2024-02-20', recordDate: '2024-02-21', details: '₹28.00 per share (Interim Dividend)' },
@@ -130,18 +125,11 @@ const MOCK_CONTRACTS: ContractDetail[] = [
   { symbol: 'ICICIBANK', name: 'ICICI Bank', lotSize: 1375, tickSize: 0.05, expiry: 'Monthly (Last Thursday)', margin: '~19% NRML / ~9% MIS' },
 ];
 
-const formatCurrency = (value: number): string => {
-  if (value >= 1_00_00_00_000) return `₹${(value / 1_00_00_00_000).toFixed(2)} Cr`;
-  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)} Cr`;
-  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(2)} L`;
-  return `₹${value.toLocaleString('en-IN')}`;
-};
-
 const TOOLS: Tool[] = [
   { id: 'market-hours', title: 'Market Hours', description: 'NSE/BSE trading hours, pre-open, post-close, and special sessions', icon: Clock, color: 'text-primary' },
   { id: 'holiday-calendar', title: 'Holiday Calendar', description: 'NSE/BSE trading holidays for 2024 with dates and occasions', icon: Calendar, color: 'text-bullish' },
   { id: 'expiry-calendar', title: 'Expiry Calendar', description: 'Weekly & monthly F&O expiry dates for NIFTY, BANKNIFTY, FINNIFTY', icon: Calendar, color: 'text-warning' },
-  { id: 'block-deals', title: 'Block Deal Tracker', description: 'Real-time large block deals with buyer/seller details', icon: BarChart2, color: 'text-info' },
+  { id: 'block-deals', title: 'Block Deal Tracker', description: 'Reported NSE block transactions', icon: BarChart2, color: 'text-info' },
   { id: 'corporate-actions', title: 'Corporate Actions', description: 'Dividends, splits, buybacks, bonus issues with ex/record dates', icon: FileText, color: 'text-destructive' },
   { id: 'symbol-search', title: 'Symbol Search', description: 'Search NSE/BSE symbols with ISIN, sector, and series info', icon: Search, color: 'text-primary' },
   { id: 'contract-details', title: 'Contract Details', description: 'F&O contract specs: lot size, tick size, expiry, margin', icon: Settings, color: 'text-warning' },
@@ -150,13 +138,13 @@ const TOOLS: Tool[] = [
 
 export function Tools() {
   const [activeTool, setActiveTool] = useState<ToolCategory>('market-hours');
+  const blockDeals = useQuery({
+    queryKey: ['block-deals'],
+    queryFn: ({ signal }) => api.get<{ deals: BlockDeal[] }>('/deals/block', { signal }),
+    enabled: activeTool === 'block-deals',
+    refetchInterval: 60000,
+  });
   const [searchQuery, setSearchQuery] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-
-  useEffect(() => {
-    setLastUpdated(new Date());
-  }, []);
-
   const filteredTools = useMemo(() =>
     TOOLS.filter(t =>
       t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -180,8 +168,8 @@ export function Tools() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Session details, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Session details">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Session</th>
@@ -199,7 +187,7 @@ export function Tools() {
                 <tr className="bg-muted/20"><td className="px-4 py-3 font-mono text-sm">Post-Close</td><td className="px-4 py-3 text-center font-mono">15:40-16:00</td><td className="px-4 py-3 text-center font-mono">20 min</td><td className="px-4 py-3 text-sm text-muted-foreground">Market orders at close</td></tr>
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
     </div>
@@ -215,8 +203,8 @@ export function Tools() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Market holidays, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Market holidays">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Date</th>
@@ -234,7 +222,7 @@ export function Tools() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
     </div>
@@ -255,8 +243,8 @@ export function Tools() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Expiry dates, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Expiry dates">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Date</th>
@@ -280,7 +268,7 @@ export function Tools() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
     </div>
@@ -296,8 +284,8 @@ export function Tools() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Block deals, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Block deals">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Time</th>
@@ -305,25 +293,30 @@ export function Tools() {
                   <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Qty</th>
                   <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Price</th>
                   <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Value</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Buyer</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Seller</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Client</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Side</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/50">
-                {MOCK_BLOCK_DEALS.map((deal, index) => (
+                {!blockDeals.data?.deals.length && (
+                  <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">
+                    {blockDeals.isPending ? 'Loading reported deals…' : blockDeals.isError ? '—' : 'No reported block deals available'}
+                  </td></tr>
+                )}
+                {(blockDeals.data?.deals ?? []).map((deal, index) => (
                   <tr key={deal.symbol + index} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                    <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{deal.time}</td>
+                    <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{deal.date}</td>
                     <td className="px-4 py-3 font-semibold text-foreground">{deal.symbol}</td>
-                    <td className="px-4 py-3 text-right font-mono text-sm text-foreground">{deal.quantity.toLocaleString('en-IN')}</td>
-                    <td className="px-4 py-3 text-right font-mono text-sm text-foreground">₹{deal.price.toFixed(2)}</td>
-                    <td className="px-4 py-3 text-right font-mono text-sm text-bullish">{formatCurrency(deal.value)}</td>
-                    <td className="px-4 py-3 text-sm text-bullish">{deal.buyer}</td>
-                    <td className="px-4 py-3 text-sm text-destructive">{deal.seller}</td>
+                    <td className="px-4 py-3 text-right font-mono text-sm text-foreground">{deal.quantity ? Number(deal.quantity).toLocaleString('en-IN') : '—'}</td>
+                    <td className="px-4 py-3 text-right font-mono text-sm text-foreground">{formatQuotePrice(Number(deal.price))}</td>
+                    <td className="px-4 py-3 text-right font-mono text-sm text-bullish">{formatCompactCurrency(Number(deal.value))}</td>
+                    <td className="px-4 py-3 text-sm text-bullish">{deal.client}</td>
+                    <td className="px-4 py-3 text-sm text-destructive">{deal.dealType}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
     </div>
@@ -339,8 +332,8 @@ export function Tools() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Corporate actions, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Corporate actions">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -364,7 +357,7 @@ export function Tools() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
     </div>
@@ -390,8 +383,8 @@ export function Tools() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Symbol directory, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Symbol directory">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -426,7 +419,7 @@ export function Tools() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
     </div>
@@ -442,8 +435,8 @@ export function Tools() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Contract details, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Contract details">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
@@ -467,7 +460,7 @@ export function Tools() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
     </div>
@@ -511,7 +504,7 @@ export function Tools() {
   };
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -520,12 +513,12 @@ export function Tools() {
             Trading Utilities
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Market hours, holiday calendar, expiry dates, block deals, corporate actions, and more
+            Reference examples for schedules and charges, plus reported block deals.
           </p>
         </div>
         <div className="flex items-center gap-sm">
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+            {activeTool === 'block-deals' && blockDeals.dataUpdatedAt ? `Feed received ${formatFeedTime(blockDeals.dataUpdatedAt)}` : ''}
           </span>
         </div>
       </div>
@@ -543,7 +536,8 @@ export function Tools() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
             <Input
               type="text"
-              placeholder="Search tools..."
+              aria-label="Search trading utilities"
+              placeholder="Search tools…"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               className="pl-10 h-9"
@@ -556,6 +550,7 @@ export function Tools() {
                 variant={activeTool === tool.id ? 'primary' : 'outline'}
                 size="sm"
                 onClick={() => setActiveTool(tool.id)}
+                aria-pressed={activeTool === tool.id}
                 className="transition-colors flex items-center gap-sm"
               >
                 <tool.icon className={cn('h-4 w-4', tool.color)} aria-hidden="true" />
@@ -566,6 +561,15 @@ export function Tools() {
         </CardBody>
       </Card>
 
+      {filteredTools.length === 0 && <p className="text-sm text-muted-foreground" role="status">No tools match your search.</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {activeTool === 'block-deals' ? <FeedStatus variant="info">Reported block deals</FeedStatus> : <FeedStatus>Reference sample</FeedStatus>}
+        {activeTool === 'brokerage-calculator' && <Button asChild variant="outline" size="sm"><Link to="/calculators">Open charge calculator</Link></Button>}
+      </div>
+      {activeTool === 'block-deals' && blockDeals.isError && <div className="flex flex-wrap items-center gap-2">
+        <p role="status" className="text-sm text-warning">{blockDeals.data ? 'Refresh failed. Showing previous block deals.' : 'Block deal feed unavailable.'}</p>
+        <Button size="sm" variant="outline" onClick={() => void blockDeals.refetch()}>Retry block deals</Button>
+      </div>}
       {/* Active Tool Content */}
       <div className="space-y-lg">
         {toolRenderers[activeTool]()}

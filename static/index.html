@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>StockPulse Pro | Indian Market Analytics</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=4.14">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.15">
     <link rel="stylesheet" href="/static/css/paper-trading.css?v=1">
     <link rel="manifest" href="/static/manifest.json">
     <meta name="theme-color" content="#0a0a0f">
@@ -648,45 +648,7 @@
                 <!-- ========== LIVE CHART TAB (TradingView-style Pro Redesign) ========== -->
                 <div id="chart" class="tab-content" role="region" aria-label="Live Chart">
                     <div class="chart-pro-grid">
-                        <!-- Left Sidebar Column: Watchlist -->
-                        <aside class="chart-sidebar-watchlist" aria-label="Watchlist">
-                            <div class="panel-header">
-                                <div class="panel-title">
-                                    <svg class="panel-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-                                    </svg>
-                                    <span>Watchlist</span>
-                                </div>
-                                <button class="btn-sm icon-btn" onclick="refreshChartWatchlist()" title="Refresh watchlist" aria-label="Refresh watchlist">
-                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <polyline points="23 4 23 10 17 10"></polyline>
-                                        <polyline points="1 20 1 14 7 14"></polyline>
-                                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-                                    </svg>
-                                </button>
-                            </div>
-                            <div class="watchlist-search">
-                                <label for="chartWatchlistSearch" class="sr-only">Add stock to watchlist</label>
-                                <input type="text" id="chartWatchlistSearch" placeholder="Add stock (e.g. TCS)..." autocomplete="off" aria-label="Add stock to watchlist">
-                                <div id="chartWatchlistSuggestions" class="chart-search-results" role="listbox" aria-label="Watchlist search results"></div>
-                                <button class="btn-sm icon-btn" onclick="addToChartWatchlist()" title="Add to watchlist" aria-label="Add stock to watchlist">
-                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <line x1="12" y1="5" x2="12" y2="19"></line>
-                                        <line x1="5" y1="12" x2="19" y2="12"></line>
-                                    </svg>
-                                </button>
-                            </div>
-                            <div id="chartWatchlistContainer" class="watchlist-items" aria-live="polite">
-                                <div class="empty-state" style="text-align:center; padding:24px 12px;">
-                                    <svg class="empty-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.4; margin-bottom:8px;">
-                                        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-                                    </svg>
-                                    <p class="empty-text">Loading Watchlist...</p>
-                                </div>
-                            </div>
-                        </aside>
-
-                        <!-- Right Main Column: Toolbars + Chart Canvas -->
+                        <!-- Chart toolbar and canvas -->
                         <div class="chart-main-column">
                             <!-- Top Pro Toolbar -->
                             <div class="chart-top-toolbar">
@@ -726,18 +688,45 @@
                                 </div>
 
                                 <!-- Timeframe Selector -->
-                                <div class="chart-controls" role="radiogroup" aria-label="Chart timeframe">
-                                    <button class="tf-btn active" data-tf="1d" role="radio" aria-checked="true" onclick="setChartTimeframe('1d', this)">1D</button>
-                                    <button class="tf-btn" data-tf="5d" role="radio" aria-checked="false" onclick="setChartTimeframe('5d', this)">5D</button>
-                                    <button class="tf-btn" data-tf="1mo" role="radio" aria-checked="false" onclick="setChartTimeframe('1mo', this)">1M</button>
-                                    <button class="tf-btn" data-tf="3m" role="radio" aria-checked="false" onclick="setChartTimeframe('3m', this)">3M</button>
-                                    <button class="tf-btn" data-tf="6m" role="radio" aria-checked="false" onclick="setChartTimeframe('6m', this)">6M</button>
-                                    <button class="tf-btn" data-tf="1y" role="radio" aria-checked="false" onclick="setChartTimeframe('1y', this)">1Y</button>
-                                    <button class="tf-btn" data-tf="5m" role="radio" aria-checked="false" onclick="setChartTimeframe('5m', this)">5M</button>
-                                    <button class="tf-btn" data-tf="15m" role="radio" aria-checked="false" onclick="setChartTimeframe('15m', this)">15M</button>
-                                    <button class="tf-btn" data-tf="30m" role="radio" aria-checked="false" onclick="setChartTimeframe('30m', this)">30M</button>
-                                    <button class="tf-btn" data-tf="1h" role="radio" aria-checked="false" onclick="setChartTimeframe('1h', this)">1H</button>
+                                <div class="chart-intervals">
+                                    <div id="chartIntervalFavorites" aria-label="Favorite intervals"></div>
+                                    <details class="chart-interval-menu">
+                                        <summary>Intervals</summary>
+                                        <div class="chart-controls" role="group" aria-label="Chart intervals">
+                                            <fieldset><legend>Minutes</legend>
+                                                <button class="tf-btn" data-tf="5m" aria-pressed="false" onclick="setChartTimeframe('5m', this)">5M</button>
+                                                <button class="tf-btn" data-tf="15m" aria-pressed="false" onclick="setChartTimeframe('15m', this)">15M</button>
+                                                <button class="tf-btn" data-tf="30m" aria-pressed="false" onclick="setChartTimeframe('30m', this)">30M</button>
+                                            </fieldset>
+                                            <fieldset><legend>Hours</legend>
+                                                <button class="tf-btn" data-tf="1h" aria-pressed="false" onclick="setChartTimeframe('1h', this)">1H</button>
+                                            </fieldset>
+                                            <fieldset><legend>Days</legend>
+                                                <button class="tf-btn active" data-tf="1d" aria-pressed="true" onclick="setChartTimeframe('1d', this)">1D</button>
+                                                <button class="tf-btn" data-tf="5d" aria-pressed="false" onclick="setChartTimeframe('5d', this)">5D</button>
+                                            </fieldset>
+                                            <fieldset><legend>Weeks</legend>
+                                                <button class="tf-btn" data-tf="1wk" aria-pressed="false" onclick="setChartTimeframe('1wk', this)">1W</button>
+                                            </fieldset>
+                                            <fieldset><legend>Months</legend>
+                                                <button class="tf-btn" data-tf="1mo" aria-pressed="false" onclick="setChartTimeframe('1mo', this)">1M</button>
+                                                <button class="tf-btn" data-tf="3m" aria-pressed="false" onclick="setChartTimeframe('3m', this)">3M</button>
+                                                <button class="tf-btn" data-tf="6m" aria-pressed="false" onclick="setChartTimeframe('6m', this)">6M</button>
+                                                <button class="tf-btn" data-tf="1y" aria-pressed="false" onclick="setChartTimeframe('1y', this)">1Y</button>
+                                            </fieldset>
+                                        </div>
+                                        <button type="button" class="btn-secondary" id="chartFavoriteToggle" onclick="toggleFavoriteTimeframe()">☆ Favorite</button>
+                                    </details>
                                 </div>
+
+                                <!-- Chart Type Selector (R4) -->
+                                <label for="chartTypeSelect" class="sr-only">Chart type</label>
+                                <select id="chartTypeSelect" onchange="onChartTypeChange(this.value)" title="Chart type" aria-label="Chart type" style="padding:6px 10px; font-size:12px; font-weight:600; border-radius:6px; background:var(--bg-card); border:1px solid var(--border); color:var(--text-primary); cursor:pointer;">
+                                    <option value="candles">Candles</option>
+                                    <option value="bars">Bars</option>
+                                    <option value="line">Line</option>
+                                    <option value="area">Area</option>
+                                </select>
 
                                 <!-- Indicators Picker Action -->
                                 <button class="btn-secondary btn-indicators-picker" onclick="ChartIndicatorPicker.openPicker()" title="Indicators & Strategies (I)" style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; border-radius: 6px; cursor: pointer; background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary); transition: all 0.2s;">
@@ -796,63 +785,100 @@
                                 </div>
                             </div>
 
-                            <!-- Drawing Tools Bar (TradingView Pro Style) -->
-                            <div class="chart-drawing-tools" role="region" aria-label="Drawing tools">
-                                <div class="tools-header-group">
-                                    <svg class="tools-header-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <path d="M12 19l7-7 3 3-7 7-3-3z"></path>
-                                        <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path>
-                                        <path d="M2 2l7.58 7.58"></path>
-                                        <circle cx="11" cy="11" r="2"></circle>
-                                    </svg>
-                                    <span class="tools-label">Drawing Tools</span>
+                            <div class="chart-canvas-row">
+                                <!-- Drawing tools -->
+                                <div class="chart-drawing-tools" role="region" aria-label="Drawing tools">
+                                    <div class="tools-button-group">
+                                        <button class="tool-btn" data-tool="horizontal" onclick="activateDrawingTool('horizontal')" title="Horizontal Line" aria-label="Draw horizontal line" aria-pressed="false">
+                                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <line x1="3" y1="12" x2="21" y2="12"></line>
+                                            </svg>
+                                            <span>H-Line</span>
+                                        </button>
+                                        <button class="tool-btn" data-tool="trend" onclick="activateDrawingTool('trend')" title="Trend Line" aria-label="Draw trend line" aria-pressed="false">
+                                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <line x1="4" y1="20" x2="20" y2="4"></line>
+                                            </svg>
+                                            <span>Trend</span>
+                                        </button>
+                                        <button class="tool-btn" data-tool="pricealert" onclick="activateDrawingTool('pricealert')" title="Draw alert marker" aria-label="Draw alert marker" aria-pressed="false">
+                                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                                                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                                            </svg>
+                                            <span>Alert</span>
+                                        </button>
+                                        <button class="tool-btn danger" onclick="clearDrawingTools()" title="Clear All Drawings" aria-label="Clear all drawings">
+                                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <polyline points="3 6 5 6 21 6"></polyline>
+                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                                            </svg>
+                                            <span>Clear</span>
+                                        </button>
+                                    </div>
+                                    <span id="drawingToolIndicator" class="sr-only" aria-live="polite">No drawing tool selected</span>
                                 </div>
-                                <div class="tools-button-group">
-                                    <button class="tool-btn" onclick="activateDrawingTool('horizontal')" title="Horizontal Line" aria-label="Draw horizontal line" aria-pressed="false">
-                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                            <line x1="3" y1="12" x2="21" y2="12"></line>
-                                        </svg>
-                                        <span>H-Line</span>
-                                    </button>
-                                    <button class="tool-btn" onclick="activateDrawingTool('trend')" title="Trend Line" aria-label="Draw trend line" aria-pressed="false">
-                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                            <line x1="4" y1="20" x2="20" y2="4"></line>
-                                        </svg>
-                                        <span>Trend</span>
-                                    </button>
-                                    <button class="tool-btn" onclick="activateDrawingTool('pricealert')" title="Price Alert" aria-label="Draw price alert line" aria-pressed="false">
-                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-                                            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-                                        </svg>
-                                        <span>Alert</span>
-                                    </button>
-                                    <button class="tool-btn danger" onclick="clearDrawingTools()" title="Clear All Drawings" aria-label="Clear all drawings">
-                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                            <polyline points="3 6 5 6 21 6"></polyline>
-                                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                                        </svg>
-                                        <span>Clear</span>
-                                    </button>
-                                </div>
-                                <div class="tool-status-pill">
-                                    <span class="status-label">Active:</span>
-                                    <span id="drawingToolIndicator" class="status-val" aria-live="polite">None</span>
-                                </div>
-                            </div>
 
-                            <!-- Immersive Chart Canvas Container -->
-                            <div id="chartContainerChart" class="chart-container-full">
-                                <div class="chart-loading" id="chartLoadingChart" role="status" aria-label="Loading chart data">
-                                    <div class="chart-loading-spinner-wrap">
-                                        <div class="skeleton-wave"></div>
-                                        <div class="skeleton-wave" style="width:70%;"></div>
-                                        <div class="skeleton-wave" style="width:50%;"></div>
-                                        <div class="skeleton-text">Loading Upstox Live Candles...</div>
+                                <!-- Immersive Chart Canvas Container -->
+                                <div id="chartContainerChart" class="chart-container-full">
+                                    <div class="chart-loading" id="chartLoadingChart" role="status" aria-label="Loading chart data">
+                                        <div class="chart-loading-spinner-wrap">
+                                            <div class="skeleton-wave"></div>
+                                            <div class="skeleton-wave" style="width:70%;"></div>
+                                            <div class="skeleton-wave" style="width:50%;"></div>
+                                            <div class="skeleton-text">Loading Upstox Live Candles...</div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
                         </div>
+                        <aside id="chartContextPanel" aria-label="Chart context">
+                            <nav aria-label="Context views">
+                                <button type="button" data-context="watchlist" aria-pressed="true">Watchlist</button>
+                                <button type="button" data-context="details" aria-pressed="false">Details</button>
+                                <button type="button" data-context="news" aria-pressed="false">News</button>
+                                <button type="button" data-context="alerts" aria-pressed="false">Alerts</button>
+                            </nav>
+                            <div id="chartContextWatchlist">
+                                <section class="chart-sidebar-watchlist" aria-label="Watchlist">
+                                    <div class="panel-header">
+                                        <div class="panel-title">
+                                            <svg class="panel-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+                                            </svg>
+                                            <span>Watchlist</span>
+                                        </div>
+                                        <button class="btn-sm icon-btn" onclick="refreshChartWatchlist()" title="Refresh watchlist" aria-label="Refresh watchlist">
+                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <polyline points="23 4 23 10 17 10"></polyline>
+                                                <polyline points="1 20 1 14 7 14"></polyline>
+                                                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                    <div class="watchlist-search">
+                                        <label for="chartWatchlistSearch" class="sr-only">Add stock to watchlist</label>
+                                        <input type="text" id="chartWatchlistSearch" placeholder="Add stock (e.g. TCS)..." autocomplete="off" aria-label="Add stock to watchlist">
+                                        <div id="chartWatchlistSuggestions" class="chart-search-results" role="listbox" aria-label="Watchlist search results"></div>
+                                        <button class="btn-sm icon-btn" onclick="addToChartWatchlist()" title="Add to watchlist" aria-label="Add stock to watchlist">
+                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <line x1="12" y1="5" x2="12" y2="19"></line>
+                                                <line x1="5" y1="12" x2="19" y2="12"></line>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                    <div id="chartWatchlistContainer" class="watchlist-items" aria-live="polite">
+                                        <div class="empty-state" style="text-align:center; padding:24px 12px;">
+                                            <svg class="empty-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.4; margin-bottom:8px;">
+                                                <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+                                            </svg>
+                                            <p class="empty-text">Loading Watchlist...</p>
+                                        </div>
+                                    </div>
+                                </section>
+                            </div>
+                            <div id="chartContextContent" aria-live="polite" hidden></div>
+                        </aside>
                     </div>
                 </div>
 
@@ -2955,20 +2981,20 @@
     </div>
 </div>
 
-<script src="/static/js/chart/chart-state.js?v=1.2"></script>
+<script src="/static/js/chart/chart-state.js?v=1.3"></script>
 <script src="/static/js/chart/data-adapter.js?v=1.0"></script>
 <script src="/static/js/chart/live-adapter.js?v=1.0"></script>
-<script src="/static/js/chart/chart-controller.js?v=1.0"></script>
+<script src="/static/js/chart/chart-controller.js?v=1.3"></script>
 <script src="/static/js/chart/symbol-search.js?v=1.0"></script>
-<script src="/static/js/chart/indicator-registry.js?v=1.0"></script>
-<script src="/static/js/chart/indicator-picker.js?v=1.0"></script>
-<script src="/static/js/chart/chart-toolbar.js?v=1.0"></script>
-<script src="/static/js/chart/crosshair-legend.js?v=1.1"></script>
-<script src="/static/js/app.js?v=4.53"></script>
+<script src="/static/js/chart/indicator-registry.js?v=1.3"></script>
+<script src="/static/js/chart/indicator-picker.js?v=1.1"></script>
+<script src="/static/js/chart/chart-toolbar.js?v=1.1"></script>
+<script src="/static/js/chart/crosshair-legend.js?v=1.2"></script>
+<script src="/static/js/app.js?v=4.57"></script>
 <script src="/static/js/paper-trading.js?v=5"></script>
 
 <!-- Third-party scripts loaded at end with defer/async to avoid blocking (Issue #3) -->
-<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js" defer></script>
+<script src="/static/vendor/lightweight-charts/lightweight-charts.standalone.production.js?v=4.2.3" defer></script>
 <script src="/static/js/indicators.js?v=1.1" defer></script>
 </body>
 </html>

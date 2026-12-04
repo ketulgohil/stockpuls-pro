@@ -1,17 +1,19 @@
+import { formatFeedTime } from '@/features/feeds/FeedEntry';
+import { formatResearchPriceChange } from '@/features/research/format';
+import '@/features/research/research.css';
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
-import { useMemo, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Coins, RefreshCw, Calendar, BarChart2, AlertTriangle, ExternalLink, Settings, Zap, Filter } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Select } from '@/components/ui/select';
 import { cn } from '@/components/ui/cn';
 import { useQuery } from '@tanstack/react-query';
-import { queries } from '@/api/endpoints';
-import { MOCK_GOLD_PRICES } from '@/mocks/market';
+import { request } from '@/api/client';
+import type { GoldPrice } from '@/api/endpoints';
 
 type CommodityType = 'gold' | 'silver' | 'crude' | 'naturalgas' | 'copper' | 'aluminium' | 'zinc' | 'lead' | 'nickel' | 'all';
-type Timeframe = '1D' | '1W' | '1M' | '3M' | '1Y';
 
 interface Commodity {
   id: CommodityType;
@@ -21,30 +23,29 @@ interface Commodity {
   price: number;
   change: number;
   changePercent: number;
-  high: number;
-  low: number;
-  open: number;
-  prevClose: number;
-  volume: number;
-  oi: number;
-  sparklineData: number[];
-  expiry: string;
   description: string;
 }
 
-const generateSparklineData = (basePrice: number, changePercent: number, points: number = 30): number[] => {
-  const data: number[] = [];
-  let price = basePrice * (1 - changePercent / 100);
-  const volatility = Math.abs(changePercent) / 100 * 0.5 + 0.01;
+interface GoldPricesResponse {
+  gold?: Partial<GoldPrice> & { available?: boolean; error?: string };
+  silver?: Partial<GoldPrice> & { available?: boolean; error?: string };
+}
 
-  for (let i = 0; i < points; i++) {
-    const drift = (changePercent / 100) / points;
-    const randomWalk = (Math.random() - 0.5) * 2 * volatility;
-    price = price * (1 + drift + randomWalk);
-    data.push(Math.round(price * 10) / 10);
-  }
-  return data;
-};
+const COMMODITY_ID_PATTERNS: Array<[RegExp, CommodityType]> = [
+  [/^GOLD/i, 'gold'],
+  [/^SILVER/i, 'silver'],
+  [/^CRUDE/i, 'crude'],
+  [/^NATURALGAS/i, 'naturalgas'],
+  [/^COPPER/i, 'copper'],
+  [/^ALU(?:MINIUM|MINUM)/i, 'aluminium'],
+  [/^ZINC/i, 'zinc'],
+  [/^LEAD/i, 'lead'],
+  [/^NICKEL/i, 'nickel'],
+];
+
+function commodityIdFor(symbol: string): CommodityType {
+  return COMMODITY_ID_PATTERNS.find(([pattern]) => pattern.test(symbol))?.[1] ?? 'all';
+}
 
 const COMMODITY_FILTERS: { value: CommodityType; label: string; icon: typeof Coins }[] = [
   { value: 'all', label: 'All', icon: Coins },
@@ -59,34 +60,6 @@ const COMMODITY_FILTERS: { value: CommodityType; label: string; icon: typeof Coi
   { value: 'nickel', label: 'Nickel', icon: Settings },
 ];
 
-const TIMEFRAMES: { value: Timeframe; label: string }[] = [
-  { value: '1D', label: '1 Day' },
-  { value: '1W', label: '1 Week' },
-  { value: '1M', label: '1 Month' },
-  { value: '3M', label: '3 Months' },
-  { value: '1Y', label: '1 Year' },
-];
-
-const formatPrice = (price: number, unit: string): string => {
-  if (unit.includes('10g')) return `₹${price.toLocaleString('en-IN')}`;
-  if (unit.includes('kg')) return `₹${price.toLocaleString('en-IN')}`;
-  if (unit.includes('bbl')) return `₹${price.toLocaleString('en-IN')}`;
-  if (unit.includes('MMBtu')) return `₹${price.toFixed(1)}`;
-  return `₹${price.toLocaleString('en-IN')}`;
-};
-
-const formatVolume = (vol: number): string => {
-  if (vol >= 1_00_000) return `${(vol / 1_00_000).toFixed(1)}L`;
-  if (vol >= 1_000) return `${(vol / 1_000).toFixed(1)}K`;
-  return vol.toLocaleString('en-IN');
-};
-
-const formatOI = (oi: number): string => {
-  if (oi >= 1_00_000) return `${(oi / 1_00_000).toFixed(1)}L`;
-  if (oi >= 1_000) return `${(oi / 1_000).toFixed(1)}K`;
-  return oi.toLocaleString('en-IN');
-};
-
 const getChangeColor = (change: number): string => {
   if (change > 0) return 'text-bullish';
   if (change < 0) return 'text-destructive';
@@ -95,39 +68,44 @@ const getChangeColor = (change: number): string => {
 
 export function Gold() {
   const [activeFilter, setActiveFilter] = useState<CommodityType>('all');
-  const [timeframe, setTimeframe] = useState<Timeframe>('1D');
 
-  const { data: goldData = [], isLoading, error, refetch } = useQuery({
-    ...(queries.goldPrices() as unknown as { queryKey: readonly unknown[]; queryFn: () => Promise<GoldPrice[]> }),
-    placeholderData: MOCK_GOLD_PRICES,
+  const metals = useQuery({
+    queryKey: ['gold-prices'],
+    queryFn: async ({ signal }) => {
+      const response = await request<GoldPricesResponse>('/gold/prices', { signal });
+      return [response.gold, response.silver].filter((metal): metal is GoldPrice & { available: true } =>
+        metal?.available === true && typeof metal.price === 'number' && Number.isFinite(metal.price));
+    },
+    refetchInterval: 60_000,
+    retry: false,
   });
+  const { isPending: isLoading, refetch } = metals;
+  const etfs = useLiveQuotes(['GOLDBEES', 'SILVERBEES']);
+  const goldData = metals.data ?? [];
+  const spotUnavailable = metals.isError || (!isLoading && !goldData.length);
 
   // Map API gold prices to local Commodity shape for UI rendering
-  const commodities: Commodity[] = goldData.map((p, i) => ({
-    id: p.symbol.toLowerCase() as CommodityType,
+  const commodities: Commodity[] = goldData.map((p) => ({
+    id: commodityIdFor(p.symbol),
     symbol: p.symbol,
     name: p.name,
     unit: p.unit,
     price: p.price,
     change: p.change,
     changePercent: p.changePct,
-    high: p.price + Math.abs(p.change),
-    low: p.price - Math.abs(p.change),
-    open: p.price,
-    prevClose: p.price - p.change,
-    volume: 0,
-    oi: 0,
-    sparklineData: generateSparklineData(p.price, p.changePct),
-    expiry: '',
-    description: `${p.name} (MCX)`,
+    description: p.name,
   }));
+
+  const filteredCommodities = activeFilter === 'all'
+    ? commodities
+    : commodities.filter((c) => c.id === activeFilter);
 
   const advancers = commodities.filter(c => c.change > 0).length;
   const decliners = commodities.filter(c => c.change < 0).length;
   const unchanged = commodities.filter(c => c.change === 0).length;
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -136,40 +114,29 @@ export function Gold() {
             Commodities & Gold
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Real-time MCX quotes, contango/backwardation, and seasonal charts
+            Gold and silver prices alongside exchange-traded metal funds.
           </p>
         </div>
         <div className="flex items-center gap-sm">
-          <Select
-            value={timeframe}
-            onChange={e => setTimeframe(e.target.value as Timeframe)}
-            options={TIMEFRAMES.map(t => ({ value: t.value, label: t.label }))}
-            placeholder="Timeframe"
-            size="sm"
-            className="w-32"
-          />
-          <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isLoading}>
-            <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
+          <Button variant="outline" size="sm" onClick={() => { if (!metals.isFetching) void refetch(); if (!etfs.isFetching) void etfs.refetch(); }} aria-disabled={metals.isFetching || etfs.isFetching}>
+            <RefreshCw className={cn('h-4 w-4', (metals.isFetching || etfs.isFetching) && 'animate-spin')} />
             Refresh
           </Button>
           <span className="text-xs text-muted-foreground hidden sm:inline">
-            Connected
+            {metals.dataUpdatedAt ? `Metals feed received ${formatFeedTime(metals.dataUpdatedAt)}` : 'Waiting for metals feed'}
           </span>
         </div>
       </div>
 
-      {/* Market Breadth */}
+      {/* Available metal quotes */}
       <Card className="card-dashboard">
         <CardBody className="p-0 px-lg py-lg">
           <div className="flex flex-wrap items-center gap-md">
             <div className="flex items-center gap-sm">
-              <span className="text-xs text-muted-foreground">Market Breadth</span>
+              <span className="text-xs text-muted-foreground">Available metal quotes</span>
               <Badge variant="success" className="text-xs">{advancers} ↑</Badge>
               <Badge variant="destructive" className="text-xs">{decliners} ↓</Badge>
               <Badge variant="default" className="text-xs">{unchanged} →</Badge>
-            </div>
-            <div className="flex items-center gap-sm ml-auto text-xs text-muted-foreground">
-              <span>MCX Trading Hours: 9:00 AM - 11:30 PM (Agri till 5:00 PM)</span>
             </div>
           </div>
         </CardBody>
@@ -185,6 +152,7 @@ export function Gold() {
                 variant={activeFilter === filter.value ? 'primary' : 'outline'}
                 size="sm"
                 onClick={() => setActiveFilter(filter.value)}
+                aria-pressed={activeFilter === filter.value}
                 className="transition-colors flex items-center gap-sm"
               >
                 <filter.icon className="h-4 w-4" aria-hidden="true" />
@@ -195,18 +163,33 @@ export function Gold() {
         </CardBody>
       </Card>
 
-      {error && (
-        <Card className="card-dashboard border-destructive/30">
+      <Card className="card-dashboard">
+        <CardHeader><CardTitle className="text-base">Exchange-traded metal funds</CardTitle></CardHeader>
+        <CardBody className="flex flex-wrap gap-6">
+          {etfs.isError && <p role="status" className="basis-full text-sm text-warning">ETF quotes unavailable.</p>}
+          {['GOLDBEES', 'SILVERBEES'].map(symbol => (
+            <div key={symbol}>
+              <p className="text-xs text-muted-foreground">{symbol} · per unit</p>
+              <p className="font-mono">{formatQuotePrice(etfs.data?.[symbol]?.price)} {formatQuoteChange(etfs.data?.[symbol]?.changePercent)}</p>
+            </div>
+          ))}
+        </CardBody>
+      </Card>
+
+      {spotUnavailable && (
+        <Card className="card-dashboard border-warning/30">
           <CardBody className="p-lg flex items-center gap-md">
-            <AlertTriangle className="h-5 w-5 text-destructive flex-shrink-0" />
-            <p className="text-sm text-destructive">{error}</p>
+            <AlertTriangle className="h-5 w-5 text-warning flex-shrink-0" />
+            <p className="text-sm text-warning" role="status">
+              {goldData.length ? 'Latest metals check failed. Showing the previous prices.' : 'Metal prices unavailable from the current provider.'}
+            </p>
             <Button variant="ghost" size="sm" onClick={() => refetch()} className="ml-auto">Retry</Button>
           </CardBody>
         </Card>
       )}
 
       {/* Commodity Grid */}
-      {!error && (
+      {(
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-md">
           {isLoading ? (
             [...Array(8)].map((_, i) => (
@@ -228,11 +211,10 @@ export function Gold() {
               </Card>
             </div>
           ) : (
-            filteredCommodities.map((commodity, index) => (
+            filteredCommodities.map(commodity => (
               <Card
-                key={commodity.id}
-                className={cn('card-dashboard transition-all duration-base hover:shadow-3', commodity.change > 0 ? 'ring-1 ring-bullish/20' : commodity.change < 0 ? 'ring-1 ring-destructive/20' : '')}
-                style={{ animationDelay: `${index * 40}ms` }}
+                key={commodity.symbol}
+                className={cn('card-dashboard transition-[box-shadow] duration-base hover:shadow-3', commodity.change > 0 ? 'ring-1 ring-bullish/20' : commodity.change < 0 ? 'ring-1 ring-destructive/20' : '')}
               >
                 <CardBody className="p-lg space-y-md">
                   {/* Header */}
@@ -249,62 +231,16 @@ export function Gold() {
                       size="sm"
                       className="font-mono"
                     >
-                      {commodity.changePercent >= 0 ? '+' : ''}{commodity.changePercent.toFixed(2)}%
+                      {formatQuoteChange(commodity.changePercent)}
                     </Badge>
                   </div>
 
                   {/* Price */}
                   <div className="flex items-baseline justify-between">
-                    <span className="text-2xl font-bold font-mono text-foreground">{formatPrice(commodity.price, commodity.unit)}</span>
+                    <span className="text-2xl font-bold font-mono text-foreground">{formatQuotePrice(commodity.price)}</span>
                     <span className={cn('font-mono text-sm', getChangeColor(commodity.change))}>
-                      {commodity.change >= 0 ? '+' : ''}{commodity.change.toFixed(commodity.unit.includes('MMBtu') ? 1 : 0)}
+                      {formatResearchPriceChange(commodity.change)}
                     </span>
-                  </div>
-
-                  {/* Sparkline */}
-                  <div className="h-16 relative pt-2">
-                    <SparklineChart
-                      data={commodity.sparklineData}
-                      color={commodity.change >= 0 ? 'var(--color-bullish)' : 'var(--color-destructive)'}
-                    />
-                  </div>
-
-                  {/* Key Metrics */}
-                  <div className="grid grid-cols-2 gap-sm text-xs pt-sm border-t border-border/50">
-                    <div>
-                      <p className="text-muted-foreground">High</p>
-                      <p className="font-mono text-foreground">{formatPrice(commodity.high, commodity.unit)}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Low</p>
-                      <p className="font-mono text-foreground">{formatPrice(commodity.low, commodity.unit)}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Open</p>
-                      <p className="font-mono text-foreground">{formatPrice(commodity.open, commodity.unit)}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Prev Close</p>
-                      <p className="font-mono text-muted-foreground">{formatPrice(commodity.prevClose, commodity.unit)}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Volume</p>
-                      <p className="font-mono text-foreground">{formatVolume(commodity.volume)}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">OI</p>
-                      <p className="font-mono text-foreground">{formatOI(commodity.oi)}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Expiry</p>
-                      <p className="font-mono text-sm text-muted-foreground">{commodity.expiry}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Change</p>
-                      <p className={cn('font-mono text-sm', getChangeColor(commodity.change))}>
-                        {commodity.changePercent >= 0 ? '+' : ''}{commodity.changePercent.toFixed(2)}%
-                      </p>
-                    </div>
                   </div>
 
                   {/* Description */}
@@ -313,24 +249,6 @@ export function Gold() {
               </Card>
             ))
           )}
-        </div>
-      )}
-
-      {/* Detailed View for Gold & Silver */}
-      {!error && !isLoading && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-lg">
-          <GoldSilverDetail
-            title="Gold Deep Dive"
-            commodity={commodities.find(c => c.id === 'gold')!}
-            icon={Coins}
-            color="text-warning"
-          />
-          <GoldSilverDetail
-            title="Silver Deep Dive"
-            commodity={commodities.find(c => c.id === 'silver')!}
-            icon={Coins}
-            color="text-muted-foreground"
-          />
         </div>
       )}
 
@@ -351,123 +269,6 @@ export function Gold() {
           </div>
         </CardBody>
       </Card>
-    </div>
-  );
-}
-
-function SparklineChart({ data, color }: { data: number[]; color: string }) {
-  if (!data || data.length === 0) return <span className="text-muted-foreground w-full h-full" />;
-
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const range = max - min || 1;
-
-  return (
-    <div className="relative w-full h-full" aria-label="Price trend sparkline">
-      <svg viewBox="0 0 96 48" className="w-full h-full" preserveAspectRatio="none">
-        <polyline
-          fill="none"
-          stroke={color}
-          strokeWidth="1.5"
-          points={data.map((value, i) => {
-            const x = (i / (data.length - 1)) * 96;
-            const y = 48 - ((value - min) / range) * 44;
-            return `${x},${y}`;
-          }).join(' ')}
-        />
-      </svg>
-    </div>
-  );
-}
-
-function GoldSilverDetail({ title, commodity, icon: Icon, color }: { title: string; commodity: Commodity; icon: typeof Coins; color: string }) {
-  if (!commodity) return null;
-
-  const support1 = commodity.price * 0.98;
-  const support2 = commodity.price * 0.96;
-  const resistance1 = commodity.price * 1.02;
-  const resistance2 = commodity.price * 1.04;
-  const pivot = (commodity.high + commodity.low + commodity.prevClose) / 3;
-  const r1 = 2 * pivot - commodity.low;
-  const s1 = 2 * pivot - commodity.high;
-
-  return (
-    <Card className="card-dashboard">
-      <CardHeader className="p-0 pb-lg px-lg">
-        <CardTitle className="text-base font-semibold flex items-center gap-sm">
-          <Icon className={cn('h-4 w-4', color)} aria-hidden="true" />
-          {title}
-        </CardTitle>
-      </CardHeader>
-      <CardBody className="p-0 px-lg pb-lg space-y-lg">
-        {/* Pivot Points */}
-        <div>
-          <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-sm">Pivot Points (Classic)</h4>
-          <div className="grid grid-cols-3 gap-sm text-xs">
-            <PivotLevel label="R2" value={resistance2.toFixed(0)} color="text-destructive" />
-            <PivotLevel label="R1" value={r1.toFixed(0)} color="text-destructive/70" />
-            <PivotLevel label="PP" value={pivot.toFixed(0)} color="text-primary" />
-            <PivotLevel label="S1" value={s1.toFixed(0)} color="text-bullish/70" />
-            <PivotLevel label="S2" value={support2.toFixed(0)} color="text-bullish" />
-            <PivotLevel label="S3" value={support1.toFixed(0)} color="text-bullish" />
-          </div>
-        </div>
-
-        {/* Key Levels */}
-        <div>
-          <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-sm">Key Levels</h4>
-          <div className="grid grid-cols-2 gap-sm text-xs">
-            <LevelRow label="Intraday Resistance" value={resistance1.toFixed(0)} color="text-destructive" />
-            <LevelRow label="Intraday Support" value={support1.toFixed(0)} color="text-bullish" />
-            <LevelRow label="Weekly High" value={commodity.high.toLocaleString('en-IN')} color="text-destructive" />
-            <LevelRow label="Weekly Low" value={commodity.low.toLocaleString('en-IN')} color="text-bullish" />
-            <LevelRow label="52W High (Est.)" value={(commodity.high * 1.08).toLocaleString('en-IN')} color="text-destructive/70" />
-            <LevelRow label="52W Low (Est.)" value={(commodity.low * 0.92).toLocaleString('en-IN')} color="text-bullish/70" />
-          </div>
-        </div>
-
-        {/* Contract Details */}
-        <div className="pt-sm border-t border-border/50">
-          <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-sm">Contract Specifications</h4>
-          <div className="grid grid-cols-2 gap-sm text-xs">
-            <SpecRow label="Lot Size" value="1 kg (Gold) / 30 kg (Silver)" />
-            <SpecRow label="Tick Size" value="₹1 (Gold) / ₹1 (Silver)" />
-            <SpecRow label="Quotation" value="₹/10g (Gold) / ₹/kg (Silver)" />
-            <SpecRow label="Expiry" value={commodity.expiry} />
-            <SpecRow label="Delivery" value="Compulsory" />
-            <SpecRow label="Margin (NRML)" value="~5-6%" />
-            <SpecRow label="Margin (MIS)" value="~2-3%" />
-            <SpecRow label="Trading Hours" value="9:00 AM - 11:30 PM" />
-          </div>
-        </div>
-      </CardBody>
-    </Card>
-  );
-}
-
-function PivotLevel({ label, value, color }: { label: string; value: string; color: string }) {
-  return (
-    <div className="p-sm bg-muted/30 rounded-lg border border-border/50 text-center">
-      <p className="text-[10px] text-muted-foreground">{label}</p>
-      <p className={cn('font-bold font-mono text-sm', color)}>₹{value}</p>
-    </div>
-  );
-}
-
-function LevelRow({ label, value, color }: { label: string; value: string; color: string }) {
-  return (
-    <div className="flex items-center justify-between p-sm bg-muted/30 rounded-lg border border-border/50">
-      <span className="text-[10px] text-muted-foreground">{label}</span>
-      <span className={cn('font-bold font-mono text-sm', color)}>₹{value}</span>
-    </div>
-  );
-}
-
-function SpecRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between p-sm bg-muted/30 rounded-lg border border-border/50">
-      <span className="text-[10px] text-muted-foreground">{label}</span>
-      <span className="font-mono text-sm text-foreground">{value}</span>
     </div>
   );
 }

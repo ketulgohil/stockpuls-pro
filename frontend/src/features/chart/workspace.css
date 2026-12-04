@@ -1,0 +1,127 @@
+.chart-workspace {
+  container: chart / inline-size;
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.chart-workspace :is(input, select) {
+  border: 1px solid var(--chart-control-outline);
+  border-radius: 6px;
+  background: var(--color-card);
+}
+
+.chart-header, .chart-footer, .chart-legend {
+  background: var(--color-card);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.chart-instrument, .chart-commands, .chart-favorites, .chart-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.chart-quote, .chart-feed {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.chart-quote strong { font-size: 18px; }
+.chart-feed { margin-inline-start: auto; color: var(--color-muted-foreground); font-size: 12px; }
+.chart-commands { flex-wrap: wrap; gap: 4px; border-top: 1px solid var(--color-border); }
+.chart-favorites { padding: 0; gap: 0; }
+.chart-commands select, .chart-footer select { min-height: 32px; padding-inline: 6px; }
+.chart-body {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-areas: "draw plot";
+  flex: 1 0 auto;
+}
+.chart-body-docked {
+  grid-template-columns: 52px minmax(0, 1fr) 310px;
+  grid-template-areas: "draw plot watch";
+}
+.chart-plot { grid-area: plot; display: flex; flex-direction: column; min-width: 0; }
+.chart-legend {
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 34px;
+  color: var(--color-muted-foreground);
+  font-size: 12px;
+}
+.chart-canvas { position: relative; flex: 1; min-height: clamp(340px, 61dvh, 760px); }
+.chart-footer { flex-wrap: wrap; font-size: 12px; color: var(--color-muted-foreground); border-top: 1px solid var(--color-border); }
+.chart-watchlist, .chart-draw-tools {
+  background: var(--color-card);
+  color: var(--color-foreground);
+  border: 1px solid var(--color-border);
+}
+.chart-watchlist:not([open]), .chart-draw-tools:not([open]) { display: none; }
+.chart-watchlist[open]:not(:modal) {
+  grid-area: watch;
+  position: relative;
+  width: 100%;
+  max-height: none;
+  min-width: 0;
+  margin: 0;
+  border-width: 0 0 0 1px;
+}
+.chart-watchlist-content { min-height: 100%; }
+.chart-watchlist:modal {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(360px, 100%);
+  height: 100%;
+  max-height: 100%;
+  max-width: 100%;
+  padding-bottom: env(safe-area-inset-bottom);
+  overflow: auto;
+}
+.chart-draw { grid-area: draw; position: relative; background: var(--color-card); border-right: 1px solid var(--color-border); }
+.chart-draw-tools[open]:not(:modal) { position: static; padding: 4px; border: 0; }
+.chart-draw-tools select { width: 100%; }
+.chart-draw-inner { display: grid; gap: 4px; }
+.chart-drawing-list { position: absolute; z-index: 25; left: 100%; top: 0; width: min(360px, 60vw); max-height: 360px; overflow: auto; }
+.chart-draw-tools:modal {
+  position: fixed;
+  inset: auto 0 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: 70dvh;
+  margin: 0;
+  padding: 12px 12px max(12px, env(safe-area-inset-bottom));
+  border-radius: 12px 12px 0 0;
+}
+.chart-draw-tools:modal .chart-draw-inner > div { flex-direction: row; flex-wrap: wrap; }
+.chart-draw-tools:modal .chart-drawing-list { position: static; width: auto; }
+.chart-workspace dialog::backdrop { background: #0009; }
+.chart-workspace:fullscreen { height: 100%; width: 100%; overflow: auto; }
+
+@container chart (width < 960px) {
+  .chart-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "plot" "draw"; }
+  .chart-draw { border-top: 1px solid var(--color-border); padding: 4px 8px; }
+  .chart-favorites { display: none; }
+}
+
+@container chart (width < 600px) {
+  .chart-instrument, .chart-commands, .chart-footer { padding-inline: 8px; }
+  .chart-instrument { flex-wrap: wrap; gap: 4px 8px; }
+  .chart-instrument input { font-size: 16px; }
+  .chart-feed { flex-basis: 100%; margin: 0; }
+  :is(.chart-header, .chart-body, .chart-footer) :is(button, select) { min-height: 44px; }
+  .chart-commands button[aria-label], .chart-draw-tools button[aria-label] { min-width: 44px; }
+  .chart-commands { gap: 2px; }
+  .chart-canvas { min-height: clamp(320px, 54dvh, 600px); }
+}
+
+.chart-watchlist-table { max-height: clamp(180px, 56dvh, 640px); }
+.chart-watchlist:modal .chart-watchlist-table { max-height: none; }
+.chart-watchlist-table table { min-width: 100%; }

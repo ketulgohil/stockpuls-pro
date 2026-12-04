@@ -1,3 +1,4 @@
+import type { TerminalTheme } from '@/styles/terminalTheme';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 
@@ -12,7 +13,8 @@ export interface AppState {
   activeSubTab: Record<string, string>;
 
   // Preferences
-  theme: 'dark'; // Dark OLED locked
+  theme: TerminalTheme;
+  chartIndexTicker: boolean;
   density: Density;
   reducedMotion: boolean;
 
@@ -26,6 +28,8 @@ export interface AppState {
   setMobileDrawerOpen: (open: boolean) => void;
   setActiveTab: (tab: string) => void;
   setActiveSubTab: (parent: string, subTab: string) => void;
+  setTheme: (theme: TerminalTheme) => void;
+  setChartIndexTicker: (visible: boolean) => void;
   setDensity: (density: Density) => void;
   setReducedMotion: (reduced: boolean) => void;
   setWsStatus: (status: WsStatus) => void;
@@ -44,6 +48,7 @@ export const useAppStore = create<AppState>()(
         'paper-trading': 'positions',
       },
       theme: 'dark',
+      chartIndexTicker: false,
       density: 'compact',
       reducedMotion: false,
       wsStatus: 'disconnected',
@@ -69,7 +74,10 @@ export const useAppStore = create<AppState>()(
           },
         })),
 
-      setDensity: (density: Density) =>
+      setTheme: (theme) => set({ theme }),
+      setChartIndexTicker: (chartIndexTicker) => set({ chartIndexTicker }),
+
+      setDensity: (density) =>
         set({ density }),
 
       setReducedMotion: (reducedMotion: boolean) =>
@@ -88,6 +96,8 @@ export const useAppStore = create<AppState>()(
         sidebarCollapsed: state.sidebarCollapsed,
         activeTab: state.activeTab,
         activeSubTab: state.activeSubTab,
+        theme: state.theme,
+        chartIndexTicker: state.chartIndexTicker,
         density: state.density,
         reducedMotion: state.reducedMotion,
       }),

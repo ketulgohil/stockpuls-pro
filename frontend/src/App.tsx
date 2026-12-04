@@ -1,4 +1,4 @@
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, useParams } from 'react-router-dom';
 import { Suspense, lazy, type ComponentType } from 'react';
 import { AppShell } from '@/components/layout/AppShell';
 import { Card, CardBody } from '@/components/ui/card';
@@ -10,16 +10,14 @@ import NoMatch from '@/pages/NoMatch';
 
 // Eager-loaded pages (critical for initial render)
 import Dashboard from '@/pages/Dashboard';
-import Chart from '@/pages/Chart';
-import UpstoxIntraday from '@/pages/UpstoxIntraday';
-import TraderDesk from '@/pages/TraderDesk';
 
 // Suspense fallback
 function LoadingFallback() {
   return (
     <Card className="h-[400px]">
-      <CardBody className="h-full flex items-center justify-center">
+      <CardBody className="h-full flex items-center justify-center gap-2" role="status">
         <Spinner size="lg" />
+        Loading page…
       </CardBody>
     </Card>
   );
@@ -28,13 +26,13 @@ function LoadingFallback() {
 // Map of page ID to lazy-loaded component
 const pageComponents: Record<string, ComponentType> = {
   dashboard: Dashboard,
-  chart: Chart,
-  upstox: UpstoxIntraday,
-  traderdesk: TraderDesk,
 };
 
 // Lazy load all other pages
 const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
+  chart: () => import('@/pages/Chart'),
+  upstox: () => import('@/pages/UpstoxIntraday'),
+  traderdesk: () => import('@/pages/TraderDesk'),
   portfolio: () => import('@/pages/Portfolio'),
   market: () => import('@/pages/Market'),
   screener: () => import('@/pages/Screener'),
@@ -81,6 +79,11 @@ function getComponentForPath(path: string): ComponentType | null {
   return allComponents[item.id] || null;
 }
 
+function NestedPage({ Page, tabs }: { Page: ComponentType; tabs: readonly string[] }) {
+  const { subTab } = useParams();
+  return subTab && tabs.includes(subTab) ? <Page /> : <NoMatch />;
+}
+
 // Generate routes from NAV_ITEMS
 function generateRoutes() {
   const routes: React.ReactElement[] = [];
@@ -115,7 +118,7 @@ function generateRoutes() {
           path={`${item.path}/:subTab`}
           element={
             <ErrorBoundary name={item.label}>
-              <Component />
+              <NestedPage Page={Component} tabs={subTabs} />
             </ErrorBoundary>
           }
         />

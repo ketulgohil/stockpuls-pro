@@ -1,11 +1,15 @@
+import { useLivePortfolio } from '@/api/livePortfolio';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/api/client';
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
 import {
   Activity,
   DollarSign,
-  Zap,
   ArrowUpRight,
   TrendingUp,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -62,15 +66,29 @@ function KPISkeleton() {
 }
 
 function MarketMoversSection() {
-  const data = [
-    { symbol: 'RELIANCE', ltp: '₹2,980.40', change: '+2.15%', volume: '4.8M', signal: 'BULLISH' as const, positive: true },
-    { symbol: 'TCS', ltp: '₹4,120.10', change: '+1.85%', volume: '2.1M', signal: 'BULLISH' as const, positive: true },
-    { symbol: 'INFY', ltp: '₹1,845.00', change: '-0.75%', volume: '3.2M', signal: 'BEARISH' as const, positive: false },
-    { symbol: 'HDFCBANK', ltp: '₹1,742.60', change: '+0.95%', volume: '5.6M', signal: 'NEUTRAL' as const, positive: true },
-  ];
+  const movers = useQuery({
+    queryKey: ['dashboard-market-movers'],
+    queryFn: ({ signal }) => api.get<{ gainers: { symbol: string }[]; losers: { symbol: string }[] }>(
+      '/market/top-movers', { params: { limit: 4 }, signal }
+    ),
+    refetchInterval: 60000,
+  });
+  const symbols = [...new Set([...(movers.data?.gainers ?? []), ...(movers.data?.losers ?? [])].map(row => row.symbol))];
+  const quotes = useLiveQuotes(symbols);
+  const data = symbols.map(symbol => {
+    const quote = quotes.data?.[symbol];
+    return {
+      symbol, ltp: formatQuotePrice(quote?.price), change: formatQuoteChange(quote?.changePercent),
+      volume: quote?.volume?.toLocaleString() ?? '—',
+      signal: !quote || quote.change === 0 ? 'NEUTRAL' : quote.change > 0 ? 'BULLISH' : 'BEARISH',
+      positive: (quote?.change ?? 0) >= 0,
+    };
+  });
+
+  if (movers.isPending) return <MarketMoversSkeleton />;
 
   return (
-    <Card className="card-dashboard col-span-12 lg:col-span-8">
+    <Card className="card-dashboard col-span-12">
       <CardHeader className="p-0 pb-lg px-lg flex flex-row items-center justify-between">
         <CardTitle className="text-base font-semibold">Top Market Movers</CardTitle>
         <Badge variant="default" size="sm">NIFTY 50</Badge>
@@ -87,6 +105,7 @@ function MarketMoversSection() {
             </TableRow>
           </TableHeader>
           <tbody>
+            {!data.length && <TableRow><TableCell colSpan={5}>Market movers unavailable</TableCell></TableRow>}
             {data.map((row) => (
               <TableRow key={row.symbol} hover>
                 <TableCell className="font-semibold text-foreground px-lg py-md">{row.symbol}</TableCell>
@@ -115,7 +134,7 @@ function MarketMoversSection() {
 
 function MarketMoversSkeleton() {
   return (
-    <Card className="card-dashboard col-span-12 lg:col-span-8">
+    <Card className="card-dashboard col-span-12">
       <CardHeader className="p-0 pb-lg px-lg flex flex-row items-center justify-between">
         <Skeleton className="h-4 w-32" />
         <Skeleton className="h-5 w-16" />
@@ -138,6 +157,7 @@ function MarketMoversSkeleton() {
 }
 
 function SentinelFeedSection() {
+  const navigate = useNavigate();
   const alerts = [
     { type: 'ORB BREAKOUT', color: 'text-bullish', symbol: 'TATAMOTORS', message: 'Crossed 15m high with 3.4x avg volume', time: '11:15:02' },
     { type: 'CONFLUENCE ALERT', color: 'text-warning', symbol: 'SBIN', message: 'VWAP retest + Supertrend bullish confirmation', time: '11:08:44' },
@@ -145,14 +165,10 @@ function SentinelFeedSection() {
   ];
 
   return (
-    <Card className="card-dashboard col-span-12 lg:col-span-4">
+    <Card className="card-dashboard col-span-12">
       <CardHeader className="p-0 pb-lg px-lg">
         <CardTitle className="text-base font-semibold flex items-center justify-between">
-          <span>Sentinel Live Feed</span>
-          <span className="relative flex h-2 w-2" aria-hidden="true">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-bullish opacity-75" />
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-bullish" />
-          </span>
+          <span>Sentinel examples</span>
         </CardTitle>
       </CardHeader>
       <CardBody className="p-0 space-y-sm px-lg pb-lg">
@@ -166,7 +182,12 @@ function SentinelFeedSection() {
             <p className="text-xs text-muted-foreground">{alert.message}</p>
           </div>
         ))}
-        <Button variant="outline" className="w-full text-xs mt-sm" size="sm">
+        <Button
+          variant="outline"
+          className="w-full text-xs mt-sm"
+          size="sm"
+          onClick={() => navigate('/sentinel')}
+        >
           Open Sentinel Desk →
         </Button>
       </CardBody>
@@ -176,7 +197,7 @@ function SentinelFeedSection() {
 
 function SentinelFeedSkeleton() {
   return (
-    <Card className="card-dashboard col-span-12 lg:col-span-4">
+    <Card className="card-dashboard col-span-12">
       <CardHeader className="p-0 pb-lg px-lg">
         <CardTitle className="text-base font-semibold flex items-center justify-between">
           <Skeleton className="h-4 w-32" />
@@ -201,63 +222,60 @@ function SentinelFeedSkeleton() {
 }
 
 function DashboardContent() {
-  // In a real app, these would come from React Query hooks
-  const isLoadingKPIs = false;
-  const isLoadingMovers = false;
-  const isLoadingSentinel = false;
+  const portfolio = useLivePortfolio();
+  const isLoadingKPIs = portfolio.isPending;
+  const navigate = useNavigate();
 
   return (
     <div className="space-y-lg md:space-y-xl">
-      {/* Top Stat Cards - KPI Grid */}
+      <section aria-labelledby="dashboard-market-heading">
+        <h2 id="dashboard-market-heading" className="mb-3 text-lg font-semibold">Market summary</h2>
+        <div className="dashboard-grid"><MarketMoversSection /></div>
+      </section>
+      <section aria-labelledby="dashboard-portfolio-heading">
+        <h2 id="dashboard-portfolio-heading" className="mb-3 text-lg font-semibold">Portfolio snapshot</h2>
+        {portfolio.isError && <p role="status" className="mb-3 text-sm text-warning">Portfolio data unavailable</p>}
       <div className="kpi-grid">
         {isLoadingKPIs ? (
-          Array.from({ length: 4 }).map((_, i) => <KPISkeleton key={i} />)
+          Array.from({ length: 3 }).map((_, i) => <KPISkeleton key={i} />)
         ) : (
           <>
             <KPICard
               label="Portfolio Value"
-              value="₹12,45,820.00"
-              change="+₹18,450.00 (+1.50%)"
-              changePositive={true}
+              value={formatQuotePrice(portfolio.data?.summary.totalValue)}
+              change={formatQuoteChange(portfolio.data?.summary.totalReturn)}
+              changePositive={(portfolio.data?.summary.totalReturn ?? 0) >= 0}
               icon={<DollarSign className="h-5 w-5" />}
-              iconBg="rgba(15, 23, 42, 0.1)"
+              iconBg="var(--color-muted)"
             />
             <KPICard
               label="Today's P&L"
-              value="+₹8,420.50"
-              change="+0.68%"
+              value={formatQuotePrice(portfolio.data?.summary.totalDayPnl)}
               changePositive={true}
               icon={<TrendingUp className="h-5 w-5" />}
-              iconBg="rgba(38, 166, 154, 0.1)"
+              iconBg="color-mix(in srgb, var(--color-bullish) 12%, var(--color-card))"
             />
             <KPICard
               label="Active Positions"
-              value="6 Open"
-              change="4 Profit · 2 Loss"
+              value={portfolio.data ? String(portfolio.data.holdings.length) : '—'}
               changePositive={true}
               icon={<Activity className="h-5 w-5" />}
-              iconBg="rgba(59, 130, 246, 0.1)"
-            />
-            <KPICard
-              label="AI Sentinel Signals"
-              value="3 New"
-              change="High Confluence"
-              changePositive={true}
-              icon={<Zap className="h-5 w-5" />}
-              iconBg="rgba(245, 158, 11, 0.1)"
+              iconBg="color-mix(in srgb, var(--color-info) 12%, var(--color-card))"
             />
           </>
         )}
       </div>
+      </section>
 
-      {/* Main Grid: Market Overview + Watchlist */}
-      <div className="dashboard-grid">
-        {/* Market Movers Table - spans 8 columns */}
-        {isLoadingMovers ? <MarketMoversSkeleton /> : <MarketMoversSection />}
-
-        {/* Sentinel Live Feed - spans 4 columns */}
-        {isLoadingSentinel ? <SentinelFeedSkeleton /> : <SentinelFeedSection />}
-      </div>
+      <section aria-labelledby="dashboard-actions-heading">
+        <h2 id="dashboard-actions-heading" className="mb-3 text-lg font-semibold">Next actions</h2>
+        <div className="mb-4 flex flex-wrap gap-2">
+          <Button variant="primary" onClick={() => navigate('/chart')}>Open chart</Button>
+          <Button variant="outline" onClick={() => navigate('/watchlist')}>View watchlist</Button>
+          <Button variant="outline" onClick={() => navigate('/portfolio')}>View portfolio</Button>
+        </div>
+        <div className="dashboard-grid"><SentinelFeedSection /></div>
+      </section>
     </div>
   );
 }

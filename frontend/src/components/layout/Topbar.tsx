@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Tooltip } from '@/components/ui/tooltip';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -29,11 +28,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useAppStore } from '@/stores/useAppStore';
 import { NAV_ITEMS } from '@/config/navigation';
-import { queries, type MarketIndex } from '@/api/endpoints';
-import { MOCK_MARKET_INDICES } from '@/mocks/market';
-import { useQuery } from '@tanstack/react-query';
+import type { MarketIndex } from '@/api/endpoints';
+import { MARKET_INDEX_LABELS, useLiveQuotes } from '@/api/liveQuotes';
 
 interface TopbarProps {
+  sidebarCollapsed: boolean;
+  chartWorkspace: boolean;
   onOpenMobileMenu?: () => void;
   onOpenSearch?: () => void;
   onOpenHelp?: () => void;
@@ -41,7 +41,7 @@ interface TopbarProps {
 
 function MarketIndexTicker({ indices }: { indices: MarketIndex[] }) {
   return (
-    <div className="hidden xl:flex items-center gap-3 overflow-x-auto py-1 scrollbar-none" role="region" aria-label="Market Ticker">
+    <div className="hidden min-w-0 xl:flex items-center gap-3 overflow-x-auto py-1 scrollbar-none" role="region" aria-label="Market Ticker">
       {indices.map((idx) => {
         // Handle both old and new field names for backward compatibility
         const changePct = idx.changePct ?? idx.changePercent ?? 0;
@@ -50,7 +50,7 @@ function MarketIndexTicker({ indices }: { indices: MarketIndex[] }) {
         return (
           <div
             key={idx.symbol}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 hover:bg-muted/70 transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 "
             title={`${idx.name}: ${idx.price} (${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}%)`}
           >
             <span className="font-sans font-medium text-muted-foreground">{idx.name}</span>
@@ -73,7 +73,7 @@ function MarketIndexTicker({ indices }: { indices: MarketIndex[] }) {
 
 function MarketIndexTickerSkeleton() {
   return (
-    <div className="hidden xl:flex items-center gap-3 overflow-x-auto py-1 scrollbar-none" role="region" aria-label="Market Ticker" aria-busy="true">
+    <div className="hidden min-w-0 xl:flex items-center gap-3 overflow-x-auto py-1 scrollbar-none" role="region" aria-label="Market Ticker" aria-busy="true">
       {Array.from({ length: 4 }).map((_, i) => (
         <div key={i} className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0">
           <Skeleton className="h-4 w-20" />
@@ -85,31 +85,28 @@ function MarketIndexTickerSkeleton() {
   );
 }
 
-export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarProps) {
+export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const {
-    sidebarCollapsed,
     density,
     setDensity,
+    chartIndexTicker,
     wsStatus,
     wsLatency,
   } = useAppStore();
 
   const currentNavItem = NAV_ITEMS.find(
-    (item) => item.path === location.pathname || (item.path !== '/' && location.pathname.startsWith(item.path))
+    (item) => item.path === location.pathname || (item.path !== '/' && location.pathname.startsWith(item.path + '/'))
   );
 
-  const pageTitle = currentNavItem ? currentNavItem.label : 'StockPulse Pro';
+  const pageTitle = currentNavItem?.label ?? 'Page not found';
 
-  // Fetch market indices using React Query
-  const { data: marketIndices, isLoading, error } = useQuery({
-    ...queries.marketIndices(),
-    // In development, use mock data as fallback if API fails
-    // placeholderData must match the raw API response shape { indices: MarketIndex[] }
-    placeholderData: { indices: MOCK_MARKET_INDICES },
-    // Don't throw on error, just use placeholder data
-    retry: false,
+  const showTicker = !chartWorkspace || chartIndexTicker;
+  const quotes = useLiveQuotes(showTicker ? Object.keys(MARKET_INDEX_LABELS) : []);
+  const marketIndices = Object.entries(MARKET_INDEX_LABELS).flatMap(([symbol, name]) => {
+    const quote = quotes.data?.[symbol];
+    return quote ? [{ symbol, name, price: quote.price, change: quote.change, changePct: quote.changePercent }] : [];
   });
 
   return (
@@ -122,7 +119,7 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
       role="banner"
     >
       {/* Left: Mobile hamburger + Page Title */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex min-w-0 items-center gap-2 xl:shrink-0">
         <Button
           variant="ghost"
           size="icon"
@@ -137,30 +134,21 @@ export function Topbar({ onOpenMobileMenu, onOpenSearch, onOpenHelp }: TopbarPro
           <h1 className="text-base md:text-lg font-semibold text-foreground truncate">
             {pageTitle}
           </h1>
-          {currentNavItem?.featured && (
-            <Badge variant="success" size="sm" className="hidden sm:inline-flex">
-              LIVE
-            </Badge>
-          )}
         </div>
       </div>
 
-      {/* Middle: Live Market Indices Ticker Strip (hidden on small screens) */}
-      {/* Show data if available (including placeholder data in dev) */}
-      {marketIndices ? (
+      {!showTicker ? null : marketIndices.length > 0 ? (
         <MarketIndexTicker indices={marketIndices} />
-      ) : isLoading ? (
+      ) : quotes.isPending ? (
         <MarketIndexTickerSkeleton />
-      ) : error ? (
-        <div className="hidden xl:flex items-center gap-3 px-3 py-1 text-xs text-destructive" role="status">
-          Failed to load market data
-        </div>
       ) : (
-        <MarketIndexTickerSkeleton />
+        <div className="hidden xl:flex px-3 py-1 text-xs text-muted-foreground" role="status">
+          Market quotes unavailable
+        </div>
       )}
 
       {/* Right: Quick actions + Controls + Profile */}
-      <div className="flex items-center gap-1.5 md:gap-2">
+      <div className="flex shrink-0 items-center gap-1 md:gap-2">
         {/* Global Quick Search Button */}
         <Button
           variant="outline"

@@ -4,8 +4,8 @@
 // Allowed values for persisted fields. Anything outside these is discarded
 // (falls back to the current/default value) instead of being assigned.
 // Resolution keys MUST match the data-tf values on the timeframe buttons in
-// static/index.html (1d, 5d, 1mo, 3m, 6m, 1y, 5m, 15m, 30m, 1h).
-const CHART_STATE_RESOLUTIONS = ['1d', '5d', '1mo', '3m', '6m', '1y', '5m', '15m', '30m', '1h'];
+// static/index.html (1d, 5d, 1wk, 1mo, 3m, 6m, 1y, 5m, 15m, 30m, 1h).
+const CHART_STATE_RESOLUTIONS = ['1d', '5d', '1wk', '1mo', '3m', '6m', '1y', '5m', '15m', '30m', '1h'];
 const CHART_STATE_CHART_TYPES = ['candles', 'line', 'area', 'bars', 'heikin-ashi'];
 const CHART_STATE_SYMBOL_RE = /^[A-Z0-9&\-^]{1,20}(\.(NS|BO))?$/;
 
@@ -18,18 +18,31 @@ function isValidChartStateRange(value) {
         && Number.isFinite(value.to);
 }
 
+// Convert the old boolean indicator map (ema9: true, vwap: true, ...) into
+// the instance array used by ChartIndicatorRegistry.activeIndicators.
+function chartStateLegacyIndicatorsToInstances(map) {
+    const out = [];
+    const push = (id, type, settings) => out.push({ id, type, settings, visible: true });
+    Object.keys(map || {}).forEach(key => {
+        if (!map[key]) return;
+        const ema = /^ema(\d+)$/.exec(key);
+        if (ema) { push(key, 'ema', { period: Number(ema[1]), color: '#3b82f6', width: 2 }); return; }
+        if (key === 'sma50') { push('sma50', 'sma', { period: 50, color: '#f59e0b', width: 2 }); return; }
+        if (key === 'vwap') { push('vwap', 'vwap', { color: '#eab308', width: 2, showBands: true }); return; }
+        if (key === 'bollinger') { push('bollinger', 'bollinger', { period: 20, stdDev: 2, color: '#a855f7', width: 1 }); return; }
+        if (key === 'rsi') { push('rsi', 'rsi', { period: 14, color: '#38bdf8' }); return; }
+        if (key === 'macd') { push('macd', 'macd', { fast: 12, slow: 26, signal: 9 }); return; }
+        if (key === 'pivots') { push('pivots', 'pivots', { type: 'camarilla', color: '#ec4899' }); return; }
+        if (key === 'orb') { push('orb', 'orb', { color: '#3b82f6' }); return; }
+    });
+    return out;
+}
+
 const ChartState = {
     symbol: 'RELIANCE.NS',
     resolution: '1d',
     chartType: 'candles',
-    indicators: {
-        ema9: true,
-        ema21: true,
-        ema50: true,
-        ema200: true,
-        vwap: true,
-        pivots: true
-    },
+    indicators: [],
     drawings: [],
     theme: 'dark',
     sidebarWatchlist: true,
@@ -65,12 +78,22 @@ const ChartState = {
             if (typeof parsed.chartType === 'string' && CHART_STATE_CHART_TYPES.includes(parsed.chartType)) {
                 this.chartType = parsed.chartType;
             }
-            if (parsed.indicators && typeof parsed.indicators === 'object' && !Array.isArray(parsed.indicators)) {
-                for (const key of Object.keys(this.indicators)) {
-                    if (typeof parsed.indicators[key] === 'boolean') {
-                        this.indicators[key] = parsed.indicators[key];
-                    }
-                }
+            let indicatorsRestored = false;
+            if (Array.isArray(parsed.indicators)) {
+                this.indicators = parsed.indicators
+                    .filter(i => i && typeof i === 'object' && typeof i.type === 'string')
+                    .map(i => ({
+                        id: typeof i.id === 'string' ? i.id : i.type,
+                        type: i.type,
+                        settings: (i.settings && typeof i.settings === 'object' && !Array.isArray(i.settings))
+                            ? Object.assign({}, i.settings)
+                            : {},
+                        visible: i.visible !== false
+                    }));
+                indicatorsRestored = true;
+            } else if (parsed.indicators && typeof parsed.indicators === 'object') {
+                this.indicators = chartStateLegacyIndicatorsToInstances(parsed.indicators);
+                indicatorsRestored = true;
             }
             if (Array.isArray(parsed.drawings)) {
                 this.drawings = parsed.drawings.filter(d => d && typeof d === 'object');
@@ -89,6 +112,9 @@ const ChartState = {
                     this.crosshair.showLegend = parsed.crosshair.showLegend;
                 }
             }
+            if (indicatorsRestored && window.ChartIndicatorRegistry) {
+                window.ChartIndicatorRegistry.activeIndicators = this.indicators;
+            }
         } catch (e) {
             console.error('Failed to load chart workspace state:', e);
             // Corrupted payload — drop it so the next save starts clean.
@@ -106,6 +132,10 @@ const ChartState = {
 
     save() {
         try {
+            // The registry owns the live indicator list; persist its snapshot.
+            if (window.ChartIndicatorRegistry && Array.isArray(window.ChartIndicatorRegistry.activeIndicators)) {
+                this.indicators = window.ChartIndicatorRegistry.activeIndicators;
+            }
             localStorage.setItem('stockpulse_chart_workspace', JSON.stringify({
                 symbol: this.symbol,
                 resolution: this.resolution,

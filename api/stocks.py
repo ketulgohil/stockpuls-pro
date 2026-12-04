@@ -1,3 +1,5 @@
+from datetime import datetime
+from api.chart_history import chart_history
 from fastapi import APIRouter, HTTPException, Query, Path
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
@@ -30,6 +32,16 @@ class StockHistoryPoint(BaseModel):
 class StockHistoryResponse(BaseModel):
     symbol: str = Field(..., example="RELIANCE.NS")
     data: List[StockHistoryPoint]
+
+
+class ChartHistoryResponse(BaseModel):
+    symbol: str
+    exchange: str
+    resolution: str
+    timezone: str
+    data_as_of: Optional[str]
+    next_to: Optional[str]
+    candles: List[Dict[str, Any]]
 
 
 class StockAnalysisResponse(BaseModel):
@@ -74,7 +86,7 @@ def stock_detail(symbol: str = Path(..., example="RELIANCE.NS")):
 
 @router.get(
     "/{symbol}/history",
-    response_model=StockHistoryResponse,
+    response_model=StockHistoryResponse | ChartHistoryResponse,
     summary="Get stock historical data",
     description="Returns OHLC and technical indicator history for a stock."
 )
@@ -89,8 +101,15 @@ def stock_history(
         default="1d",
         pattern="^(1d|1wk|1mo|1m|3m|5m|15m|30m|1h|2h|4h)$",
         description="Data interval (e.g., 1d, 1h, 15m)"
-    )
+    ),
+    resolution: Optional[str] = Query(None),
+    start: Optional[datetime] = Query(None, alias="from"),
+    end: Optional[datetime] = Query(None, alias="to"),
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    refresh_session: bool = Query(False, description="Refresh the current exchange session candles"),
 ):
+    if resolution is not None or start is not None or end is not None or limit is not None or refresh_session:
+        return chart_history(symbol, resolution, start, end, limit or 5000, refresh_session=refresh_session)
     df = get_stock_data(symbol, period=period, interval=interval)
     if df is None or df.empty:
         raise HTTPException(status_code=404, detail=f"No data found for {symbol}")

@@ -1,39 +1,29 @@
+import { Link } from 'react-router-dom';
+import { Button } from '@/components/ui/button';
+import { FeedStatus } from '@/features/feeds/FeedEntry';
+import { ResearchTableRegion } from '@/features/research/researchTable';
+import '@/features/research/research.css';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
-import { Wallet, TrendingUp, TrendingDown, Target, RefreshCw, Loader2, PieChart, ArrowRight, Plus, ExternalLink, Calendar, CreditCard, PiggyBank, BarChart2, DollarSign, AlertTriangle } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { Wallet, TrendingUp, TrendingDown, Target, PieChart, ArrowRight, ExternalLink, Calendar, CreditCard, Plus, PiggyBank, BarChart2, DollarSign, AlertTriangle } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
-import { cn } from '@/components/ui/cn';
+import { cn, formatCompactCurrency, formatPercent } from '@/components/ui/cn';
 import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  ArcElement,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  Filler,
-  type TooltipItem,
-} from 'chart.js';
-import { Doughnut, Line, Bar } from 'react-chartjs-2';
-
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  ArcElement,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  Filler
-);
+  BarChart,
+  Bar,
+  PieChart as RechartsPieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as RechartsTooltip,
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+} from 'recharts';
 
 type AllocationType = 'equity' | 'debt' | 'gold' | 'cash';
 type GoalStatus = 'on-track' | 'behind' | 'achieved' | 'at-risk';
@@ -105,10 +95,10 @@ interface KPIData {
 }
 
 const MOCK_ALLOCATION: Allocation[] = [
-  { type: 'equity', label: 'Equity', value: 65_00_000, percentage: 65, color: '#22C55E', targetPercentage: 60 },
-  { type: 'debt', label: 'Debt', value: 20_00_000, percentage: 20, color: '#3B82F6', targetPercentage: 25 },
-  { type: 'gold', label: 'Gold', value: 10_00_000, percentage: 10, color: '#F59E0B', targetPercentage: 10 },
-  { type: 'cash', label: 'Cash', value: 5_00_000, percentage: 5, color: '#6B7280', targetPercentage: 5 },
+  { type: 'equity', label: 'Equity', value: 65_00_000, percentage: 65, color: 'var(--color-primary)', targetPercentage: 60 },
+  { type: 'debt', label: 'Debt', value: 20_00_000, percentage: 20, color: 'var(--color-info)', targetPercentage: 25 },
+  { type: 'gold', label: 'Gold', value: 10_00_000, percentage: 10, color: 'var(--color-warning)', targetPercentage: 10 },
+  { type: 'cash', label: 'Cash', value: 5_00_000, percentage: 5, color: 'var(--color-chart-text-muted)', targetPercentage: 5 },
 ];
 
 const MOCK_GOALS: Goal[] = [
@@ -317,17 +307,6 @@ const SIP_STATUS_COLORS: Record<SIP['status'], { bg: string; text: string }> = {
   'completed': { bg: 'bg-primary/10', text: 'text-primary' },
 };
 
-const formatCurrency = (value: number): string => {
-  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)} Cr`;
-  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(2)} L`;
-  if (value >= 1_000) return `₹${(value / 1_000).toFixed(1)} K`;
-  return `₹${value.toLocaleString('en-IN')}`;
-};
-
-const formatPercent = (value: number): string => {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
-};
-
 const formatDate = (dateStr: string): string => {
   return new Date(dateStr).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 };
@@ -361,107 +340,8 @@ const getCategoryColor = (category: AllocationType) => {
   }
 };
 
-const doughnutOptions = {
-  responsive: true,
-  maintainAspectRatio: true,
-  cutout: '70%',
-  plugins: {
-    legend: {
-      display: false,
-    },
-    tooltip: {
-      callbacks: {
-        label: (context: TooltipItem<'doughnut'>) => {
-          const value = context.raw as number;
-          const total = (context.dataset.data as number[]).reduce((a: number, b: number) => a + b, 0);
-          const percentage = ((value / total) * 100).toFixed(1);
-          return `${context.label}: ${formatCurrency(value)} (${percentage}%)`;
-        },
-      },
-    },
-  },
-};
-
-const lineOptions = {
-  responsive: true,
-  maintainAspectRatio: true,
-  plugins: {
-    legend: { display: false },
-    tooltip: {
-      callbacks: {
-        label: (context: TooltipItem<'line'>) => `Portfolio: ${formatCurrency(context.raw as number)}`,
-      },
-    },
-  },
-  scales: {
-    x: {
-      grid: { display: false },
-      ticks: { color: '#94A3B8', font: { size: 10 } },
-    },
-    y: {
-      grid: { color: '#334155' },
-      ticks: {
-        color: '#94A3B8',
-        font: { size: 10 },
-        callback: (value: number | string) => formatCurrency(typeof value === 'number' ? value : parseFloat(value)),
-      },
-    },
-  },
-  interaction: {
-    intersect: false,
-    mode: 'index' as const,
-  },
-};
-
-const barOptions = {
-  responsive: true,
-  maintainAspectRatio: true,
-  plugins: {
-    legend: { display: false },
-    tooltip: {
-      callbacks: {
-        label: (context: TooltipItem<'bar'>) => `${context.dataset.label}: ${formatCurrency(context.raw as number)}`,
-      },
-    },
-  },
-  scales: {
-    x: {
-      stacked: true,
-      grid: { display: false },
-      ticks: { color: '#94A3B8', font: { size: 10 } },
-    },
-    y: {
-      stacked: true,
-      grid: { color: '#334155' },
-      ticks: {
-        color: '#94A3B8',
-        font: { size: 10 },
-        callback: (value: number | string) => formatCurrency(typeof value === 'number' ? value : parseFloat(value)),
-      },
-    },
-  },
-};
-
 export function Invest() {
-  const [isLoading, setIsLoading] = useState(true);
   const [timeRange, setTimeRange] = useState<TimeRange>('1Y');
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setLastUpdated(new Date());
-    } catch {
-      // Error handling can be added here if needed
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
 
   const kpiData = useMemo((): KPIData => {
     const totalInvested = MOCK_SIPS.reduce((sum, sip) => sum + sip.totalInvested, 0) + 15_00_000; // lumpsum investments
@@ -489,52 +369,30 @@ export function Invest() {
     return MOCK_PORTFOLIO_HISTORY.slice(-months);
   }, [timeRange]);
 
-  const portfolioChartData = {
-    labels: filteredHistory.map(d => d.date),
-    datasets: [{
-      label: 'Portfolio Value',
-      data: filteredHistory.map(d => d.value),
-      borderColor: '#3B82F6',
-      backgroundColor: 'rgba(59, 130, 246, 0.15)',
-      fill: true,
-      tension: 0.3,
-      pointRadius: 0,
-      pointHoverRadius: 4,
-    }],
-  };
+  const portfolioChartData = filteredHistory.map(d => ({
+    date: d.date,
+    value: d.value,
+  }));
 
-  const allocationChartData = {
-    labels: allocationData.map(a => a.label),
-    datasets: [{
-      data: allocationData.map(a => a.value),
-      backgroundColor: allocationData.map(a => a.color),
-      borderWidth: 0,
-      hoverOffset: 4,
-    }],
-  };
+  const allocationChartData = allocationData.map(a => ({
+    label: a.label,
+    value: a.value,
+    percentage: a.percentage,
+    color: a.color,
+  }));
 
-  const categoryChartData = {
-    labels: MOCK_SIPS.map(s => s.fundName.length > 15 ? s.fundName.slice(0, 15) + '...' : s.fundName),
-    datasets: [
-      {
-        label: 'Invested',
-        data: MOCK_SIPS.map(s => s.totalInvested),
-        backgroundColor: 'rgba(148, 163, 184, 0.35)',
-      },
-      {
-        label: 'Current Value',
-        data: MOCK_SIPS.map(s => s.currentValue),
-        backgroundColor: '#3B82F6',
-      },
-    ],
-  };
+  const categoryChartData = MOCK_SIPS.map(s => ({
+    name: s.fundName.length > 15 ? s.fundName.slice(0, 15) + '...' : s.fundName,
+    invested: s.totalInvested,
+    current: s.currentValue,
+  }));
 
   const totalSIPAmount = MOCK_SIPS.filter(s => s.status === 'active').reduce((sum, s) => sum + s.amount, 0);
   const totalSIPReturns = MOCK_SIPS.filter(s => s.status === 'active').reduce((sum, s) => sum + s.returns, 0);
   const avgSIPReturn = MOCK_SIPS.filter(s => s.status === 'active').reduce((sum, s) => sum + s.returnsPercent, 0) / MOCK_SIPS.filter(s => s.status === 'active').length;
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -543,44 +401,36 @@ export function Invest() {
             Wealth & Invest
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Portfolio overview, goal tracking, SIP monitoring, and allocation analytics
+            Sample investment plan, holdings, SIPs, and transactions.
           </p>
         </div>
-        <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
-            <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
-            Refresh
-          </Button>
-          <span className="text-xs text-muted-foreground hidden sm:inline">
-            Updated: {lastUpdated.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
-          </span>
-        </div>
+        <FeedStatus variant="info">Sample portfolio</FeedStatus>
       </div>
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-md">
         <KPICard
           title="Total Invested"
-          value={formatCurrency(kpiData.totalInvested)}
+          value={formatCompactCurrency(kpiData.totalInvested)}
           icon={PiggyBank}
           color="text-muted-foreground"
         />
         <KPICard
           title="Current Value"
-          value={formatCurrency(kpiData.currentValue)}
+          value={formatCompactCurrency(kpiData.currentValue)}
           icon={TrendingUp}
           color="text-foreground"
         />
         <KPICard
           title="Total Gain"
-          value={formatCurrency(kpiData.totalGain)}
+          value={formatCompactCurrency(kpiData.totalGain)}
           subtitle={formatPercent(kpiData.gainPercent)}
           icon={kpiData.totalGain >= 0 ? TrendingUp : TrendingDown}
           color={kpiData.totalGain >= 0 ? 'text-bullish' : 'text-destructive'}
         />
         <KPICard
           title="Monthly SIP"
-          value={formatCurrency(totalSIPAmount)}
+          value={formatCompactCurrency(totalSIPAmount)}
           subtitle={`${MOCK_SIPS.filter(s => s.status === 'active').length} active SIPs`}
           icon={Calendar}
           color="text-primary"
@@ -597,6 +447,7 @@ export function Invest() {
               Portfolio Growth
             </CardTitle>
             <Select
+              aria-label="Portfolio chart period"
               value={timeRange}
               onChange={e => setTimeRange(e.target.value as TimeRange)}
               options={TIME_RANGE_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
@@ -607,13 +458,48 @@ export function Invest() {
           </CardHeader>
           <CardBody className="p-0 px-lg pb-lg pt-0">
             <div className="h-[300px]">
-              {isLoading ? (
-                <div className="h-full flex items-center justify-center">
-                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                </div>
-              ) : (
-                <Line data={portfolioChartData} options={lineOptions} />
-              )}
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={portfolioChartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="portfolioFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="var(--color-info)" stopOpacity={0.45} />
+                        <stop offset="100%" stopColor="var(--color-info)" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid stroke="var(--color-chart-grid)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis
+                      dataKey="date"
+                      tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tickFormatter={(value) => formatCompactCurrency(Number(value))}
+                      tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={72}
+                    />
+                    <RechartsTooltip
+                      formatter={(value) => [`Portfolio: ${formatCompactCurrency(Number(value))}`, '']}
+                      contentStyle={{
+                        backgroundColor: 'var(--color-card)',
+                        border: '1px solid var(--color-chart-grid)',
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="value"
+                      stroke="var(--color-info)"
+                      strokeWidth={2}
+                      fill="url(#portfolioFill)"
+                      dot={false}
+                      activeDot={{ r: 4 }}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
             </div>
           </CardBody>
         </Card>
@@ -628,13 +514,38 @@ export function Invest() {
           </CardHeader>
           <CardBody className="p-0 px-lg pb-lg pt-0">
             <div className="h-[280px] flex items-center justify-center">
-              {isLoading ? (
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
-              ) : (
-                <div className="relative w-[220px] h-[220px]">
-                  <Doughnut data={allocationChartData} options={doughnutOptions} />
-                </div>
-              )}
+                <ResponsiveContainer width="100%" height="100%">
+                  <RechartsPieChart>
+                    <Pie
+                      data={allocationChartData}
+                      dataKey="value"
+                      nameKey="label"
+                      innerRadius="70%"
+                      outerRadius="100%"
+                      paddingAngle={2}
+                      stroke="none"
+                    >
+                      {allocationChartData.map((entry) => (
+                        <Cell key={entry.label} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <RechartsTooltip
+                      formatter={(value, _name, item) => {
+                        const percentage = (item?.payload as { percentage?: number } | undefined)?.percentage;
+                        return [
+                          `${formatCompactCurrency(Number(value))}${percentage !== undefined ? ` (${percentage.toFixed(1)}%)` : ''}`,
+                          (item?.payload as { label?: string } | undefined)?.label ?? '',
+                        ];
+                      }}
+                      contentStyle={{
+                        backgroundColor: 'var(--color-card)',
+                        border: '1px solid var(--color-chart-grid)',
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                    />
+                  </RechartsPieChart>
+                </ResponsiveContainer>
             </div>
             <div className="mt-lg space-y-sm">
               {allocationData.map((alloc) => (
@@ -664,11 +575,11 @@ export function Invest() {
             <div className="pt-md border-t border-border/50 space-y-xs text-sm">
               <div className="flex justify-between text-muted-foreground">
                 <span>Total SIP Amount</span>
-                <span className="font-semibold text-foreground">{formatCurrency(totalSIPAmount)}</span>
+                <span className="font-semibold text-foreground">{formatCompactCurrency(totalSIPAmount)}</span>
               </div>
               <div className="flex justify-between text-muted-foreground">
                 <span>Total Returns</span>
-                <span className="font-semibold text-bullish">{formatCurrency(totalSIPReturns)}</span>
+                <span className="font-semibold text-bullish">{formatCompactCurrency(totalSIPReturns)}</span>
               </div>
               <div className="flex justify-between text-muted-foreground">
                 <span>Avg Return</span>
@@ -688,13 +599,39 @@ export function Invest() {
           </CardHeader>
           <CardBody className="p-0 px-lg pb-lg pt-0">
             <div className="h-[280px]">
-              {isLoading ? (
-                <div className="h-full flex items-center justify-center">
-                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                </div>
-              ) : (
-                <Bar data={categoryChartData} options={barOptions} />
-              )}
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={categoryChartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke="var(--color-chart-grid)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      interval={0}
+                      angle={-20}
+                      textAnchor="end"
+                      height={60}
+                    />
+                    <YAxis
+                      tickFormatter={(value) => formatCompactCurrency(Number(value))}
+                      tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={72}
+                    />
+                    <RechartsTooltip
+                      formatter={(value) => formatCompactCurrency(Number(value))}
+                      contentStyle={{
+                        backgroundColor: 'var(--color-card)',
+                        border: '1px solid var(--color-chart-grid)',
+                        borderRadius: 8,
+                        fontSize: 12,
+                      }}
+                    />
+                    <Bar dataKey="invested" name="Invested" fill="var(--color-volume)" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="current" name="Current Value" fill="var(--color-info)" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
             </div>
           </CardBody>
         </Card>
@@ -707,14 +644,10 @@ export function Invest() {
             <Target className="h-4 w-4 text-primary" />
             Goal Tracker
           </CardTitle>
-          <Button variant="outline" size="sm">
-            <Plus className="h-4 w-4 mr-1" />
-            Add Goal
-          </Button>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg pt-0">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Sample goals, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Sample goals">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Goal</th>
@@ -739,21 +672,21 @@ export function Invest() {
                           {goal.category.charAt(0).toUpperCase() + goal.category.slice(1)}
                         </Badge>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(goal.targetAmount)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">{formatCurrency(goal.currentAmount)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatCompactCurrency(goal.targetAmount)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatCompactCurrency(goal.currentAmount)}</td>
                       <td className="px-4 py-3 text-center">
                         <div className="w-24 mx-auto">
                           <div className="h-2 bg-muted rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-primary rounded-full transition-all"
+                              className="h-full bg-primary rounded-full transition-[width]"
                               style={{ width: `${goal.progress}%` }}
                             />
                           </div>
                           <span className="text-xs font-mono text-muted-foreground mt-xs block text-center">{goal.progress}%</span>
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatCurrency(goal.monthlySIP)}</td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">{formatDate(goal.targetDate)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatCompactCurrency(goal.monthlySIP)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatDate(goal.targetDate)}</td>
                       <td className="px-4 py-3 text-center">
                         <Badge variant="default" size="sm" className={cn(statusConfig.bg, statusConfig.text, 'text-[10px]')}>
                           <StatusIcon className="h-2.5 w-2.5 mr-1" />
@@ -765,7 +698,7 @@ export function Invest() {
                 })}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
 
@@ -778,8 +711,8 @@ export function Invest() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg pt-0">
-          <div className="overflow-x-auto">
-            <table className="w-full" role="table">
+          <ResearchTableRegion label="Sample investment transactions, scroll for more columns">
+            <table className="w-full text-sm" aria-label="Sample investment transactions">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Date</th>
@@ -812,13 +745,13 @@ export function Invest() {
                           {inv.category.charAt(0).toUpperCase() + inv.category.slice(1)}
                         </Badge>
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm font-semibold text-foreground">
-                        {inv.type === 'redemption' ? '-' : '+'}{formatCurrency(inv.amount)}
+                      <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">
+                        {inv.type === 'redemption' ? '-' : '+'}{formatCompactCurrency(inv.amount)}
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">
                         {inv.units ? inv.units.toFixed(2) : '—'}
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-sm text-muted-foreground">
+                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">
                         {inv.price ? `₹${inv.price.toFixed(2)}` : '—'}
                       </td>
                     </tr>
@@ -826,27 +759,14 @@ export function Invest() {
                 })}
               </tbody>
             </table>
-          </div>
+          </ResearchTableRegion>
         </CardBody>
       </Card>
 
-      {/* Quick Actions */}
-      <Card className="card-dashboard">
-        <CardHeader className="p-0 pb-lg px-lg">
-          <CardTitle className="text-base font-semibold flex items-center gap-sm">
-            <ExternalLink className="h-4 w-4 text-primary" />
-            Quick Actions
-          </CardTitle>
-        </CardHeader>
-        <CardBody className="p-0 px-lg pb-lg">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-md">
-            <QuickAction title="Start New SIP" description="Begin systematic investment" icon={Plus} />
-            <QuickAction title="Lumpsum Invest" description="One-time investment" icon={DollarSign} />
-            <QuickAction title="Rebalance Portfolio" description="Adjust allocation to targets" icon={TrendingUp} />
-            <QuickAction title="Tax Harvesting" description="Optimize capital gains tax" icon={CreditCard} />
-          </div>
-        </CardBody>
-      </Card>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" asChild><Link to="/mutual-funds">Browse mutual funds</Link></Button>
+        <Button variant="outline" asChild><Link to="/calculators">Open calculators</Link></Button>
+      </div>
     </div>
   );
 }
@@ -876,7 +796,7 @@ function AllocationRow({ alloc, target }: { alloc: Allocation; target: number })
       <span className="text-sm text-foreground font-medium w-20 truncate">{alloc.label}</span>
       <div className="flex-1 h-2 bg-muted rounded-full overflow-hidden">
         <div
-          className="h-full rounded-full transition-all"
+          className="h-full rounded-full transition-[width]"
           style={{ width: `${alloc.percentage}%`, backgroundColor: alloc.color }}
         />
       </div>
@@ -899,12 +819,12 @@ function SIPRow({ sip }: { sip: SIP }) {
         </Badge>
       </div>
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{formatCurrency(sip.amount)}/{sip.frequency}</span>
+        <span>{formatCompactCurrency(sip.amount)}/{sip.frequency}</span>
         <span className="font-mono text-foreground">{formatPercent(sip.returnsPercent)}</span>
       </div>
       <div className="flex items-center justify-between text-xs text-muted-foreground mt-xs">
-        <span>Invested: {formatCurrency(sip.totalInvested)}</span>
-        <span className="font-mono text-foreground">Value: {formatCurrency(sip.currentValue)}</span>
+        <span>Invested: {formatCompactCurrency(sip.totalInvested)}</span>
+        <span className="font-mono text-foreground">Value: {formatCompactCurrency(sip.currentValue)}</span>
       </div>
       <div className="mt-xs h-1.5 bg-muted rounded-full overflow-hidden">
         <div
@@ -913,18 +833,6 @@ function SIPRow({ sip }: { sip: SIP }) {
         />
       </div>
     </div>
-  );
-}
-
-function QuickAction({ title, description, icon: Icon }: { title: string; description: string; icon: typeof Plus }) {
-  return (
-    <button className="p-md bg-muted/30 rounded-lg border border-border/50 hover:border-primary/50 hover:bg-muted/50 transition-colors text-left">
-      <div className="flex items-center gap-sm mb-sm">
-        <Icon className="h-5 w-5 text-primary" aria-hidden="true" />
-        <span className="font-semibold text-foreground">{title}</span>
-      </div>
-      <p className="text-xs text-muted-foreground">{description}</p>
-    </button>
   );
 }
 

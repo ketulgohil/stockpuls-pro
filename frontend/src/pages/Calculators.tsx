@@ -1,3 +1,4 @@
+import '@/features/research/research.css';
 
 import { useState, useCallback } from 'react';
 import { Calculator, Target, DollarSign, TrendingUp, TrendingDown, RefreshCw, AlertTriangle, CheckCircle, Settings } from 'lucide-react';
@@ -65,6 +66,7 @@ const formatPercent = (value: number): string => {
 export function Calculators() {
   const [activeCalculator, setActiveCalculator] = useState<CalculatorType>('position_size');
   const [results, setResults] = useState<CalculatorResult[]>([]);
+  const [validation, setValidation] = useState('');
 
   // Position Size Calculator State
   const [positionSizeInput, setPositionSizeInput] = useState<PositionSizeInput>({
@@ -117,7 +119,7 @@ export function Calculators() {
       { label: 'Capital Required', value: formatCurrency(capitalRequired), color: 'text-info', description: 'Total capital deployed' },
       { label: 'Risk Amount', value: formatCurrency(riskAmount), color: 'text-warning', description: `(${riskPercent}% of account)` },
       { label: 'Risk per Share', value: formatCurrency(riskPerShare), color: 'text-muted-foreground', description: 'Distance from entry to stop' },
-      { label: '% of Account at Risk', value: formatPercent(actualRiskPercent), color: 'text-bullish', description: 'Actual risk on this trade' },
+      { label: 'Risk budget / position value', value: formatPercent(actualRiskPercent), color: 'text-bullish', description: 'Risk budget as a share of the position value' },
     ]);
   }, [positionSizeInput]);
 
@@ -383,6 +385,7 @@ export function Calculators() {
             <div className="space-y-sm">
               <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Position Side</label>
               <Select
+                aria-label="Trade side"
                 value={pnlInput.side}
                 onChange={e => setPnlInput(prev => ({ ...prev, side: e.target.value as 'long' | 'short' }))}
                 options={[{ value: 'long', label: 'Long (Buy)' }, { value: 'short', label: 'Short (Sell)' }]}
@@ -469,7 +472,7 @@ export function Calculators() {
   };
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="research-workspace space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -492,7 +495,8 @@ export function Calculators() {
                 key={calc.type}
                 variant={activeCalculator === calc.type ? 'primary' : 'outline'}
                 size="sm"
-                onClick={() => setActiveCalculator(calc.type)}
+                onClick={() => { setActiveCalculator(calc.type); setResults([]); setValidation(''); }}
+                aria-pressed={activeCalculator === calc.type}
                 className="transition-colors flex items-center gap-sm"
               >
                 <calc.icon className={cn('h-4 w-4', calc.color)} aria-hidden="true" />
@@ -504,6 +508,18 @@ export function Calculators() {
       </Card>
 
       {/* Calculator Form */}
+      <form
+        onSubmit={event => {
+          event.preventDefault();
+          if (activeCalculator === 'position_size' && positionSizeInput.entryPrice === positionSizeInput.stopLossPrice) {
+            setValidation('Set different entry and stop-loss prices to size the position.');
+            return;
+          }
+          setValidation('');
+          handleCalculate(activeCalculator);
+        }}
+        onInvalid={() => setValidation('Check the highlighted input before calculating.')}
+        onChange={() => { setResults([]); setValidation(''); }}>
       <Card className="card-dashboard">
         <CardHeader className="p-0 pb-lg px-lg">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
@@ -521,7 +537,7 @@ export function Calculators() {
                 {calculators.find(c => c.type === activeCalculator)?.description}
               </p>
             </div>
-            <Button variant="outline" size="sm" onClick={() => handleCalculate(activeCalculator)}>
+            <Button variant="primary" size="sm" type="submit">
               <RefreshCw className="h-4 w-4 mr-1" />
               Calculate
             </Button>
@@ -529,8 +545,11 @@ export function Calculators() {
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
           {renderCalculatorForm()}
+          {activeCalculator === 'pnl_calculator' && <p className="mt-3 text-xs text-muted-foreground">The prefilled charges are example assumptions. Edit them to match the trade being estimated.</p>}
+          {validation && <p role="alert" className="mt-3 text-sm text-destructive">{validation}</p>}
         </CardBody>
       </Card>
+      </form>
 
       {/* Results */}
       {results.length > 0 && (
@@ -542,26 +561,23 @@ export function Calculators() {
             </CardTitle>
           </CardHeader>
           <CardBody className="p-0 px-lg pb-lg">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-md">
-              {results.map((result, index) => (
-                <div key={index} className="p-md bg-muted/30 rounded-lg border border-border/50">
-                  <p className="text-xs text-muted-foreground uppercase tracking-wide mb-xs">{result.label}</p>
-                  <p className={cn('font-bold font-mono text-lg', result.color)}>{result.value}</p>
-                  {result.description && <p className="text-[10px] text-muted-foreground mt-xs">{result.description}</p>}
-                </div>
-              ))}
-            </div>
+            <table aria-label="Calculator results" className="w-full text-sm">
+              <thead className="border-b border-border text-muted-foreground">
+                <tr><th scope="col" className="p-2 text-left">Metric</th><th scope="col" className="p-2 text-right">Estimate</th></tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {results.map(result => <tr key={result.label}>
+                  <th scope="row" className="p-2 text-left font-medium">{result.label}
+                    {result.description && <span className="block text-xs font-normal text-muted-foreground">{result.description}</span>}
+                  </th>
+                  <td className={cn('whitespace-nowrap p-2 text-right font-semibold tabular-nums', result.color)}>{result.value}</td>
+                </tr>)}
+              </tbody>
+            </table>
           </CardBody>
         </Card>
       )}
 
-      {/* Info Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-md">
-        <InfoCard title="Position Sizing Rule" description="Never risk more than 1-2% of your account on a single trade. This ensures survival during drawdowns." icon={Target} color="text-bullish" />
-        <InfoCard title="Risk-Reward Ratio" description="Aim for minimum 1:2 risk-reward. Even with 40% win rate, you stay profitable." icon={TrendingUp} color="text-primary" />
-        <InfoCard title="Margin Safety" description="Maintain 30%+ buffer above maintenance margin. Avoid forced liquidations during volatility." icon={AlertTriangle} color="text-warning" />
-        <InfoCard title="All-in Costs" description="Factor in all charges: brokerage, STT, exchange fees, GST, SEBI, stamp duty. They add up." icon={DollarSign} color="text-info" />
-      </div>
     </div>
   );
 }
@@ -579,14 +595,15 @@ function CalculatorInput({ label, type, value, onChange, step, min, max, placeho
 }) {
   return (
     <div className="space-y-sm">
-      <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{label}</label>
       <div className="relative">
-        {Icon && <Icon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />}
+        {Icon && <Icon className="absolute left-3 bottom-2.5 h-4 w-4 text-muted-foreground" aria-hidden="true" />}
         <Input
+          label={label}
           type={type}
+          required
           value={value}
           onChange={onChange}
-          step={step}
+          step={/Quantity|Shares/.test(label) ? step : "any"}
           min={min}
           max={max}
           placeholder={placeholder}
@@ -594,24 +611,6 @@ function CalculatorInput({ label, type, value, onChange, step, min, max, placeho
         />
       </div>
     </div>
-  );
-}
-
-function InfoCard({ title, description, icon: IconComponent, color }: { title: string; description: string; icon: typeof Target; color: string }) {
-  return (
-    <Card className="card-dashboard">
-      <CardBody className="p-lg">
-        <div className="flex items-start gap-sm">
-          <div className={cn('w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0', `bg-${color.replace('text-', '')}/10`)}>
-            <IconComponent className={cn('h-5 w-5', color)} aria-hidden="true" />
-          </div>
-          <div>
-            <h4 className="font-semibold text-foreground">{title}</h4>
-            <p className="text-sm text-muted-foreground mt-xs">{description}</p>
-          </div>
-        </div>
-      </CardBody>
-    </Card>
   );
 }
 

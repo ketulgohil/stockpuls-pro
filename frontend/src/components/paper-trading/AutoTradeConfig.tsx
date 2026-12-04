@@ -220,7 +220,7 @@ export function AutoTradeConfig() {
                   onClick={() => handleSymbolToggle(sym)}
                   disabled={!isEditing || autoTradeConfig.enabled}
                   className={cn(
-                    'px-2.5 py-1.5 text-xs font-mono rounded border transition-all',
+                    'px-2.5 py-1.5 text-xs font-mono rounded border transition-colors',
                     selectedSymbols.includes(sym)
                       ? 'bg-primary text-on-primary border-primary'
                       : 'bg-muted border-border hover:bg-accent'

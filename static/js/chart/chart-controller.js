@@ -8,12 +8,14 @@ class ChartController {
         this.chart = null;
         this.candleSeries = null;
         this.volumeSeries = null;
-        this.emaSeries = {};
-        this.vwapSeries = {};
+        this.indicatorSeries = {};
         this.drawingLines = [];
         this.loadingLock = false;
         this.resizeObserver = null;
         this.currentCandles = [];
+        this.currentVolumes = [];
+        this.chartType = 'candles';
+        this._lastIndicatorRefresh = 0;
     }
 
     init() {
@@ -106,21 +108,12 @@ class ChartController {
 
         // Resize observer with cleanup support
         this.resizeObserver = new ResizeObserver(() => {
-            if (this.chart && this.container) {
-                this.chart.resize(this.container.clientWidth, this.container.clientHeight);
-            }
+            const width = this.container?.clientWidth;
+            const height = this.container?.clientHeight;
+            if (this.chart && width > 0 && height > 0) this.chart.resize(width, height);
         });
         this.resizeObserver.observe(this.container);
         console.log('[ChartController.init] ResizeObserver attached');
-
-        // Force initial resize after a brief delay to ensure container has dimensions
-        setTimeout(() => {
-            if (this.chart && this.container) {
-                console.log('[ChartController.init] Force resize after timeout:', this.container.clientWidth, 'x', this.container.clientHeight);
-                this.chart.resize(this.container.clientWidth, this.container.clientHeight);
-            }
-        }, 50);
-        console.log('[ChartController.init] Initialization complete');
 
         // Create zoom control buttons
         this.createZoomControls();
@@ -236,6 +229,100 @@ class ChartController {
         }
     }
 
+    createMainSeries(type) {
+        const priceFormat = { type: 'price', precision: 2, minMove: 0.01 };
+        switch (type) {
+            case 'line':
+                return this.chart.addLineSeries({
+                    color: '#3b82f6',
+                    lineWidth: 2,
+                    priceFormat,
+                    lastValueVisible: true,
+                    priceLineVisible: false,
+                    crosshairMarkerVisible: true
+                });
+            case 'area':
+                return this.chart.addAreaSeries({
+                    lineColor: '#3b82f6',
+                    topColor: 'rgba(59,130,246,0.35)',
+                    bottomColor: 'rgba(59,130,246,0.02)',
+                    lineWidth: 2,
+                    priceFormat,
+                    lastValueVisible: true,
+                    priceLineVisible: false,
+                    crosshairMarkerVisible: true
+                });
+            case 'bars':
+                return this.chart.addBarSeries({
+                    upColor: '#10b981',
+                    downColor: '#ef4444',
+                    priceFormat,
+                    lastValueVisible: true,
+                    priceLineVisible: false
+                });
+            case 'candles':
+            default:
+                return this.chart.addCandlestickSeries({
+                    upColor: '#10b981',
+                    downColor: '#ef4444',
+                    borderDownColor: '#ef4444',
+                    borderUpColor: '#10b981',
+                    wickDownColor: '#ef4444',
+                    wickUpColor: '#10b981',
+                    lastValueVisible: true,
+                    priceLineVisible: false,
+                    priceFormat
+                });
+        }
+    }
+
+    renderMainSeries() {
+        if (!this.candleSeries) return;
+        const type = this.chartType || 'candles';
+        if (type === 'line' || type === 'area') {
+            this.candleSeries.setData(this.currentCandles.map(c => ({ time: c.time, value: c.close })));
+        } else {
+            this.candleSeries.setData(this.currentCandles.map(c => ({
+                time: c.time,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close
+            })));
+        }
+        if (this.volumeSeries) {
+            this.volumeSeries.setData(this.currentVolumes || []);
+        }
+    }
+
+    setChartType(type) {
+        const allowed = ['candles', 'bars', 'line', 'area'];
+        const next = allowed.includes(type) ? type : 'candles';
+        if (!this.chart) return;
+        if (next === this.chartType && this.candleSeries) {
+            const select = document.getElementById('chartTypeSelect');
+            if (select) select.value = next;
+            return;
+        }
+        if (this.candleSeries) {
+            try { this.chart.removeSeries(this.candleSeries); } catch (e) {}
+        }
+        this.candleSeries = this.createMainSeries(next);
+        this.chartType = next;
+        this.renderMainSeries();
+        // The app keeps a module-scoped reference to the main series (price
+        // lines, strategy overlays, drawings). Refresh it after the swap.
+        if (typeof window.__setChartSeries === 'function') {
+            window.__setChartSeries(this.candleSeries);
+        }
+        const select = document.getElementById('chartTypeSelect');
+        if (select) select.value = next;
+        if (window.ChartState) {
+            window.ChartState.chartType = next;
+            window.ChartState.save();
+        }
+    }
+
     setData(candles, volumes) {
         console.log('[ChartController.setData] Called with', candles?.length, 'candles');
         if (!this.candleSeries || !this.volumeSeries) {
@@ -244,12 +331,10 @@ class ChartController {
         }
         const normCandles = ChartDataAdapter.normalizeCandles(candles);
         console.log('[ChartController.setData] Normalized candles:', normCandles.length);
-        const normVolumes = volumes || ChartDataAdapter.normalizeVolumes(normCandles);
-        this.candleSeries.setData(normCandles);
-        this.volumeSeries.setData(normVolumes);
-
-        // Store candles for crosshair legend
         this.currentCandles = normCandles;
+        this.currentVolumes = volumes || ChartDataAdapter.normalizeVolumes(normCandles);
+
+        this.renderMainSeries();
 
         // Update crosshair legend with current candles
         if (window.ChartCrosshairLegend) {
@@ -259,68 +344,132 @@ class ChartController {
         // Add marker for live daily candle (last candle if isLive)
         this.addLiveCandleMarker(normCandles);
 
-
         if (this.chart) {
             this.chart.timeScale().fitContent();
         }
 
         // Render active indicators from registry
-        this.updateIndicators(normCandles);
+        this.renderActiveIndicators(normCandles);
     }
 
+    updateLiveCandle(price) {
+        const ltp = Number(price);
+        if (!Number.isFinite(ltp) || !this.candleSeries || !this.currentCandles.length) return;
+        const last = this.currentCandles[this.currentCandles.length - 1];
+        if (!last) return;
+        last.high = Math.max(Number(last.high), ltp);
+        last.low = Math.min(Number(last.low), ltp);
+        last.close = ltp;
+        const type = this.chartType || 'candles';
+        const point = (type === 'line' || type === 'area')
+            ? { time: last.time, value: ltp }
+            : { time: last.time, open: last.open, high: last.high, low: last.low, close: ltp };
+        try {
+            this.candleSeries.update(point);
+        } catch (e) {
+            console.warn('[ChartController.updateLiveCandle] update failed:', e);
+            return;
+        }
+        // Recompute overlays at most once per second; ticks can arrive rapidly.
+        const now = Date.now();
+        if (!this._lastIndicatorRefresh || now - this._lastIndicatorRefresh > 1000) {
+            this._lastIndicatorRefresh = now;
+            this.renderActiveIndicators();
+        }
+    }
 
     addLiveCandleMarker(candles) {
-        if (!this.chart) return;
-        // Remove existing live markers
-        if (this.liveMarker) {
-            try { this.chart.removeTimeScaleMarker(this.liveMarker); } catch(e) {}
-            this.liveMarker = null;
-        }
-        // Find last live candle
+        if (!this.candleSeries) return;
         const liveCandle = [...candles].reverse().find(c => c.isLive);
-        if (liveCandle) {
-            try {
-                this.liveMarker = this.chart.addTimeScaleMarker({
-                    time: liveCandle.time,
-                    position: "aboveBar",
-                    color: "#f59e0b",
-                    shape: "arrowDown",
-                    text: "LIVE",
-                    fontSize: 10,
-                    fontWeight: "bold"
-                });
-            } catch(e) {
-                console.warn("Could not add live candle marker:", e);
-            }
-        }
+        const markers = liveCandle ? [{
+            time: liveCandle.time,
+            position: 'aboveBar',
+            color: '#f59e0b',
+            shape: 'arrowDown',
+            text: 'LIVE',
+            size: 1
+        }] : [];
+        try { this.candleSeries.setMarkers(markers); } catch (e) {}
     }
-    updateIndicators(candles) {
-        if (!candles || !candles.length || !window.ChartIndicatorRegistry) return;
-        const active = window.ChartIndicatorRegistry.activeIndicators;
-        if (!active) return;
 
-        // Compute and update overlay indicators (EMA, SMA, VWAP, BB, Pivots, ORB)
+    renderActiveIndicators(candles) {
+        if (!this.chart) return;
+        const bars = (candles || this.currentCandles || []).filter(Boolean);
+        if (!bars.length || !window.ChartIndicatorRegistry) return;
+        const registry = window.ChartIndicatorRegistry;
+        const active = registry.activeIndicators || [];
+        this.indicatorSeries = this.indicatorSeries || {};
+        const wanted = new Set();
+
+        const ensureLine = (key, opts = {}) => {
+            let series = this.indicatorSeries[key];
+            if (!series) {
+                series = this.chart.addLineSeries({
+                    color: opts.color || '#3b82f6',
+                    lineWidth: opts.width || 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false
+                });
+                this.indicatorSeries[key] = series;
+            } else {
+                series.applyOptions({
+                    color: opts.color || '#3b82f6',
+                    lineWidth: opts.width || 2
+                });
+            }
+            return series;
+        };
+
         active.forEach(ind => {
-            if (!ind.visible) return;
-            const def = window.ChartIndicatorRegistry.definitions[ind.type];
-            if (!def) return;
-
-            if (ind.type === 'ema' || ind.type === 'sma') {
-                const data = def.calculate(candles, ind.settings);
-                if (!this.emaSeries[ind.id] && this.chart) {
-                    this.emaSeries[ind.id] = this.chart.addLineSeries({
-                        color: ind.settings.color || '#3b82f6',
-                        lineWidth: ind.settings.width || 2,
-                        priceLineVisible: false,
-                        lastValueVisible: false,
-                        crosshairMarkerVisible: false
-                    });
+            if (!ind || !ind.visible) return;
+            const def = registry.definitions[ind.type];
+            if (!def || typeof def.calculate !== 'function') return;
+            const settings = Object.assign({}, def.defaultSettings || {}, ind.settings || {});
+            const id = ind.id || ind.type;
+            try {
+                if (ind.type === 'ema' || ind.type === 'sma') {
+                    wanted.add(id);
+                    ensureLine(id, settings).setData(def.calculate(bars, settings) || []);
+                } else if (ind.type === 'vwap') {
+                    const result = def.calculate(bars);
+                    if (!result) return;
+                    wanted.add(id);
+                    ensureLine(id, settings).setData(result.vwap || []);
+                    if (settings.showBands !== false) {
+                        wanted.add(id + ':upper1');
+                        ensureLine(id + ':upper1', { color: 'rgba(234,179,8,0.35)', width: 1 }).setData(result.upper1 || []);
+                        wanted.add(id + ':lower1');
+                        ensureLine(id + ':lower1', { color: 'rgba(234,179,8,0.35)', width: 1 }).setData(result.lower1 || []);
+                    }
+                } else if (ind.type === 'bollinger') {
+                    const result = def.calculate(bars, settings);
+                    if (!result) return;
+                    wanted.add(id);
+                    ensureLine(id, settings).setData(result.middle || []);
+                    wanted.add(id + ':upper');
+                    ensureLine(id + ':upper', { color: 'rgba(168,85,247,0.5)', width: 1 }).setData(result.upper || []);
+                    wanted.add(id + ':lower');
+                    ensureLine(id + ':lower', { color: 'rgba(168,85,247,0.5)', width: 1 }).setData(result.lower || []);
                 }
-                if (this.emaSeries[ind.id]) {
-                    this.emaSeries[ind.id].setData(data || []);
-                }
+                // Oscillators (rsi/macd/atr/adx), pivots and ORB are rendered
+                // elsewhere (header telemetry / strategy overlays) until a
+                // dedicated sub-pane implementation lands.
+            } catch (e) {
+                console.warn('[ChartController.renderActiveIndicators] failed for', ind.type, e);
             }
         });
+
+        Object.keys(this.indicatorSeries).forEach(key => {
+            if (wanted.has(key)) return;
+            try { this.chart.removeSeries(this.indicatorSeries[key]); } catch (e) {}
+            delete this.indicatorSeries[key];
+        });
+    }
+
+    // Backwards-compatible alias.
+    updateIndicators(candles) {
+        this.renderActiveIndicators(candles);
     }
 
     showLoading(message = 'Loading chart data...') {

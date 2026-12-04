@@ -6,7 +6,8 @@ from core.portfolio import (
     add_dividend, apply_corp_action, get_dividend_records,
     get_watchlist, add_to_watchlist, remove_from_watchlist
 )
-from core.data_fetcher import get_live_price
+from core.data_fetcher import get_live_price, SECTOR_MAP
+from core import upstox_data
 from core.auth import verify_api_key
 
 router = APIRouter(prefix="/api", tags=["portfolio"])
@@ -51,6 +52,46 @@ class PortfolioSummary(BaseModel):
 class PortfolioResponse(BaseModel):
     holdings: List[Dict[str, Any]]
     summary: PortfolioSummary
+
+
+def _enrich_holdings():
+    holdings = get_portfolio()
+    quotes = upstox_data.get_quotes([holding["symbol"] for holding in holdings])
+    rows = []
+    for holding in holdings:
+        symbol = holding["symbol"]
+        quantity = holding["quantity"]
+        cost = quantity * holding["buyPrice"]
+        quote = quotes.get(symbol)
+        price = quote["price"] if quote and quote["price"] > 0 else None
+        value = round(price * quantity, 2) if price is not None else None
+        pnl = round(value - cost, 2) if value is not None else None
+        rows.append({
+            **holding,
+            "name": symbol.removesuffix(".NS").removesuffix(".BO"),
+            "sector": SECTOR_MAP.get(symbol, "Others"),
+            "currentPrice": price,
+            "invested": round(cost, 2),
+            "currentValue": value,
+            "pnl": pnl,
+            "pnlPercent": round(pnl / cost * 100, 2) if pnl is not None and cost else None,
+            "returnPercent": round(pnl / cost * 100, 2) if pnl is not None and cost else None,
+            "dayChange": round(quote["change"] * quantity, 2) if price is not None else None,
+            "dayChangePnl": round(quote["change"] * quantity, 2) if price is not None else None,
+            "dayChangePercent": quote["changePercent"] if price is not None else None,
+        })
+
+    priced = [row for row in rows if row["currentValue"] is not None]
+    total_invested = sum(row["invested"] for row in priced)
+    total_value = sum(row["currentValue"] for row in priced)
+    pnl = total_value - total_invested
+    return {"holdings": rows, "summary": {
+        "totalValue": round(total_value, 2),
+        "totalInvested": round(total_invested, 2),
+        "totalPnl": round(pnl, 2),
+        "totalDayPnl": round(sum(row["dayChange"] for row in priced), 2),
+        "totalReturn": round(pnl / total_invested * 100, 2) if total_invested else 0,
+    }}
 
 
 @router.get(

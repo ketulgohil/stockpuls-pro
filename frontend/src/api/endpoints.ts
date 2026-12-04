@@ -4,7 +4,7 @@
  */
 
 import { z } from 'zod';
-import { createQueryOptions, createQueryOptionsWithSelect, createMutationOptions } from './client';
+import { api, createQueryOptions, createQueryOptionsWithSelect, createMutationOptions } from './client';
 
 // ============================================================================
 // Schema Definitions (Zod for runtime validation + TypeScript inference)
@@ -465,7 +465,10 @@ export const queries = {
   heatmap: (index: string) => createQueryOptions<HeatmapData>(queryKeys.heatmap(index), `/advanced/heatmap`),
 
   // Calculators
-  calculator: (input: CalculatorInput) => createQueryOptions<CalculatorResult>(queryKeys.calculator(input), '/calculators', { method: 'POST', body: JSON.stringify(input) }),
+  calculator: (input: CalculatorInput) => ({
+    queryKey: queryKeys.calculator(input),
+    queryFn: () => api.post<CalculatorResult>('/calculators', input),
+  }),
 } as const;
 
 // ============================================================================

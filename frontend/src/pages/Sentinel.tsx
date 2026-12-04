@@ -1,6 +1,10 @@
+import { Link, useSearchParams } from 'react-router-dom';
+import { FeedEntry, FeedStatus, FeedTime, formatFeedTime } from '@/features/feeds/FeedEntry';
+import '@/features/feeds/feeds.css';
+import { Tabs, TabList, TabTrigger } from '@/components/ui/tabs';
 
-import { useState, useCallback, useMemo, useEffect } from 'react';
-import { ShieldAlert, AlertTriangle, Zap, Search, X, Loader2, Eye, Clock, Activity, Trash2, ChevronDown, ChevronUp, Check } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { ShieldAlert, AlertTriangle, Zap, Search, X, Eye, Clock, Activity, Trash2, ChevronDown, ChevronUp, Check } from 'lucide-react';
 import type { BadgeProps } from '@/components/ui/badge';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -298,77 +302,54 @@ const MOCK_ALERTS: Alert[] = [
   },
 ];
 
-const formatTime = (timestamp: string): string => {
-  const date = new Date(timestamp);
-  return date.toLocaleTimeString('en-IN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-};
-
-const formatDateTime = (timestamp: string): string => {
-  const date = new Date(timestamp);
-  return date.toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-};
+const investigations = [...MOCK_INVESTIGATIONS].sort((a, b) => b.triggeredAt.localeCompare(a.triggeredAt) || a.id.localeCompare(b.id));
+const triggers = MOCK_TRIGGERS;
+const alerts = [...MOCK_ALERTS].sort((a, b) => b.triggeredAt.localeCompare(a.triggeredAt) || a.id.localeCompare(b.id));
 
 export function Sentinel() {
+  const [params, setParams] = useSearchParams();
+  const requestedId = params.get('investigation');
   const [activeTab, setActiveTab] = useState<'investigations' | 'triggers' | 'alerts'>('investigations');
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [investigations, setInvestigations] = useState<Investigation[]>([]);
-  const [triggers, setTriggers] = useState<RoutineTrigger[]>([]);
-  const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [dismissedAlertIds, setDismissedAlertIds] = useState<Set<string>>(new Set());
-  const [acknowledgedAlertIds, setAcknowledgedAlertIds] = useState<Set<string>>(new Set());
+  const [dismissedAlertIds, setDismissedAlertIds] = useState(() => new Set(alerts.filter(alert => alert.dismissed).map(alert => alert.id)));
+  const [acknowledgedAlertIds, setAcknowledgedAlertIds] = useState(() => new Set(alerts.filter(alert => alert.acknowledged).map(alert => alert.id)));
   const [expandedInvestigation, setExpandedInvestigation] = useState<string | null>(null);
+  const currentTab = requestedId ? 'investigations' : activeTab;
+  const currentInvestigation = requestedId ?? expandedInvestigation;
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      setInvestigations(MOCK_INVESTIGATIONS);
-      setTriggers(MOCK_TRIGGERS);
-      setAlerts(MOCK_ALERTS);
-      setDismissedAlertIds(new Set(MOCK_ALERTS.filter(a => a.dismissed).map(a => a.id)));
-      setAcknowledgedAlertIds(new Set(MOCK_ALERTS.filter(a => a.acknowledged).map(a => a.id)));
-    } catch {
-      setError('Failed to load Sentinel data. Please try again.');
-      setInvestigations([]);
-      setTriggers([]);
-      setAlerts([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  function resetSamples() {
+    setDismissedAlertIds(new Set(alerts.filter(alert => alert.dismissed).map(alert => alert.id)));
+    setAcknowledgedAlertIds(new Set(alerts.filter(alert => alert.acknowledged).map(alert => alert.id)));
+  }
 
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+  function handleAcknowledgeAlert(alertId: string) {
+    setAcknowledgedAlertIds(previous => new Set([...previous, alertId]));
+  }
 
-  const handleDismissAlert = useCallback((alertId: string) => {
-    setDismissedAlertIds(prev => new Set([...prev, alertId]));
-  }, []);
+  function handleDismissAlert(alertId: string) {
+    const index = visibleAlerts.findIndex(alert => alert.id === alertId);
+    const neighbor = visibleAlerts[index + 1] ?? visibleAlerts[index - 1];
+    const focusTarget = neighbor ? document.getElementById(`dismiss-${neighbor.id}`) : document.getElementById('tab-alerts');
+    focusTarget?.focus({ preventScroll: true });
+    setDismissedAlertIds(previous => new Set([...previous, alertId]));
+  }
 
-  const handleAcknowledgeAlert = useCallback((alertId: string) => {
-    setAcknowledgedAlertIds(prev => new Set([...prev, alertId]));
-  }, []);
+  function selectTab(tab: string) {
+    setActiveTab(tab as typeof activeTab);
+    if (requestedId) setParams(previous => {
+      const next = new URLSearchParams(previous);
+      next.delete('investigation');
+      return next;
+    }, { replace: true });
+  }
 
-  const handleToggleInvestigation = useCallback((invId: string) => {
-    setExpandedInvestigation(prev => prev === invId ? null : invId);
-  }, []);
+  function handleToggleInvestigation(id: string) {
+    setExpandedInvestigation(currentInvestigation === id ? null : id);
+    selectTab('investigations');
+  }
 
   const visibleAlerts = useMemo(() =>
     alerts.filter(a => !dismissedAlertIds.has(a.id))
-  , [alerts, dismissedAlertIds]);
+  , [dismissedAlertIds]);
 
   const unacknowledgedCount = visibleAlerts.filter(a => !acknowledgedAlertIds.has(a.id)).length;
   const activeInvestigations = investigations.filter(i => i.status === 'active' || i.status === 'monitoring').length;
@@ -381,7 +362,7 @@ export function Sentinel() {
   ] as const;
 
   return (
-    <div className="space-y-lg md:space-y-xl">
+    <div className="feed-workspace space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
         <div>
@@ -390,17 +371,12 @@ export function Sentinel() {
             Sentinel AI Desk
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Autonomous market anomaly investigator, sweep detection, order-book imbalance tracker, and risk sentry
+            Sample investigations, trigger schedules, and alerts. Acknowledgments and dismissals apply to this preview.
           </p>
         </div>
         <div className="flex items-center gap-sm">
-          <Badge variant="info" className="text-xs">
-            AI AUTONOMOUS
-          </Badge>
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
-            <Loader2 className={cn('h-4 w-4', isLoading && 'animate-spin')} />
-            Refresh
-          </Button>
+          <FeedStatus variant="info">Sample Sentinel feed</FeedStatus>
+          <Button variant="outline" size="sm" onClick={resetSamples}>Reset sample alerts</Button>
         </div>
       </div>
 
@@ -420,186 +396,64 @@ export function Sentinel() {
               <span className="text-sm text-muted-foreground">Unacknowledged Alerts</span>
               <Badge variant={unacknowledgedCount > 0 ? 'warning' : 'success'} dot className="text-sm font-mono">{unacknowledgedCount}</Badge>
             </div>
-            <div className="flex items-center gap-sm ml-auto">
-              <span className="text-xs text-muted-foreground font-mono">Last update: {formatTime(new Date().toISOString())}</span>
-              <Activity className="h-3 w-3 text-bullish animate-pulse" aria-hidden="true" />
-            </div>
           </div>
         </CardBody>
       </Card>
 
-      {/* Tab Navigation */}
-      <Card className="card-dashboard">
-        <CardBody className="p-0">
-          <div className="flex border-b border-border" role="tablist" aria-label="Sentinel sections">
-            {tabs.map((tab) => (
-              <Button
-                key={tab.id}
-                variant={activeTab === tab.id ? 'primary' : 'ghost'}
-                size="sm"
-                onClick={() => setActiveTab(tab.id)}
-                className="rounded-none border-0 hover:bg-muted/50 transition-colors relative"
-                role="tab"
-                aria-selected={activeTab === tab.id}
-                aria-controls={`panel-${tab.id}`}
-              >
-                <tab.icon className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden sm:inline">{tab.label}</span>
-                {tab.count > 0 && (
-                  <Badge
-                    variant={activeTab === tab.id ? 'warning' : 'destructive'}
-                    size="sm"
-                    className="ml-1.5 -mt-0.5"
-                  >
-                    {tab.count}
-                  </Badge>
-                )}
-              </Button>
-            ))}
-          </div>
-        </CardBody>
-      </Card>
-
-      {/* Tab Panels */}
-      {error ? (
-        <Card className="card-dashboard">
-          <CardBody className="p-lg flex flex-col items-center justify-center py-12 text-center">
-            <div className="text-destructive mb-sm" role="alert">
-              <svg className="h-10 w-10 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-              </svg>
-            </div>
-            <p className="text-foreground mb-md">{error}</p>
-            <Button variant="outline" size="sm" onClick={fetchData}>Retry</Button>
-          </CardBody>
-        </Card>
-      ) : isLoading ? (
-        <Card className="card-dashboard">
-          <CardBody className="p-lg">
-            <div className="space-y-md" role="status" aria-label="Loading Sentinel data">
-              {[...Array(3)].map((_, i) => (
-                <div key={i} className="p-lg border border-border/50 rounded-lg animate-pulse space-y-sm">
-                  <div className="flex items-center justify-between">
-                    <div className="h-5 w-48 skeleton rounded" />
-                    <div className="h-6 w-24 skeleton rounded-full" />
-                  </div>
-                  <div className="h-4 w-3/4 skeleton rounded" />
-                  <div className="h-4 w-1/2 skeleton rounded" />
-                </div>
-              ))}
-            </div>
-          </CardBody>
-        </Card>
-      ) : (
-        <>
+      <Tabs value={currentTab} onValueChange={selectTab} className="space-y-3">
+        <TabList className="w-full" aria-label="Sentinel sections">
+          {tabs.map(tab => <TabTrigger key={tab.id} value={tab.id} className="rounded-md">
+            <tab.icon className="mr-1 h-4 w-4" aria-hidden="true" />
+            {tab.label}{tab.count > 0 ? ` (${tab.count})` : ''}
+          </TabTrigger>)}
+        </TabList>
           {/* Investigations Panel */}
-          {activeTab === 'investigations' && (
-            <div id="panel-investigations" role="tabpanel" aria-labelledby="investigations-tab" className="space-y-md">
+          {currentTab === 'investigations' && (
+            <div id="panel-investigations" role="tabpanel" aria-labelledby="tab-investigations" className="space-y-md">
               {investigations.length === 0 ? (
                 <Card className="card-dashboard">
                   <CardBody className="p-lg flex flex-col items-center justify-center py-12 text-center">
                     <Search className="h-12 w-12 text-muted-foreground/50 mb-md" aria-hidden="true" />
                     <p className="text-muted-foreground">No active investigations</p>
-                    <p className="text-xs text-muted-foreground/70 mt-xs">All clear — Sentinel is monitoring</p>
+                    <p className="text-xs text-muted-foreground/70 mt-xs">No investigations in this sample</p>
                   </CardBody>
                 </Card>
               ) : (
-                investigations.map((inv) => {
+                investigations.map(inv => {
                   const statusStyle = STATUS_STYLES[inv.status];
                   const severityStyle = SEVERITY_STYLES[inv.severity];
-                  const isExpanded = expandedInvestigation === inv.id;
-
-                  return (
-                    <Card
-                      key={inv.id}
-                      className={cn('card-dashboard transition-all duration-base', isExpanded && 'ring-1 ring-primary/30')}
-                    >
-                      <CardHeader className="p-0 pb-lg px-lg">
-                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-md">
-                          <div className="flex items-center gap-md">
-                            <div className={cn('w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0', `bg-${severityStyle.badge}/10`)}>
-                              <severityStyle.icon className={cn('h-5 w-5', severityStyle.color)} aria-hidden="true" />
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-sm flex-wrap">
-                                <span className="font-semibold text-foreground font-mono text-lg">{inv.symbol}</span>
-                                <Badge variant={statusStyle.badge} size="sm" dot>{statusStyle.label}</Badge>
-                                <Badge variant={severityStyle.badge} size="sm">{inv.severity.toUpperCase()}</Badge>
-                                {inv.tags.map(tag => (
-                                  <Badge key={tag} variant="default" size="sm" className="text-[10px]">{tag}</Badge>
-                                ))}
-                              </div>
-                              <h3 className="text-base font-medium text-foreground mt-sm">{inv.title}</h3>
-                            </div>
-                          </div>
-                          <div className="flex flex-col items-end sm:items-end gap-xs text-right">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => handleToggleInvestigation(inv.id)}
-                              aria-expanded={isExpanded}
-                              aria-controls={`inv-details-${inv.id}`}
-                            >
-                              {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                            </Button>
-                            <span className="text-[10px] text-muted-foreground font-mono">
-                              Updated: {formatTime(inv.updatedAt)}
-                            </span>
-                          </div>
-                        </div>
-                      </CardHeader>
-
-                      <div id={`inv-details-${inv.id}`} className={cn('overflow-hidden transition-all duration-base', isExpanded ? 'max-h-96 opacity-100' : 'max-h-0 opacity-0')}>
-                        <CardBody className="p-0 px-lg pb-lg space-y-md border-t border-border/50">
-                          <p className="text-sm text-muted-foreground leading-relaxed">{inv.description}</p>
-
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-md pt-sm border-t border-border/50">
-                            <div>
-                              <p className="text-[11px] text-muted-foreground uppercase tracking-wide">Confidence</p>
-                              <p className="font-mono font-semibold text-foreground">{inv.metrics.confidence}%</p>
-                            </div>
-                            <div>
-                              <p className="text-[11px] text-muted-foreground uppercase tracking-wide">Anomaly Score</p>
-                              <p className="font-mono font-semibold text-foreground">{inv.metrics.anomalyScore}</p>
-                            </div>
-                            <div>
-                              <p className="text-[11px] text-muted-foreground uppercase tracking-wide">Volume Spike</p>
-                              <p className="font-mono font-semibold text-bullish">{inv.metrics.volumeSpike}%</p>
-                            </div>
-                            <div>
-                              <p className="text-[11px] text-muted-foreground uppercase tracking-wide">Price Impact</p>
-                              <p className={cn('font-mono font-semibold', inv.metrics.priceImpact >= 0 ? 'text-bullish' : 'text-bearish')}>
-                                {inv.metrics.priceImpact >= 0 ? '+' : ''}{inv.metrics.priceImpact.toFixed(2)}%
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-sm pt-sm">
-                            <Button variant="outline" size="sm" asChild>
-                              <a href={`/chart?symbol=${inv.symbol}`}>
-                                <Eye className="h-3.5 w-3.5 mr-1" />
-                                View Chart
-                              </a>
-                            </Button>
-                            <Button variant="ghost" size="sm" asChild>
-                              <a href={`/analysis?investigation=${inv.id}`}>
-                                <Search className="h-3.5 w-3.5 mr-1" />
-                                Deep Dive
-                              </a>
-                            </Button>
-                                                      </div>
-                        </CardBody>
-                      </div>
-                    </Card>
-                  );
+                  const isExpanded = currentInvestigation === inv.id;
+                  return <FeedEntry key={inv.id} instrument={inv.symbol} title={inv.title} reason={inv.description}
+                    metadata={<><span>Sample triggered <FeedTime value={inv.triggeredAt} /></span>
+                      <span>Sample updated <FeedTime value={inv.updatedAt} /></span></>}
+                    status={<><FeedStatus variant={statusStyle.badge}>{statusStyle.label}</FeedStatus>
+                      <FeedStatus variant={severityStyle.badge}>{inv.severity}</FeedStatus></>}
+                    actions={<>
+                      <Button variant="outline" size="sm" aria-expanded={isExpanded} aria-controls={`inv-details-${inv.id}`}
+                        onClick={() => handleToggleInvestigation(inv.id)}>
+                        {isExpanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+                        {isExpanded ? 'Hide metrics' : 'Show metrics'}
+                      </Button>
+                      <Button variant="ghost" size="sm" asChild><Link to={`/chart?symbol=${inv.symbol}`}><Eye aria-hidden="true" /> View chart</Link></Button>
+                    </>}>
+                    <div id={`inv-details-${inv.id}`} hidden={!isExpanded} className="border-t border-border pt-2">
+                      <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                        <div><dt className="text-muted-foreground">Sample confidence</dt><dd>{inv.metrics.confidence}%</dd></div>
+                        <div><dt className="text-muted-foreground">Anomaly score</dt><dd>{inv.metrics.anomalyScore}</dd></div>
+                        <div><dt className="text-muted-foreground">Volume spike</dt><dd>{inv.metrics.volumeSpike}%</dd></div>
+                        <div><dt className="text-muted-foreground">Price impact</dt><dd>{inv.metrics.priceImpact.toFixed(2)}%</dd></div>
+                      </dl>
+                      <div className="mt-2 flex flex-wrap gap-1">{inv.tags.map(tag => <FeedStatus key={tag}>{tag}</FeedStatus>)}</div>
+                    </div>
+                  </FeedEntry>;
                 })
               )}
             </div>
           )}
 
           {/* Routine Triggers Panel */}
-          {activeTab === 'triggers' && (
-            <div id="panel-triggers" role="tabpanel" aria-labelledby="triggers-tab" className="space-y-md">
+          {currentTab === 'triggers' && (
+            <div id="panel-triggers" role="tabpanel" aria-labelledby="tab-triggers" className="space-y-md">
               <Card className="card-dashboard">
                 <CardHeader className="p-0 pb-lg px-lg">
                   <CardTitle className="text-base font-semibold flex items-center gap-sm">
@@ -637,11 +491,11 @@ export function Sentinel() {
                               </div>
                               <div className="flex items-center gap-sm text-xs">
                                 <span className="text-muted-foreground">Last:</span>
-                                <span className="font-mono text-foreground">{trigger.lastFired ? formatTime(trigger.lastFired) : 'Never'}</span>
+                                <span className="font-mono text-foreground">{trigger.lastFired ? formatFeedTime(trigger.lastFired) : 'Never'}</span>
                               </div>
                               <div className="flex items-center gap-sm text-xs">
                                 <span className="text-muted-foreground">Next:</span>
-                                <span className="font-mono text-foreground">{formatTime(trigger.nextRun)}</span>
+                                <span className="font-mono text-foreground">{formatFeedTime(trigger.nextRun)}</span>
                               </div>
                               <div className="flex items-center gap-sm text-xs">
                                 <span className="text-muted-foreground">Fired:</span>
@@ -662,14 +516,14 @@ export function Sentinel() {
           )}
 
           {/* Alert Feed Panel */}
-          {activeTab === 'alerts' && (
-            <div id="panel-alerts" role="tabpanel" aria-labelledby="alerts-tab" className="space-y-md">
+          {currentTab === 'alerts' && (
+            <div id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts" className="space-y-md">
               {visibleAlerts.length === 0 ? (
                 <Card className="card-dashboard">
                   <CardBody className="p-lg flex flex-col items-center justify-center py-12 text-center">
                     <AlertTriangle className="h-12 w-12 text-muted-foreground/50 mb-md" aria-hidden="true" />
                     <p className="text-muted-foreground">No active alerts</p>
-                    <p className="text-xs text-muted-foreground/70 mt-xs">All caught up — Sentinel is watching</p>
+                    <p className="text-xs text-muted-foreground/70 mt-xs">Reset the sample to restore dismissed alerts.</p>
                   </CardBody>
                 </Card>
               ) : (
@@ -679,82 +533,30 @@ export function Sentinel() {
                       <AlertTriangle className="h-4 w-4 text-warning" />
                       Alert Feed ({visibleAlerts.length})
                     </CardTitle>
-                    {unacknowledgedCount > 0 && (
-                      <Button variant="outline" size="sm" onClick={() =>
-                        visibleAlerts.forEach(a => handleAcknowledgeAlert(a.id))
-                      }>
-                        Acknowledge All
-                      </Button>
-                    )}
+                    <Button variant="outline" size="sm" aria-disabled={unacknowledgedCount === 0} onClick={() => {
+                      if (unacknowledgedCount) setAcknowledgedAlertIds(previous => new Set([...previous, ...visibleAlerts.map(alert => alert.id)]));
+                    }}>Acknowledge all</Button>
                   </CardHeader>
                   <CardBody className="p-0 max-h-[600px] overflow-y-auto">
-                    <div className="divide-y divide-border/50">
-                      {visibleAlerts.map((alert) => {
+                    <div className="space-y-2">
+                      {visibleAlerts.map(alert => {
                         const severityStyle = SEVERITY_STYLES[alert.severity];
-                        const isAcknowledged = acknowledgedAlertIds.has(alert.id);
-
-                        return (
-                          <div
-                            key={alert.id}
-                            className={cn('p-lg hover:bg-muted/30 transition-colors', isAcknowledged && 'opacity-60')}
-                          >
-                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-md">
-                              <div className="flex items-start gap-md flex-1 min-w-0">
-                                <div className={cn('w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5', `bg-${severityStyle.badge}/10`)}>
-                                  <severityStyle.icon className={cn('h-5 w-5', severityStyle.color)} aria-hidden="true" />
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-sm flex-wrap">
-                                    <span className="font-semibold text-foreground truncate">{alert.title}</span>
-                                    <Badge variant={severityStyle.badge} size="sm" dot>{alert.severity.toUpperCase()}</Badge>
-                                    {alert.symbol && (
-                                      <Badge variant="default" size="sm" className="font-mono">{alert.symbol}</Badge>
-                                    )}
-                                    {!isAcknowledged && (
-                                      <Badge variant="warning" size="sm" className="text-[10px]">NEW</Badge>
-                                    )}
-                                  </div>
-                                  <p className="text-sm text-muted-foreground mt-sm leading-relaxed">{alert.message}</p>
-                                  <div className="flex items-center gap-md mt-sm text-xs text-muted-foreground">
-                                    <span className="font-mono">{formatDateTime(alert.triggeredAt)}</span>
-                                    {alert.investigationId && (
-                                      <span className="flex items-center gap-1">
-                                        <Search className="h-3 w-3" aria-hidden="true" />
-                                        <Button variant="ghost" size="sm" className="p-0 h-auto text-xs text-info hover:text-info/80" asChild>
-                                          <a href={`/sentinel?investigation=${alert.investigationId}`}>
-                                            {alert.investigationId}
-                                          </a>
-                                        </Button>
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-sm sm:flex-row flex-wrap">
-                                {!isAcknowledged && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => handleAcknowledgeAlert(alert.id)}
-                                    className="whitespace-nowrap"
-                                  >
-                                    <Check className="h-3.5 w-3.5 mr-1" />
-                                    Acknowledge
-                                  </Button>
-                                )}
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  onClick={() => handleDismissAlert(alert.id)}
-                                  aria-label="Dismiss alert"
-                                  className="text-muted-foreground hover:text-destructive"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-                        );
+                        const acknowledged = acknowledgedAlertIds.has(alert.id);
+                        return <FeedEntry key={alert.id} instrument={alert.symbol ?? undefined} title={alert.title} reason={alert.message}
+                          metadata={<><span>Sample triggered</span><FeedTime value={alert.triggeredAt} /></>}
+                          status={<><FeedStatus variant={severityStyle.badge}>{alert.severity}</FeedStatus>
+                            <FeedStatus variant={acknowledged ? 'default' : 'warning'}>{acknowledged ? 'Acknowledged' : 'Unacknowledged'}</FeedStatus></>}
+                          actions={<>
+                            <Button variant="outline" size="sm" aria-disabled={acknowledged} onClick={() => { if (!acknowledged) handleAcknowledgeAlert(alert.id); }}>
+                              <Check aria-hidden="true" /> {acknowledged ? 'Acknowledged' : 'Acknowledge'}
+                            </Button>
+                            {alert.investigationId && <Button variant="ghost" size="sm" asChild>
+                              <Link to={`/sentinel?investigation=${alert.investigationId}`}>Open investigation</Link>
+                            </Button>}
+                            <Button id={`dismiss-${alert.id}`} variant="ghost" size="sm" aria-label={`Dismiss ${alert.symbol ?? 'sample'} alert`}
+                              onClick={() => handleDismissAlert(alert.id)}><Trash2 aria-hidden="true" /> Dismiss</Button>
+                          </>}
+                        />;
                       })}
                     </div>
                   </CardBody>
@@ -762,8 +564,7 @@ export function Sentinel() {
               )}
             </div>
           )}
-        </>
-      )}
+      </Tabs>
     </div>
   );
 }

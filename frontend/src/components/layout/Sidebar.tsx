@@ -12,11 +12,13 @@ import { memo, useCallback } from 'react';
 
 interface SidebarProps {
   isMobile?: boolean;
+  collapsed?: boolean;
+  onToggle?: () => void;
   onClose?: () => void;
   onOpenSettings?: () => void;
 }
 
-const collapseTransitions = 'transition-all duration-base ease-out';
+const collapseTransitions = 'transition-[width,padding] duration-base ease-out';
 
 // Memoized NavItem component
 interface NavItemProps {
@@ -235,15 +237,16 @@ const Category = memo(function Category({
 
 Category.displayName = 'Category';
 
-export function Sidebar({ isMobile = false, onClose, onOpenSettings }: SidebarProps) {
+export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpenSettings }: SidebarProps) {
   const location = useLocation();
   const {
-    sidebarCollapsed,
+    sidebarCollapsed: storedCollapse,
     setSidebarCollapsed,
     density,
     wsStatus,
     wsLatency,
   } = useAppStore();
+  const sidebarCollapsed = collapsed ?? storedCollapse;
 
   const isActive = useCallback((path: string) => {
     return location.pathname === path || (path !== '/' && location.pathname.startsWith(path + '/'));
@@ -277,11 +280,7 @@ export function Sidebar({ isMobile = false, onClose, onOpenSettings }: SidebarPr
   if (isMobile) {
     return (
       <aside
-        className={cn(
-          'fixed inset-y-0 left-0 z-[var(--z-modal)] w-72 bg-background border-r border-border',
-          'transform transition-transform duration-base ease-out',
-          onClose ? 'translate-x-0' : '-translate-x-full',
-        )}
+        className="h-full w-full border-r border-border bg-background"
         role="navigation"
         aria-label="Main navigation"
       >
@@ -353,7 +352,7 @@ export function Sidebar({ isMobile = false, onClose, onOpenSettings }: SidebarPr
     <aside
       className={cn(
         'fixed inset-y-0 left-0 z-[var(--z-sticky)] bg-background border-r border-border',
-        'flex flex-col transition-all duration-base ease-out',
+        'flex flex-col transition-[width] duration-base ease-out',
         sidebarCollapsed ? 'w-16' : 'w-64',
       )}
       role="navigation"
@@ -373,7 +372,7 @@ export function Sidebar({ isMobile = false, onClose, onOpenSettings }: SidebarPr
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            onClick={onToggle ?? (() => setSidebarCollapsed(!sidebarCollapsed))}
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             className={cn('flex-shrink-0', collapseTransitions)}
           >

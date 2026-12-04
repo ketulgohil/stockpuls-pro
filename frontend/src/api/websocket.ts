@@ -198,7 +198,19 @@ class WebSocketManager {
         timeframe: subscription.message.timeframe,
         channel: subscription.message.channel,
       };
-      this.send(unsubscribeMsg);
+      // A subscription queued before the socket opened was never sent, so drop it
+      // from the pending queue instead of sending a redundant unsubscribe frame.
+      const pendingIndex = this.pendingSubscriptions.findIndex(
+        (pending) =>
+          pending.symbol === subscription.message.symbol &&
+          pending.timeframe === subscription.message.timeframe &&
+          pending.channel === subscription.message.channel
+      );
+      if (pendingIndex >= 0) {
+        this.pendingSubscriptions.splice(pendingIndex, 1);
+      } else if (this.ws?.readyState === WebSocket.OPEN) {
+        this.send(unsubscribeMsg);
+      }
       this.subscriptions.delete(id);
     }
   }

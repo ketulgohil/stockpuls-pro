@@ -24,7 +24,7 @@ import re
 import threading
 import time
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -293,6 +293,18 @@ def _quote_to_legacy(symbol: str, quote: dict) -> dict:
     change_pct = quote.get("change_percent")
     if change_pct is None:
         change_pct = round((change / prev) * 100, 2) if prev else 0.0
+    # Equity prices belong to the last trade, which can precede the quote snapshot.
+    event_time = quote.get("last_trade_time")
+    if event_time in (None, "", "0", 0) and "_INDEX" in str(quote.get("instrument_key", "")):
+        event_time = quote.get("timestamp")
+    try:
+        if str(event_time).isdigit() and int(event_time) > 0:
+            event_time = datetime.fromtimestamp(int(event_time) / 1000, timezone.utc)
+        else:
+            event_time = datetime.fromisoformat(str(event_time))
+        trade_timestamp = event_time.isoformat() if event_time.utcoffset() is not None else None
+    except (ValueError, OverflowError, OSError):
+        trade_timestamp = None
     return {
         "symbol": symbol,
         "price": round(last, 2),
@@ -305,6 +317,7 @@ def _quote_to_legacy(symbol: str, quote: dict) -> dict:
         "changePercent": round(float(change_pct or 0.0), 2),
         "vwap": round(float(quote.get("vwap") or 0.0), 2),
         "timestamp": quote.get("timestamp", ""),
+        "tradeTimestamp": trade_timestamp,
     }
 
 
@@ -318,7 +331,7 @@ def get_quotes(symbols: List[str]) -> Dict[str, dict]:
     result: Dict[str, dict] = {}
     for sym in symbols:
         clean = canonical_symbol(sym)
-        quote = quotes.get(sym) or quotes.get(clean)
+        quote = quotes.get(sym) or (None if sym.upper().endswith(".BO") else quotes.get(clean))
         if quote:
             result[sym] = _quote_to_legacy(sym, quote)
     return result

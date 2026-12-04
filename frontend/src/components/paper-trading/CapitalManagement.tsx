@@ -7,6 +7,7 @@ import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { usePaperTradingStore } from '@/stores/usePaperTradingStore';
 import { Plus, Minus, RotateCcw, Shield, Target, AlertTriangle, Wallet } from 'lucide-react';
 import { cn, formatCurrency, formatPercent } from '@/components/ui/cn';
@@ -40,6 +41,7 @@ export function CapitalManagement() {
   const [showWithdrawModal, setShowWithdrawModal] = React.useState(false);
   const [modalAmount, setModalAmount] = React.useState('');
   const [isEditing, setIsEditing] = React.useState(false);
+  const [showResetDialog, setShowResetDialog] = React.useState(false);
 
   const form = useForm<CapitalFormData>({
     resolver: zodResolver(capitalSchema),
@@ -80,9 +82,7 @@ export function CapitalManagement() {
   };
 
   const handleReset = () => {
-    if (confirm('Reset account to initial capital? This will clear all positions, orders, trades, and journal entries.')) {
-      resetAccount();
-    }
+    setShowResetDialog(true);
   };
 
   return (
@@ -167,7 +167,7 @@ export function CapitalManagement() {
           <div className="h-3 bg-muted rounded-full overflow-hidden">
             <div
               className={cn(
-                'h-full rounded-full transition-all duration-base',
+                'h-full rounded-full transition-[width] duration-base',
                 marginUsedPct > 80 ? 'bg-destructive' : marginUsedPct > 50 ? 'bg-warning' : 'bg-bullish'
               )}
               style={{ width: `${Math.min(marginUsedPct, 100)}%` }}
@@ -430,6 +430,18 @@ export function CapitalManagement() {
           </div>
         )}
       </CardBody>
+      <ConfirmDialog
+        open={showResetDialog}
+        title="Reset paper trading account?"
+        description="This clears all positions, orders, trades, journal entries and the equity curve, then restores the account to its initial capital."
+        confirmLabel="Reset account"
+        destructive
+        onConfirm={() => {
+          resetAccount();
+          setShowResetDialog(false);
+        }}
+        onCancel={() => setShowResetDialog(false)}
+      />
     </Card>
   );
 }

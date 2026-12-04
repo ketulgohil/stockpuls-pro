@@ -1,0 +1,46 @@
+.trading-workspace {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.trading-workspace :is(input:not([type="checkbox"]), select) {
+  border-color: var(--color-control-outline);
+}
+
+.trading-workspace :is(button, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.trading-workspace [role="tablist"] {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.trading-table {
+  position: relative;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.trading-table table {
+  min-width: max-content;
+}
+
+.trading-table :is(th, td) {
+  white-space: nowrap;
+}
+
+.trading-table :is(th, td):first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background-color: var(--color-card);
+}
+
+@media (width < 640px) {
+  .trading-workspace :is(input:not([type="checkbox"]), select) {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

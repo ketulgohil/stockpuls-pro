@@ -3,7 +3,7 @@
 export const SUB_TAB_MAP: Record<string, string[]> = {
   upstox: ['scanner', 'orb', 'signals', 'paper', 'backtest'],
   traderdesk: ['step-1', 'step-2', 'step-3', 'step-4', 'step-5', 'step-6', 'step-7', 'step-8', 'step-9', 'step-10'],
-  'paper-trading': ['positions', 'orders', 'analytics', 'journal', 'equity', 'capital', 'auto-trade'],
+  'paper-trading': ['positions', 'orders', 'analytics', 'journal', 'equity', 'capital', 'auto-trade', 'experiment'],
 };
 
 export const SUB_TAB_LABELS: Record<string, string> = {
@@ -28,5 +28,6 @@ export const SUB_TAB_LABELS: Record<string, string> = {
   journal: 'Journal',
   equity: 'Equity Curve',
   capital: 'Capital Mgmt',
+  experiment: 'Experiment',
   'auto-trade': 'Auto Trade',
 };

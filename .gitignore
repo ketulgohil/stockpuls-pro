@@ -6,6 +6,8 @@ venv/
 *.db
 *.db-shm
 *.db-wal
+data/experiment/*.jsonl
+data/experiment/*.log
 .DS_Store
 server.log
 data/gemini_config.json

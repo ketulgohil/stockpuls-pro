@@ -2,7 +2,7 @@
 // Caches shell + API GETs for offline/degraded experience
 
 const CACHE_NAME = 'stockpulse-v1';
-const SHELL_CACHE = 'stockpulse-shell-v1';
+const SHELL_CACHE = 'stockpulse-shell-v2';
 const API_CACHE = 'stockpulse-api-v1';
 
 const SHELL_ASSETS = [
@@ -36,6 +36,9 @@ async function activateSW() {
 
 async function fetchWithCache(request) {
   const url = new URL(request.url);
+
+  // Never serve a previous heartbeat, portfolio or journal as current evidence.
+  if (url.pathname.startsWith('/api/experiment/')) return fetch(request);
 
   // API requests - stale while revalidate
   if (url.pathname.startsWith('/api/') || url.hostname !== location.hostname) {

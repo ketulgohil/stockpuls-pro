@@ -7,6 +7,7 @@ import json
 import asyncio
 import time
 from datetime import datetime
+from typing import Optional
 
 from dotenv import load_dotenv
 load_dotenv()  # Load .env BEFORE other modules that read env vars (e.g. upstox_engine)
@@ -41,7 +42,7 @@ from api import (
     correlation, breadth, fundamentals, analysis, alerts, export, ai, gemini, advanced, more, features,
     mutual_funds, block_deals, quarterly_results, screener_strategies, downstox, sentinel, upstox_trading,
     exit, budget, risk, scanner, entry, timemachine, analyst, alerts, broker, institutional, news, dashboard, auth,
-    portfolio_recommendations, paper_trading, gold
+    portfolio_recommendations, paper_trading, gold, experiment
 )
 from core.auth import verify_api_key
 import inngest.fast_api
@@ -236,6 +237,7 @@ app.include_router(upstox_trading.ws_router)
 app.include_router(auth.router)
 app.include_router(portfolio_recommendations.router)
 app.include_router(paper_trading.router)
+app.include_router(experiment.router)
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 

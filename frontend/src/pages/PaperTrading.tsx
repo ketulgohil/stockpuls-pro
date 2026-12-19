@@ -12,6 +12,7 @@ import { TradeJournal } from '@/components/paper-trading/TradeJournal';
 import { EquityCurve } from '@/components/paper-trading/EquityCurve';
 import { CapitalManagement } from '@/components/paper-trading/CapitalManagement';
 import { AutoTradeConfig } from '@/components/paper-trading/AutoTradeConfig';
+import { Experiment } from '@/components/paper-trading/Experiment';
 import { BookOpen, TrendingUp, Activity, PieChart, Settings, Zap } from 'lucide-react';
 
 const PAPER_TRADING_TABS = [
@@ -22,6 +23,7 @@ const PAPER_TRADING_TABS = [
   { id: 'equity', label: 'Equity Curve', icon: TrendingUp },
   { id: 'capital', label: 'Capital Mgmt', icon: Settings },
   { id: 'auto-trade', label: 'Auto Trade', icon: Zap },
+  { id: 'experiment', label: 'Experiment', icon: Activity },
 ] as const;
 
 export function PaperTrading() {
@@ -106,6 +108,9 @@ export function PaperTrading() {
           </TabContent>
           <TabContent value="auto-trade" className="h-full" role="tabpanel">
             <AutoTradeConfig />
+          </TabContent>
+          <TabContent value="experiment" className="h-full overflow-y-auto" role="tabpanel">
+            {activeTab === 'experiment' && <Experiment />}
           </TabContent>
         </div>
       </Tabs>

@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FlaskConical, Inbox, Link2, RefreshCw, Upload } from 'lucide-react';
 import { api, ApiError, request } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { AlertApiAccess } from '@/features/chart/AlertApiAccess';
 
 interface Evidence {
   kind: 'reference' | 'upload';
@@ -93,6 +92,8 @@ function ImportForm({ upload, pending, submit }: {
 }
 
 export default function StrategyLab() {
+  const key = useRef('');
+  const lifetime = useRef<AbortController | null>(null);
   const [history, setHistory] = useState<Source[] | null>(null);
   const [locked, setLocked] = useState(false);
   const [selected, setSelected] = useState('');
@@ -100,24 +101,38 @@ export default function StrategyLab() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  function handleError(reason: unknown) {
+  function config() {
+    const signal = lifetime.current?.signal;
+    return key.current
+      ? { signal, skipAuth: true, headers: { Authorization: `Bearer ${key.current}` } }
+      : { signal };
+  }
+
+  function handleError(reason: unknown, connecting = false) {
     if (reason instanceof ApiError && reason.status === 401) {
+      key.current = '';
+      if (connecting) setError('The StockPulse server rejected this key.');
       setLocked(true);
       setHistory(null);
       setSelected('');
       setMessage('');
     } else {
-      setError(explain(reason));
+      setError(connecting ? 'Could not connect to Strategy Lab. Try again.' : explain(reason));
     }
   }
 
   useEffect(() => {
-    let active = true;
-    api.get<Source[]>(sources).then(
-      rows => { if (active) setHistory(rows); },
-      reason => { if (active) handleError(reason); },
-    ).finally(() => { if (active) setPending(''); });
-    return () => { active = false; };
+    const controller = new AbortController();
+    lifetime.current = controller;
+    const { signal } = controller;
+    api.get<Source[]>(sources, { signal }).then(
+      rows => { if (!signal.aborted) setHistory(rows); },
+      reason => { if (!signal.aborted) handleError(reason); },
+    ).finally(() => { if (!signal.aborted) setPending(''); });
+    return () => {
+      key.current = '';
+      controller.abort();
+    };
   }, []);
 
   async function run(label: string, action: () => Promise<void>) {
@@ -128,14 +143,15 @@ export default function StrategyLab() {
     try {
       await action();
     } catch (reason) {
-      handleError(reason);
+      if (locked) key.current = '';
+      handleError(reason, locked);
     } finally {
       setPending('');
     }
   }
 
   async function refresh() {
-    setHistory(await api.get<Source[]>(sources));
+    setHistory(await api.get<Source[]>(sources, config()));
   }
 
   function update(record: Source) {
@@ -157,8 +173,9 @@ export default function StrategyLab() {
   function submit(input: File | string, reset: () => void) {
     void run('Saving import…', async () => {
       const record = typeof input === 'string'
-        ? await api.post<Source>('/strategy-lab/references', { url: input })
+        ? await api.post<Source>('/strategy-lab/references', { url: input }, config())
         : await request<Source>('/strategy-lab/uploads', {
+          ...config(),
           method: 'POST', params: { filename: input.name }, body: input, timeout: 90000,
         });
       reset();
@@ -169,7 +186,7 @@ export default function StrategyLab() {
   function retry(id: string) {
     void run('Validating video…', async () => {
       try {
-        report(await api.post<Source>(`${sources}/${id}/retry`));
+        report(await api.post<Source>(`${sources}/${id}/retry`, undefined, config()));
       } catch (reason) {
         // A permanent decoder verdict changes retryability even on HTTP 422.
         if (reason instanceof ApiError && [409, 422].includes(reason.status)) {
@@ -184,10 +201,9 @@ export default function StrategyLab() {
   function cleanup() {
     if (!window.confirm('Permanently remove evidence for failed imports last updated at least 30 days ago? History and ready imports are kept.')) return;
     void run('Cleaning up…', async () => {
-      const { count } = await api.post<{ count: number }>('/strategy-lab/cleanup');
+      const { count } = await api.post<{ count: number }>('/strategy-lab/cleanup', undefined, config());
       setMessage(`Failed imports cleaned: ${count}.`);
       setSelected('');
-      setHistory(null);
       await refresh();
     });
   }
@@ -201,8 +217,27 @@ export default function StrategyLab() {
         <p className="text-sm text-muted-foreground">Manual imports for review. Nothing here runs strategies or places trades.</p>
       </header>
       {locked ? (
-        <AlertApiAccess<Source[]> endpoint={sources} ariaLabel="Connect Strategy Lab" submitLabel="Connect Strategy Lab"
-          onConnect={rows => { setHistory(rows); setLocked(false); }} />
+        <Card className="max-w-lg p-5">
+          <form aria-label="Connect Strategy Lab" className="space-y-4" onSubmit={event => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const credential = String(new FormData(form).get('key') ?? '').trim();
+            form.reset();
+            if (!credential || pending) return;
+            void run('Checking key…', async () => {
+              key.current = credential;
+              await refresh();
+              setLocked(false);
+            });
+          }}>
+            <Input name="key" label="StockPulse API key" type="password" autoComplete="off"
+              required pattern=".*\S.*" disabled={!!pending}
+              helperText="This key is used only while Strategy Lab is open. It won’t be saved in this browser." />
+            <Button type="submit" disabled={!!pending}>Connect Strategy Lab</Button>
+            {pending && <p role="status">{pending}</p>}
+            {error && <p role="alert">{error}</p>}
+          </form>
+        </Card>
       ) : (
         <>
           {history && (
@@ -240,16 +275,17 @@ export default function StrategyLab() {
                       {{ ready: 'Ready', failed: 'Failed', cleaned: 'Cleaned' }[row.status]}
                     </span>
                     <Button size="sm" variant="outline" disabled={!!pending} aria-expanded={selected === row.id}
+                      aria-controls={`lab-evidence-${row.id}`}
                       aria-label={`Details for ${row.label}`} onClick={() => {
                         if (selected === row.id) setSelected('');
                         else void run('Loading details…', async () => {
-                          update(await api.get<Source>(`${sources}/${row.id}`));
+                          update(await api.get<Source>(`${sources}/${row.id}`, config()));
                           setSelected(row.id);
                         });
                       }}>Details</Button>
                   </div>
-                  {selected === row.id && (
-                    <div className="space-y-2 rounded-md bg-muted p-4 text-sm">
+                  <div id={`lab-evidence-${row.id}`} hidden={selected !== row.id}>
+                    {selected === row.id && <div className="space-y-2 rounded-md bg-muted p-4 text-sm">
                       <h3 className="font-semibold">Evidence</h3>
                       {row.evidence.length === 0 && <p>Evidence removed by cleanup.</p>}
                       {row.evidence.map(item => (
@@ -260,8 +296,8 @@ export default function StrategyLab() {
                       ))}
                       {row.error && <p>{errors[row.error] ?? 'Validation failed.'}</p>}
                       {row.retryable && <Button size="sm" disabled={!!pending} onClick={() => retry(row.id)}>Retry validation</Button>}
-                    </div>
-                  )}
+                    </div>}
+                  </div>
                 </li>
               ))}
             </ul>

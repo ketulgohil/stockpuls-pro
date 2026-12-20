@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NAV_ITEMS } from '@/config/navigation';
 import StrategyLab from './StrategyLab';
@@ -17,6 +17,20 @@ const reply = (data: unknown, status = 200) => fetchMock.mockResolvedValueOnce(
   new Response(JSON.stringify(data), { status }),
 );
 
+async function connectWithPageKey() {
+  localStorage.setItem('auth_token', 'global');
+  render(<StrategyLab />);
+  fireEvent.change(await screen.findByLabelText('StockPulse API key'), { target: { value: 'page' } });
+  click('Connect Strategy Lab');
+}
+
+function expectPageAuth() {
+  for (const [, init] of fetchMock.mock.calls.slice(1)) {
+    expect(init).toMatchObject({ skipAuth: true });
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer page');
+  }
+}
+
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   localStorage.removeItem('auth_token');
@@ -30,6 +44,8 @@ afterEach(() => {
 });
 
 it('connects after a 401, refreshes with the verified key and hides private data on expiry', async () => {
+  localStorage.setItem('auth_token', 'existing');
+  const write = vi.spyOn(Storage.prototype, 'setItem');
   expect(NAV_ITEMS).toContainEqual(expect.objectContaining({ label: 'Strategy Lab', path: '/strategy-lab' }));
   reply({}, 401);
   reply([ready]);
@@ -39,10 +55,93 @@ it('connects after a 401, refreshes with the verified key and hides private data
   fireEvent.change(await screen.findByLabelText('StockPulse API key'), { target: { value: 'secret' } });
   click('Connect Strategy Lab');
   expect(await screen.findByText(video.label)).toBeVisible();
+  expect(write).not.toHaveBeenCalled();
+  expect(localStorage.getItem('auth_token')).toBe('existing');
+  expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer existing');
   click('Refresh');
-  expect(await screen.findByLabelText('StockPulse API key')).toBeVisible();
+  expect(await screen.findByLabelText('StockPulse API key')).toHaveValue('');
   expect(screen.queryByText(video.label)).toBeNull();
   expect(new Headers(fetchMock.mock.calls[2][1]?.headers).get('Authorization')).toBe('Bearer secret');
+});
+
+it('clears a rejected credential and forgets a verified credential on unmount', async () => {
+  reply({}, 401);
+  reply({}, 401);
+  reply([failed]);
+  reply(failed);
+  reply([]);
+  const page = render(<StrategyLab />);
+  const key = await screen.findByLabelText('StockPulse API key');
+  fireEvent.change(key, { target: { value: 'wrong' } });
+  click('Connect Strategy Lab');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/rejected/i);
+  expect(key).toHaveValue('');
+  fireEvent.change(key, { target: { value: 'verified' } });
+  click('Connect Strategy Lab');
+  fireEvent.click(await screen.findByRole('button', { name: `Details for ${video.label}` }));
+  await screen.findByText(video.sha256);
+  expect(new Headers(fetchMock.mock.calls[3][1]?.headers).get('Authorization')).toBe('Bearer verified');
+  page.unmount();
+  render(<StrategyLab />);
+  await screen.findByText(/No imports yet/);
+  expect(new Headers(fetchMock.mock.calls[4][1]?.headers).has('Authorization')).toBe(false);
+});
+
+it('aborts the initial history request on unmount', async () => {
+  fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+  }));
+  const page = render(<StrategyLab />);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  const signal = fetchMock.mock.calls[0][1]?.signal;
+  expect(signal?.aborted).toBe(false);
+  page.unmount();
+  expect(signal?.aborted).toBe(true);
+});
+
+it('links each disclosure to its own stable evidence panel across refreshes', async () => {
+  const other = { ...ready, id: '43', label: 'other.mov' };
+  reply([failed, other]);
+  reply(failed);
+  reply([other, failed]);
+  render(<StrategyLab />);
+  const details = await screen.findByRole('button', { name: `Details for ${video.label}` });
+  const id = details.getAttribute('aria-controls');
+  expect(id).toBeTruthy();
+  expect(button('Details for other.mov').getAttribute('aria-controls')).not.toBe(id);
+  const panel = document.getElementById(id!);
+  expect(panel).not.toBeVisible();
+  fireEvent.click(details);
+  await screen.findByText(video.sha256);
+  expect(panel).toBeVisible();
+  expect(details).toHaveAttribute('aria-expanded', 'true');
+  click('Refresh');
+  await waitFor(() => expect(button('Refresh')).toBeEnabled());
+  expect(details).toHaveAttribute('aria-controls', id);
+  fireEvent.click(details);
+  expect(panel).not.toBeVisible();
+});
+
+it('preserves both drafts and consent through cleanup and a delayed history refresh', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  reply([failed]);
+  reply({ count: 1 });
+  let finish!: (response: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<StrategyLab />);
+  fireEvent.change(await screen.findByLabelText('Instagram permalink'), { target: { value: url } });
+  fireEvent.click(screen.getByLabelText(/permission to save/i));
+  const file = new File(['xyz'], 'draft.mov');
+  fireEvent.change(screen.getByLabelText('Video file'), { target: { files: [file] } });
+  fireEvent.click(screen.getByLabelText(/permission to upload/i));
+  click('Clean up failed imports');
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  finish(new Response('[]'));
+  await screen.findByText(/No imports yet/);
+  expect(screen.getByLabelText('Instagram permalink')).toHaveValue(url);
+  expect(screen.getByLabelText('Video file')).toHaveProperty('files.0', file);
+  expect(button('Save reference')).toBeEnabled();
+  expect(button('Upload video')).toBeEnabled();
 });
 
 it('offers refresh after a history error without presenting an empty inbox', async () => {
@@ -58,10 +157,11 @@ it('offers refresh after a history error without presenting an empty inbox', asy
 
 it('requires permission, explains invalid links and reports duplicates without visiting URLs', async () => {
   const reference = { kind: 'reference', label: url, sha256: null, size_bytes: url.length };
+  reply({}, 401);
   reply([]);
   reply({ detail: 'invalid_url' }, 422);
   reply({ ...ready, ...reference, evidence: [reference], duplicate: true });
-  render(<StrategyLab />);
+  await connectWithPageKey();
   expect(await screen.findByText(/No imports yet/)).toBeVisible();
   expect(screen.getByText(/reference only/i)).toBeVisible();
   const input = screen.getByLabelText('Instagram permalink');
@@ -79,17 +179,19 @@ it('requires permission, explains invalid links and reports duplicates without v
   expect(await screen.findByRole('status')).toHaveTextContent(/already/i);
   expect(screen.getByText(url)).toBeVisible();
   expect(screen.queryByRole('link')).toBeNull();
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expectPageAuth();
   expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/strategy-lab\/references$/),
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ url }) }));
 });
 
 it('sends the original file, inspects evidence and retries transient validation', async () => {
+  reply({}, 401);
   reply([]);
   reply({ ...failed, duplicate: false });
   reply(failed);
   reply({ ...ready, duplicate: false });
-  render(<StrategyLab />);
+  await connectWithPageKey();
   const file = new File(['xyz'], video.label);
   fireEvent.change(await screen.findByLabelText('Video file'), { target: { files: [file] } });
   expect(button('Upload video')).toBeDisabled();
@@ -98,15 +200,16 @@ it('sends the original file, inspects evidence and retries transient validation'
   // Synthetic files don't satisfy jsdom's native required-file check.
   fireEvent.submit(screen.getByRole('form', { name: 'Upload video' }));
   expect(await screen.findByRole('alert')).toHaveTextContent(/timed out/i);
-  expect(fetchMock.mock.calls[1][1]?.body).toBe(file);
-  expect(fetchMock.mock.calls[1][1]?.method).toBe('POST');
-  expect(fetchMock.mock.calls[1][0]).toMatch(/\/strategy-lab\/uploads\?filename=test\+clip.mov$/);
+  expect(fetchMock.mock.calls[2][1]?.body).toBe(file);
+  expect(fetchMock.mock.calls[2][1]?.method).toBe('POST');
+  expect(fetchMock.mock.calls[2][0]).toMatch(/\/strategy-lab\/uploads\?filename=test\+clip.mov$/);
   click(`Details for ${video.label}`);
   expect(await screen.findByText(video.sha256)).toBeVisible();
   expect(screen.getByText(/3 bytes/)).toBeVisible();
-  expect(fetchMock.mock.calls[2][0]).toMatch(/\/sources\/42$/);
+  expect(fetchMock.mock.calls[3][0]).toMatch(/\/sources\/42$/);
   click('Retry validation');
   expect(await screen.findByText('Ready')).toBeVisible();
+  expectPageAuth();
   expect(screen.queryByRole('button', { name: 'Retry validation' })).toBeNull();
   expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/sources\/42\/retry$/),
     expect.objectContaining({ method: 'POST' }));
@@ -114,24 +217,26 @@ it('sends the original file, inspects evidence and retries transient validation'
 
 it('refreshes after a permanent retry error and cleans failed evidence only after confirmation', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  reply({}, 401);
   reply([failed]);
   reply(failed);
   reply({ detail: 'invalid_video' }, 422);
   reply([{ ...failed, retryable: false, error: 'invalid_video' }]);
   reply({ count: 1 });
   reply([{ ...ready, status: 'cleaned', evidence: [] }]);
-  render(<StrategyLab />);
+  await connectWithPageKey();
   fireEvent.click(await screen.findByRole('button', { name: `Details for ${video.label}` }));
   fireEvent.click(await screen.findByRole('button', { name: 'Retry validation' }));
   expect(await screen.findByRole('alert')).toHaveTextContent(/valid video/i);
   expect(screen.queryByRole('button', { name: 'Retry validation' })).toBeNull();
   click('Clean up failed imports');
   expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/30 days/));
-  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(fetchMock).toHaveBeenCalledTimes(5);
   click('Clean up failed imports');
   expect(await screen.findByText('Cleaned')).toBeVisible();
   expect(screen.queryByText(video.sha256)).toBeNull();
   expect(screen.getByRole('status')).toHaveTextContent(/1/);
-  expect(fetchMock.mock.calls[4][0]).toMatch(/\/strategy-lab\/cleanup$/);
-  expect(fetchMock.mock.calls[4][1]?.method).toBe('POST');
+  expect(fetchMock.mock.calls[5][0]).toMatch(/\/strategy-lab\/cleanup$/);
+  expect(fetchMock.mock.calls[5][1]?.method).toBe('POST');
+  expectPageAuth();
 });

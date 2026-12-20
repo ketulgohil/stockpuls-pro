@@ -32,8 +32,9 @@ Both OpenCV Python distributions (regular and headless) were present at
 thread, with orientation classification off. Both active sessions reported
 `CPUExecutionProvider` only. No new install in this lane.
 
-The focused suite passed 74 tests, including a generated MP4 decoded and
-recognized locally. The initial test run failed at import before implementation.
+The focused suite passed 75 tests, including a generated MP4 decoded and
+recognized locally and private-output rejection/permission checks. The initial
+test run failed at import before implementation.
 The first implementation confused an MP4 codec tag with the video dimensions.
 Tests also exposed overlapping text and vertically displaced values in the
 synthetic fixtures; those fixtures now render distinct rows and columns.
@@ -73,6 +74,10 @@ keep the instrument unresolved.
 
 ## Method and limitations
 
+- Direct video extraction rejects outputs inside the repository or non-empty
+  directories and writes owner-only permissions (`700` directories, `600`
+  evidence files). The combined probe shares one private run directory, so its
+  coordinator passes the already-created private output through explicitly.
 - Full-frame overview every two seconds; the windows 16–17.2 and 19.6–24.2 s
   take precedence at 0.2 s intervals. Times are seek targets on this 30 fps
   clip. A brief intermediate edit can fall between samples.

@@ -42,11 +42,14 @@ venv/bin/python -B -m scripts.strategy_lab_audio "$LAB/sample.mp4" \
 venv/bin/python -B -m pytest -p no:cacheprovider --noconftest -q tests/strategy_lab/test_audio.py
 ```
 
-The focused suite passed 24 tests with the installed dependencies. It uses
-synthetic inputs, including a stereo WAV and a stand-in for expensive inference.
-The private `transcript.json` retains predictions and confidence fields separately
-from any human corrections. Keep it and the media outside Git; remove them after
-review or when permission expires.
+The focused suite passed 25 tests with the installed dependencies. It uses
+synthetic inputs, including a stereo WAV, a stand-in for expensive inference,
+and non-empty/in-repo output rejection with owner-only permissions. Direct
+`transcribe_evidence` calls require an empty private directory; the combined
+probe explicitly shares its already-created directory. The private
+`transcript.json` retains predictions and confidence fields separately from any
+human corrections. Keep it and the media outside Git; remove them after review
+or when permission expires.
 
 ## Measured setup
 

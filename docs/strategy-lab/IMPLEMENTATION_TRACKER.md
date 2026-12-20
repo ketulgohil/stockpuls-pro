@@ -73,7 +73,8 @@ Use the [Phase 0 implementation plan](plans/00-feasibility.md) and [verification
 | Environment | Check | Result |
 |---|---|---|
 | macOS, manual investigation | Public sample `DbN2nBrKd9H`, video decode and frame inspection | 54.4 seconds, 720 × 1280, eight visible inputs. |
-| macOS and network-disabled Linux container, 2026-12-20 | Strategy Lab test suite | 110 passed per host, including probe, video, audio and synthetic guard tests. Linux used a read-only repository mount and preserved test paths. |
+| macOS, 2026-12-20 | Strategy Lab test suite (post-review) | 115 passed, including probe, video, audio, private-output/permission guards and OCR-evidence validation. |
+| Linux container (pre-review commit), 2026-12-20 | Strategy Lab test suite | 110 passed on the earlier code with read-only repository mount and preserved test paths. The 115-test post-review suite and combined extraction are not rerun on Linux (deferred/unverified). |
 | macOS, 2026-12-20 | Combined CPU probe on `sample.mp4` | 55 frames, 232/240 readable OCR observations, 8/8 final settings matched, `symbol: null` from `BTCUSD`/`GOLD` conflict, 12 Hindi segments, `approved: false`. 534.14 s wall; peak RSS 3,199,086,592 bytes; 33,306,924 bytes output. No Linux report yet. |
 
 ### Environment preparation (2026-12-20)
@@ -88,7 +89,9 @@ python -m pip install --no-cache-dir faster-whisper==1.2.1 imageio-ffmpeg==0.8.2
   pytesseract==0.3.13 psutil==7.2.2 pytest==9.2.0
 ```
 
-Both environments resolved CTranslate2 4.9.4, PyAV 19.1.0, NumPy 2.5.5 and bundled FFmpeg 9.0.2. Linux import checks and the Strategy Lab test suite passed, but no Linux extraction report was produced: the combined run was stopped at the user's request before completion, and `~/.strategy-lab-phase0/linux-run` was reset to empty. Cross-host parity is therefore unverified, pending execution on a Linux host. These are tested configurations, not minimum requirements. No paid subscription was added. Hosting, storage, power and data costs remain outside this measurement.
+Both environments resolved CTranslate2 4.9.4, PyAV 19.1.0, NumPy 2.5.5 and bundled FFmpeg 9.0.2. Linux import checks and the initial 110-test Strategy Lab suite passed before review hardening, but no Linux extraction report was produced: the combined run was stopped at the user's request before completion, and `~/.strategy-lab-phase0/linux-run` was reset to empty. The post-review 115-test suite and cross-host parity are unverified, pending execution on a Linux host. These are tested configurations, not minimum requirements. No paid subscription was added. Hosting, storage, power and data costs remain outside this measurement.
+
+Review hardening added: direct video/audio extraction rejects in-repository, symlinked or non-empty output directories and forces `700` directories / `600` evidence files; `probe` also tightens existing empty output permissions and requires OCR evidence during comparison; a lone `GOLD` candidate stays unresolved because the overlay says “Gold indicator” rather than identifying a market; production modules are guarded against reading `expected.json`. The existing macOS report passes the tightened validation with zero differences.
 
 ### macOS combined extraction measurement (2026-12-20)
 

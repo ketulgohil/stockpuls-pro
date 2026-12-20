@@ -765,6 +765,23 @@ def _outside_repository(directory: Path) -> Path:
     return resolved
 
 
+def _prepare_private_output(
+    output: Path, *, allow_existing: bool = False
+) -> Path:
+    output = Path(output)
+    output = _outside_repository(output)
+    if output.is_symlink():
+        raise ValueError(f"Output directory must not be a symlink: {output}")
+    if output.exists():
+        if not output.is_dir():
+            raise FileExistsError(f"Output path is not a directory: {output}")
+        if not allow_existing and any(output.iterdir()):
+            raise FileExistsError("Use an empty output directory for each run")
+    output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    output.chmod(0o700)
+    return output
+
+
 def package_versions() -> dict[str, str]:
     """Record versions without importing heavyweight libraries."""
     versions: dict[str, str] = {
@@ -910,12 +927,16 @@ def transcribe_evidence(
     source: Path,
     output: Path,
     model_name: str | None = None,
+    *,
+    allow_existing_output: bool = False,
 ) -> dict[str, Any]:
     """Transcribe a local media file on CPU and write ``output/transcript.json``.
 
     Missing input is rejected before any output directory is created and before
     any model is downloaded or loaded.  Raw ASR predictions are kept separate
-    from human corrections, which always start empty.
+    from human corrections, which always start empty.  ``allow_existing_output``
+    is reserved for the combined Phase 0 probe sharing its private run directory;
+    direct callers must use an empty directory.
     """
     started = time.perf_counter()
     source = Path(source)
@@ -928,8 +949,9 @@ def transcribe_evidence(
     if resolved_name.endswith(".en"):
         raise ValueError("A multilingual Whisper model is required")
     model_dir = resolve_model_dir()
-    output = _outside_repository(output)
-    output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    output = _prepare_private_output(
+        output, allow_existing=allow_existing_output
+    )
 
     tool_versions = package_versions()
 
@@ -1074,7 +1096,9 @@ def transcribe_evidence(
         try:
             temporary.write(data)
             temporary.flush()
+            temporary_path.chmod(0o600)
             temporary_path.replace(transcript_path)
+            transcript_path.chmod(0o600)
         finally:
             temporary_path.unlink(missing_ok=True)
     return evidence

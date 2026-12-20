@@ -62,6 +62,20 @@ def test_transcript_cannot_be_written_in_repo(tmp_path):
         transcribe_evidence(source, Path(__file__).resolve().parent)
 
 
+def test_nonempty_output_directory_is_rejected_without_changes(tmp_path):
+    source = tmp_path / "sample.mp4"
+    source.touch()
+    output = tmp_path / "out"
+    output.mkdir()
+    sentinel = output / "existing.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        transcribe_evidence(source, output)
+
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
 def test_signed_and_fractional_values_preserve_magnitude_and_ranges():
     rows = extract_numbers([{"start": 0, "end": 2, "text": "-1.5% .25 ATR 10-20"}])
     assert [row["value"] for row in rows] == [-1.5, 0.25, 10, 20]
@@ -417,8 +431,7 @@ def test_offline_transcription_writes_private_evidence(tmp_path, monkeypatch):
     source.touch()
     output = tmp_path / "run"
     output.mkdir()
-    sentinel = output / "transcript.json.tmp"
-    sentinel.write_text("unrelated")
+    output.chmod(0o777)
 
     class LocalModel:
         supported_languages = ["hi", "en"]
@@ -450,5 +463,5 @@ def test_offline_transcription_writes_private_evidence(tmp_path, monkeypatch):
     assert saved["metrics"] == result["metrics"]
     assert saved["metrics"]["output_bytes"] == transcript.stat().st_size
     assert saved["metrics"]["model_download_seconds"] == 0
-    assert sentinel.read_text() == "unrelated"
+    assert output.stat().st_mode & 0o777 == 0o700
     assert transcript.stat().st_mode & 0o077 == 0

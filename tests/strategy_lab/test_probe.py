@@ -36,6 +36,7 @@ def test_unreadable_value_is_omitted_and_surfaces_as_missing():
 def test_conflicting_market():
     assert resolve_symbol({"GOLD", "BTCUSD"}) is None
     assert resolve_symbol(set()) is None
+    assert resolve_symbol({"GOLD"}) is None
     assert resolve_symbol({"BTCUSD"}) == "BTCUSD"
 
 
@@ -63,6 +64,24 @@ def _write_report(directory, os_name, values, **overrides):
     (directory / "transcript.json").write_text(
         '{"segments":[{"start":0,"end":1,"text":"example"}]}', encoding="utf-8"
     )
+    (directory / "ocr.json").write_text(
+        json.dumps(
+            {
+                "frames": [{"seconds": 1.0, "path": "frames/frame.jpg"}],
+                "ocr_observations": [
+                    {
+                        "label": "example",
+                        "seconds": 1.0,
+                        "value": 1.0,
+                        "frame": "frames/frame.jpg",
+                        "raw_text": "example 1",
+                        "readable": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     frame = directory / "frames" / "frame.jpg"
     frame.parent.mkdir(exist_ok=True)
     frame.write_bytes(b"frame")
@@ -74,6 +93,7 @@ def _write_report(directory, os_name, values, **overrides):
         "symbol": None,
         "uncertainties": ["review required"],
         "transcript_path": "transcript.json",
+        "ocr_path": "ocr.json",
         "frames": [{"seconds": 1.0, "path": "frames/frame.jpg"}],
         "approved": False,
     }
@@ -119,7 +139,9 @@ def test_compare_matches_and_rejects_incomplete_or_invalid_reports(tmp_path, cap
 def test_probe_writes_reviewable_report_from_local_extractors(tmp_path, monkeypatch):
     import hashlib
     import json
+    import os
     import platform
+    import stat
     import sys
     import types
 
@@ -141,6 +163,12 @@ def test_probe_writes_reviewable_report_from_local_extractors(tmp_path, monkeypa
             "symbol_candidates": ["GOLD", "BTCUSD"],
             "uncertainties": ["hold setting was unreadable"],
             "frames": [{"seconds": 24.0, "path": "frames/024.jpg"}],
+            "metadata": {
+                "width": 720,
+                "height": 1280,
+                "fps": 30.0,
+                "duration_seconds": 54.4,
+            },
             "metrics": {"elapsed_seconds": 1.0},
             "tool_versions": {"ocr": "test"},
         }
@@ -149,9 +177,10 @@ def test_probe_writes_reviewable_report_from_local_extractors(tmp_path, monkeypa
 
     audio_module = types.ModuleType("scripts.strategy_lab_audio")
 
-    def transcribe_evidence(input_path, output_path, model_name=None):
+    def transcribe_evidence(input_path, output_path, model_name=None, **kwargs):
         assert input_path == source
         assert output_path == output
+        assert kwargs == {"allow_existing_output": True}
         return {
             "transcript_path": "transcript.json",
             "segments": [],
@@ -186,6 +215,12 @@ def test_probe_writes_reviewable_report_from_local_extractors(tmp_path, monkeypa
     metrics = json.loads((output / "metrics.json").read_text(encoding="utf-8"))
     assert metrics["video"] == {"elapsed_seconds": 1.0}
     assert metrics["audio"] == {"elapsed_seconds": 2.0}
+    assert metrics["video_metadata"]["width"] == 720
+    assert metrics["audio_model"]["name"] == "test"
+    if os.name == "posix":
+        assert stat.S_IMODE(output.stat().st_mode) == 0o700
+        assert stat.S_IMODE((output / "run.json").stat().st_mode) == 0o600
+        assert stat.S_IMODE((output / "metrics.json").stat().st_mode) == 0o600
 
 
 def test_compare_requires_timestamped_evidence(tmp_path):
@@ -210,6 +245,57 @@ def test_probe_refuses_to_mix_runs(tmp_path):
     source.write_bytes(b"clip")
     with pytest.raises(FileExistsError):
         probe(source, tmp_path)
+
+
+def test_probe_rejects_output_inside_repository(tmp_path):
+    import pytest
+    from pathlib import Path
+
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"clip")
+    output = (
+        Path(__file__).resolve().parents[2]
+        / ".strategy_lab_private_output_should_not_exist"
+    )
+    assert not output.exists()
+    with pytest.raises(ValueError, match="outside the checkout"):
+        probe(source, output)
+    assert not output.exists()
+
+
+def test_compare_requires_ocr_evidence(tmp_path):
+    expected = tmp_path / "expected.json"
+    expected.write_text('{"max":0.9}', encoding="utf-8")
+    mac = _write_report(tmp_path / "mac", "Darwin", {"max": 0.9})
+    linux = _write_report(tmp_path / "linux", "Linux", {"max": 0.9})
+    (linux.parent / "ocr.json").unlink()
+    assert main(["compare", str(mac), str(linux), str(expected)]) == 2
+
+
+def test_extraction_modules_do_not_read_reference_answers():
+    import ast
+    from pathlib import Path
+
+    from scripts import strategy_lab_audio, strategy_lab_video
+    import scripts.strategy_lab_probe as probe_module
+
+    for module in (probe_module, strategy_lab_video, strategy_lab_audio):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        assert "expected.json" not in source
+    for module in (strategy_lab_audio, strategy_lab_video):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        imported = {
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module
+        }
+        imported.update(
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        )
+        assert not any("strategy_lab_probe" in name for name in imported)
 
 
 def test_compare_rejects_invalid_identity_evidence_and_reference(tmp_path, capsys):

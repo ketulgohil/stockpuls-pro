@@ -61,13 +61,13 @@ def differences(actual: dict[str, float], expected: dict[str, float]) -> list[st
 
 
 def resolve_symbol(candidates: set[str]) -> str | None:
-    """Return the only unambiguously visible market symbol, if any."""
+    """Return the only unambiguous market symbol, leaving GOLD overlay-only unresolved."""
     normalized = {
         str(candidate).strip().upper()
         for candidate in candidates
         if str(candidate).strip()
     }
-    if len(normalized) != 1:
+    if len(normalized) != 1 or normalized == {"GOLD"}:
         return None
     return next(iter(normalized))
 
@@ -108,6 +108,7 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
     temporary.write_text(
         json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    temporary.chmod(0o600)
     os.replace(temporary, path)
 
 
@@ -119,17 +120,25 @@ def probe(source: Path, output: Path) -> None:
         raise FileNotFoundError(str(source))
     if output.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError("Choose a private output directory outside the checkout")
-    if output.is_symlink() or (output.exists() and any(output.iterdir())):
-        raise FileExistsError("Use an empty output directory for each run")
+    if output.is_symlink():
+        raise ValueError(f"Output directory must not be a symlink: {output}")
+    if output.exists():
+        if not output.is_dir():
+            raise FileExistsError(f"Output path is not a directory: {output}")
+        if any(output.iterdir()):
+            raise FileExistsError("Use an empty output directory for each run")
 
     from scripts.strategy_lab_audio import transcribe_evidence
     from scripts.strategy_lab_video import extract_video_evidence
 
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    output.chmod(0o700)
     source_sha256 = _sha256(source)
 
     video = extract_video_evidence(source, output)
-    audio = transcribe_evidence(source, output)
+    audio = transcribe_evidence(
+        source, output, allow_existing_output=True
+    )
 
     observations = video.get("ocr_observations", [])
     rows = [
@@ -153,10 +162,15 @@ def probe(source: Path, output: Path) -> None:
             if text and text not in uncertainties:
                 uncertainties.append(text)
     if symbol is None:
-        if candidates:
+        if len(candidates) > 1:
             listed = ", ".join(sorted(candidates))
             uncertainties.append(
                 f"Instrument unresolved: conflicting visible candidates: {listed}"
+            )
+        elif candidates:
+            listed = ", ".join(sorted(candidates))
+            uncertainties.append(
+                f"Instrument unresolved: ambiguous visible candidate: {listed}"
             )
         else:
             uncertainties.append("Instrument unresolved: no visible symbol candidates")
@@ -178,6 +192,8 @@ def probe(source: Path, output: Path) -> None:
     metrics = {
         "video": video.get("metrics", {}),
         "audio": audio.get("metrics", {}),
+        "video_metadata": video.get("metadata", {}),
+        "audio_model": audio.get("model", {}),
         "video_tool_versions": video.get("tool_versions", {}),
         "audio_tool_versions": audio.get("tool_versions", {}),
     }
@@ -258,8 +274,15 @@ def _validate_report(report: dict, report_path: Path, expected_os: str) -> None:
         if not isinstance(frame, dict) or not _timestamp(frame.get("seconds")):
             raise ValueError(f"{report_path}: frame {index} is malformed")
         _evidence_file(report_path, frame.get("path"), f"frame {index}")
-    if "ocr_path" in report:
-        _evidence_file(report_path, report.get("ocr_path"), "OCR")
+    ocr = _evidence_file(report_path, report.get("ocr_path"), "OCR")
+    ocr_document = _load_json_object(ocr)
+    if (
+        not isinstance(ocr_document.get("frames"), list)
+        or not ocr_document["frames"]
+        or not isinstance(ocr_document.get("ocr_observations"), list)
+        or not ocr_document["ocr_observations"]
+    ):
+        raise ValueError(f"{report_path}: OCR evidence is incomplete")
 
 
 def _compare(mac_path: Path, linux_path: Path, expected_path: Path) -> int:

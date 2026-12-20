@@ -2,7 +2,9 @@
 
 import ast
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 
 import pytest
@@ -480,6 +482,32 @@ def test_extract_video_evidence_rejects_missing_source_before_output_or_ocr(
     assert calls == []
 
 
+def test_extract_video_evidence_rejects_repo_or_nonempty_output_before_ocr(
+    tmp_path, monkeypatch
+):
+    calls = []
+    monkeypatch.setattr(
+        video, "_create_ocr_engine", lambda: calls.append("ocr loaded")
+    )
+    source = tmp_path / "sample.mp4"
+    source.write_bytes(b"not valid media")
+    repository = Path(video.__file__).resolve().parents[1]
+    forbidden_output = repository / ".strategy_lab_video_output_should_not_exist"
+    assert not forbidden_output.exists()
+    with pytest.raises(ValueError, match="outside the repository"):
+        video.extract_video_evidence(source, forbidden_output)
+    assert not forbidden_output.exists()
+
+    output = tmp_path / "out"
+    output.mkdir()
+    sentinel = output / "existing.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        video.extract_video_evidence(source, output)
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+    assert calls == []
+
+
 def test_output_size_bytes_sums_nested_files(tmp_path):
     (tmp_path / "a.txt").write_bytes(b"1234")
     (tmp_path / "sub").mkdir()
@@ -560,6 +588,9 @@ def test_extract_video_evidence_end_to_end_with_synthetic_video(tmp_path):
     pytest.importorskip("cv2")
     source = _make_synthetic_video(tmp_path)
     output = tmp_path / "out"
+    output.mkdir()
+    if os.name == "posix":
+        output.chmod(0o777)
     result = video.extract_video_evidence(source, output)
 
     assert set(result) == {
@@ -594,3 +625,9 @@ def test_extract_video_evidence_end_to_end_with_synthetic_video(tmp_path):
     assert result["metrics"]["peak_rss_bytes"] > 0
     assert result["metrics"]["elapsed_seconds"] > 0
     assert result["tool_versions"]
+    if os.name == "posix":
+        assert stat.S_IMODE(output.stat().st_mode) == 0o700
+        assert stat.S_IMODE((output / "frames").stat().st_mode) == 0o700
+        assert stat.S_IMODE((output / "ocr.json").stat().st_mode) == 0o600
+        for frame in result["frames"]:
+            assert stat.S_IMODE((output / frame["path"]).stat().st_mode) == 0o600

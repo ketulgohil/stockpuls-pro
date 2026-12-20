@@ -160,9 +160,30 @@ def peak_rss_bytes() -> int:
     return rss if platform.system() == "Darwin" else rss * 1024
 
 
+def _prepare_private_output(output: Path) -> Path:
+    output = Path(output)
+    repository = Path(__file__).resolve().parents[1]
+    if output.resolve().is_relative_to(repository):
+        raise ValueError(
+            "Strategy Lab private files must be outside the repository: "
+            f"{output.resolve()}"
+        )
+    if output.is_symlink():
+        raise ValueError(f"Output directory must not be a symlink: {output}")
+    if output.exists():
+        if not output.is_dir():
+            raise FileExistsError(f"Output path is not a directory: {output}")
+        if any(output.iterdir()):
+            raise FileExistsError("Use an empty output directory for each run")
+    output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    output.chmod(0o700)
+    return output
+
+
 def extract_video_evidence(source: Path, output: Path) -> dict:
     if not source.is_file():
         raise FileNotFoundError(source)
+    output = _prepare_private_output(output)
     start = time.perf_counter()
     import cv2
 
@@ -173,7 +194,8 @@ def extract_video_evidence(source: Path, output: Path) -> dict:
     metadata = parse_ffmpeg_metadata(header)
     engine = _create_ocr_engine()
     frames_dir = output / "frames"
-    frames_dir.mkdir(parents=True, exist_ok=True)
+    frames_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    frames_dir.chmod(0o700)
     frames = select_frame_timestamps(metadata["duration_seconds"])
     raw, observations = [], []
     symbols = set()
@@ -184,6 +206,7 @@ def extract_video_evidence(source: Path, output: Path) -> dict:
         subprocess.run([*base, "-loglevel", "error", "-ss", str(seconds),
                         "-i", str(source.resolve()), "-frames:v", "1", "-y", str(path)],
                        check=True)
+        path.chmod(0o600)
         image = cv2.imread(str(path))
         if image is None:
             raise ValueError(f"No frame at {seconds}s")
@@ -196,7 +219,11 @@ def extract_video_evidence(source: Path, output: Path) -> dict:
         observations.extend(extract_settings_observations(predictions, seconds, frame["path"]))
 
     ocr = output / "ocr.json"
-    ocr.write_text(json.dumps({"frames": raw, "ocr_observations": observations}))
+    ocr.write_text(
+        json.dumps({"frames": raw, "ocr_observations": observations}),
+        encoding="utf-8",
+    )
+    ocr.chmod(0o600)
     versions = {name: version(name) for name in
                 ("imageio-ffmpeg", "rapidocr-onnxruntime", "onnxruntime", "numpy")}
     versions["opencv"] = cv2.__version__

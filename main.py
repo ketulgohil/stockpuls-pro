@@ -42,7 +42,7 @@ from api import (
     correlation, breadth, fundamentals, analysis, alerts, export, ai, gemini, advanced, more, features,
     mutual_funds, block_deals, quarterly_results, screener_strategies, downstox, sentinel, upstox_trading,
     exit, budget, risk, scanner, entry, timemachine, analyst, alerts, broker, institutional, news, dashboard, auth,
-    portfolio_recommendations, paper_trading, gold, experiment
+    portfolio_recommendations, paper_trading, gold, experiment, strategy_lab
 )
 from core.auth import verify_api_key
 import inngest.fast_api
@@ -227,6 +227,7 @@ app.include_router(more.router)
 app.include_router(features.router)
 app.include_router(mutual_funds.router)
 app.include_router(gold.router)
+app.include_router(strategy_lab.router)
 app.include_router(block_deals.router)
 app.include_router(quarterly_results.router)
 app.include_router(screener_strategies.router)

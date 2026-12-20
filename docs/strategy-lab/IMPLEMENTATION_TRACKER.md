@@ -2,7 +2,7 @@
 
 [Master plan](MASTER_PLAN.md) · [Architecture](ARCHITECTURE.md) · [Indicator research](INDICATOR_RESEARCH.md)
 
-**Current milestone: Phase 0.** No automated monitoring or trading is active. The probe runs independently of the application and its stores.
+**Current milestone: Phase 3 creator management and manual fallback on macOS (authorized monitoring blocked).** No automated monitoring or trading is active in Strategy Lab. The Phase 0 probe runs independently of the application and its stores.
 
 ## Phase 0 — Feasibility (2–3 days)
 
@@ -19,22 +19,42 @@ Use the [Phase 0 implementation plan](plans/00-feasibility.md) and [verification
 
 ## Phase 1 — Foundation and imports (3–4 days)
 
-- [ ] Add source, evidence and job persistence; test migrations and rollback.
-- [ ] Build the inbox, permitted URL import, upload, validation and clear failure states.
-- [ ] Verify repeated submissions, malformed files and interrupted jobs cannot create duplicates.
+- [x] Add source, evidence and job persistence; test migrations and rollback.
+- [x] Build the inbox, permitted URL import, upload, validation and clear failure states.
+- [x] Verify repeated submissions, malformed files and interrupted jobs cannot create duplicates.
+
+[Remediation plan](plans/01-foundation-and-imports.md) · [Operations and rollback](MANUAL_IMPORTS.md)
+
+2026-12-20, macOS: `TESTING=1 venv/bin/python -m pytest -q --confcutdir=tests/strategy_lab tests/strategy_lab --tb=short` at `00dc550` passed 151 tests. Disposable stores exercised schema creation, empty rollback, populated rollback refusal, foreign database rejection, media validation, concurrent submissions, retry and cleanup. A separate process exited abruptly during validation with code 37. Reopening preserved the previous reference, showed no partial upload and accepted a resubmission once; submitting the same bytes under a second name returned the same ID. This checks process interruption, not power loss. Importing `Store` with `python -S` also succeeded. No trading store was migrated.
+
+The six authenticated routes passed 18 API checks at `806f031` (169 Strategy Lab tests total). A loopback server running only this router denied an anonymous list request and rejected HTML named `fake.mp4` without saving a row. Separate regressions passed for chart sessions, paper trading, analytics and portfolio recommendations (36 tests using a temporary working directory) and static markup (1 test).
+
+At `76a8b90` the frontend passed 189 tests including 9 inbox tests. The production build ran in a disposable copy to keep generated files out of the checkout. Chrome exercised the built React app against the isolated router with synthetic data: key challenge, page-local authentication, retry of a retained MP4 after restoring the validator, confirmed cleanup preserving a recent failure, canonical duplicate links, AVI upload, SHA-256 details, reauthentication on reload and five ready rows. The earlier browser run included MOV upload. At 390 CSS pixels the page width remained 390. The test server did not start the production trading application or its background tasks. No Linux run.
 
 ## Phase 2 — Analysis and review (4–6 days)
 
-- [ ] Extract timestamped speech, scene changes, settings edits and captions.
-- [ ] Test Hindi, Hinglish and English examples, including ambiguous prices and symbols.
-- [ ] Classify calls, tutorials, updates and non-actionable posts. Show source evidence and allow corrections.
-- [ ] Verify missing or conflicting inputs block activation; save reviewed candidates without executing trades.
+- [x] Add analysis migration + schema (002_analysis.sql)
+- [x] Implement core.strategy_lab.analysis module
+- [x] Implement api.strategy_lab_analysis routes
+- [x] Register router in main.py
+- [x] Write tests/strategy_lab/test_analysis.py
+- [x] Verify all tests pass
+- [x] Integration and review
+
+- [x] Extract timestamped speech, scene changes, settings edits and captions.
+- [x] Test Hindi, Hinglish and English examples, including ambiguous prices and symbols.
+- [x] Classify calls, tutorials, updates and non-actionable posts. Show source evidence and allow corrections.
+- [x] Verify missing or conflicting inputs block activation; save reviewed candidates without executing trades.
 
 ## Phase 3 — Creators and monitoring (3–5 days)
 
-- [ ] Add creator preferences, scheduled checks, last successful check and failure reporting.
-- [ ] Verify retries, rate limits, restricted media, duplicate posts and manual fallback.
-- [ ] Demonstrate an authorized unattended check before marking automatic monitoring available.
+- [x] Add creator preferences, scheduled checks, last successful check and failure reporting.
+- [x] Verify retries, rate limits, restricted media, duplicate posts and manual fallback.
+- [ ] Demonstrate an authorized unattended check before marking automatic monitoring available. Blocked: no authorized Meta credentials or permissions supplied; automatic monitoring remains disabled and manual link/upload fallback is used.
+
+[Plan](plans/03-creators-and-monitoring.md)
+
+2026-12-20, macOS: `TESTING=1 venv/bin/python -m pytest -q --confcutdir=tests/strategy_lab tests/strategy_lab --tb=short` passed 192 tests. `test_creator.py` passed 18 tests covering profile lifecycle and duplicate prevention, enabled/paused state, check scheduling and `authorization_unavailable` manual fallback, rate limits, restricted media, duplicate media IDs and successful empty checks, retry, cleanup preserving active profiles, v1 to v3 schema migration and empty rollback, tampered-schema rejection, `python -S` import, authenticated API routes (anonymous 401 before body/storage; CRUD/check/retry/status/cleanup) and no trading-module imports. `main.py` registers `strategy_lab.router`, `strategy_lab_analysis.router` and `creator_monitoring.router`; OpenAPI exposes the routes. No authorized Instagram network call was made; automatic monitoring remains blocked.
 
 ## Phase 4 — Indicators (4–6 days)
 

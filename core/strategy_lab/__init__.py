@@ -2,18 +2,21 @@
 
 import hashlib
 import os
+import re
 import sqlite3
 import stat
 import subprocess
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 from uuid import uuid4
 
 from . import media
 from .media import LabError
 
 APPLICATION_ID = 0x53504C42  # SPLB
+
 SCHEMA = (
     """CREATE TABLE sources (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL,
@@ -25,6 +28,65 @@ SCHEMA = (
     """CREATE TABLE evidence (
         source_id TEXT PRIMARY KEY REFERENCES sources(id), original BLOB NOT NULL)""",
 )
+
+BASE_TABLES = {"sources", "jobs", "evidence"}
+MIGRATION_TABLES = {
+    "analysis_jobs",
+    "transcripts",
+    "frames",
+    "candidates",
+    "creator_profiles",
+    "check_history",
+    "_meta",
+}
+EXPECTED_TABLES = BASE_TABLES | MIGRATION_TABLES
+
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+
+def _migration_statements(sql_text: str):
+    """Yield executable SQL statements from a migration file.
+
+    Line comments are removed and statements are split on semicolons.
+    """
+    lines = []
+    for line in sql_text.splitlines():
+        if line.strip().startswith("--"):
+            continue
+        lines.append(line)
+    text = "\n".join(lines)
+    return [statement.strip() for statement in text.split(";") if statement.strip()]
+
+
+def _apply_migrations(db) -> None:
+    """Apply the v2 analysis and v3 creator migrations idempotently."""
+    for filename in ("002_analysis.sql", "003_creator.sql"):
+        file_path = MIGRATIONS_DIR / filename
+        if not file_path.is_file():
+            raise LabError("unsupported_schema")
+        for statement in _migration_statements(file_path.read_text(encoding="utf-8")):
+            db.execute(statement)
+
+
+def _table_names(db):
+    return {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+
+
+def _base_table_sqls(db):
+    return {
+        row[0]
+        for row in db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' "
+            "AND name IN ('sources','jobs','evidence') AND sql IS NOT NULL"
+        )
+    }
+
+
 RECORDS = """
     SELECT s.id, s.kind, s.label, j.status, s.created_at, s.sha256, s.size_bytes,
            j.error, e.source_id AS retained
@@ -74,7 +136,7 @@ def _private(path: Path):
 
 
 class Store:
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Optional[Path] = None):
         if root is None:
             root = Path(os.getenv("STRATEGY_LAB_DIR") or "~/.stockpulse/strategy-lab")
         if ".." in root.parts:
@@ -87,18 +149,26 @@ class Store:
     def _check_schema(db, initialize):
         app_id = db.execute("PRAGMA application_id").fetchone()[0]
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        schema = {row[0] for row in db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")}
-        if initialize and app_id == version == 0 and not schema:
+        tables = _table_names(db)
+        if initialize and app_id == 0 and version == 0 and not tables:
             for statement in SCHEMA:
                 db.execute(statement)
             db.execute(f"PRAGMA application_id={APPLICATION_ID}")
             db.execute("PRAGMA user_version=1")
+            _apply_migrations(db)
             return
         if app_id != APPLICATION_ID:
             raise LabError("unsafe_storage")
         if version != 1:
             raise LabError("unsupported_schema")
-        if schema != set(SCHEMA):
+        if _base_table_sqls(db) != set(SCHEMA):
+            raise LabError("unsafe_storage")
+        if tables == BASE_TABLES:
+            if not initialize:
+                raise LabError("unsupported_schema")
+            _apply_migrations(db)
+            tables = _table_names(db)
+        if tables != EXPECTED_TABLES:
             raise LabError("unsafe_storage")
 
     @contextmanager
@@ -117,11 +187,18 @@ class Store:
             raise LabError("storage_error") from exc
 
     def rollback(self):
-        """Reverse v1 only for an empty database."""
+        """Reverse schema for an empty database."""
         with self._transaction() as db:
-            if db.execute("SELECT 1 FROM sources").fetchone():
-                raise LabError("not_empty")
-            for table in ("evidence", "jobs", "sources"):
+            for table in (
+                "sources", "jobs", "evidence", "analysis_jobs", "transcripts",
+                "frames", "candidates", "creator_profiles", "check_history",
+            ):
+                if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                    raise LabError("not_empty")
+            for table in (
+                "check_history", "creator_profiles", "candidates", "frames",
+                "transcripts", "analysis_jobs", "_meta", "evidence", "jobs", "sources",
+            ):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version=0")
             db.execute("PRAGMA application_id=0")
@@ -201,3 +278,7 @@ class Store:
                 db.execute("""UPDATE sources SET identity=NULL WHERE id IN
                               (SELECT source_id FROM jobs WHERE status='cleaned')""")
             return count
+
+
+# Expose Phase 3 creator types for callers and `python -S` compatibility.
+from .creator import CheckResult, CreatorProfile  # noqa: E402

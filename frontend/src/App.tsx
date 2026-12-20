@@ -44,6 +44,7 @@ const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
   heatmap: () => import('@/pages/Heatmap'),
   compare: () => import('@/pages/Compare'),
   backtest: () => import('@/pages/Backtest'),
+  'strategy-lab': () => import('@/pages/StrategyLab'),
   news: () => import('@/pages/News'),
   'ai-analysis': () => import('@/pages/AIAnalysis'),
   ipo: () => import('@/pages/IPO'),

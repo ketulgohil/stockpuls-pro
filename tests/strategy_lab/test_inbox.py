@@ -1,134 +1,59 @@
-"""Offline tests for the Strategy Lab inbox UI."""
-
-from __future__ import annotations
-
-import json
-import os
-import tempfile
-from pathlib import Path
+import sqlite3
 
 import pytest
 
-# Set LAB_DIR so inbox reads from $LAB/.jobs/ (parent of repo root),
-# matching the script's default computation.
-LAB_DIR = str(Path(__file__).resolve().parents[2].parent)
-os.environ.setdefault("LAB_DIR", LAB_DIR)
+from core.strategy_lab import LabError, Store
 
 
-def test_inbox_list_empty(tmp_path):
-    """No .jobs/ directory → empty list."""
-    # The inbox reads from $LAB/.jobs/ which is outside the temp dir,
-    # so we just verify the function doesn't crash and returns [].
-
-    from scripts.strategy_lab_inbox import inbox_list
-
-    result = inbox_list()
-    assert result == []
-
-
-def test_inbox_list_with_jobs(tmp_path, monkeypatch):
-    """One job present → list shows its summary."""
-    from scripts.strategy_lab_jobs import job_write_run, job_status
-    from scripts.strategy_lab_inbox import inbox_list
-
-    # Arrange: create a fake job directory under $LAB/.jobs/
-    # Monkeypatch LAB_DIR temporarily so the inbox reads from a temp location
-    old_lab = None
-    import scripts.strategy_lab_inbox as inbox_mod
-
-    # We'll just test the happy path with a real job dir
-    job_id = "test-job-001"
-    jobs_dir = Path(__file__).resolve().parents[2].parent / ".jobs"
-    job_dir = jobs_dir / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-
-    # Write a minimal status file
-    (job_dir / "status.json").write_text(
-        json.dumps({"status": "extracted", "source_sha256": "a" * 64, "import_channel": "file"}),
-        encoding="utf-8",
-    )
-
-    # Write a minimal ocr.json
-    (job_dir / "ocr.json").write_text(
-        json.dumps({"frames": [{"predictions": [{"text": "Pivot Left Bars 2"}]}]}),
-        encoding="utf-8",
-    )
-
-    # Write a run.json
-    (job_dir / "run.json").write_text(
-        json.dumps(
-            {
-                "os": "Darwin",
-                "sha256": "a" * 64,
-                "device": "cpu",
-                "values": {"Pivot Left Bars": 2.0},
-                "symbol": None,
-                "uncertainties": [],
-                "transcript_path": "transcript.json",
-                "frames": [],
-                "approved": False,
-                "import_channel": "file",
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # Monkeypatch the LAB_DIR so inbox reads from the real .jobs (already there)
-    # Just call the function and check output
-    result = inbox_list()
-    assert len(result) >= 1
-    job = result[0]
-    assert job["id"] == job_id
-    assert job["status"] == "extracted"
-    assert job["source_sha256"] == "a" * 64
-    assert job["channel"] == "file"
-    assert "Pivot Left Bars" in job["evidence_summary"]
-
-    # Clean up
-    import shutil
-    shutil.rmtree(job_dir)
+@pytest.mark.parametrize("url", [
+    "http://instagram.com/p/A", "https://instagram.com.evil/p/A",
+    "https://instagram.com@evil/p/A", "https://instagram.com:443/p/A",
+    "https://l.instagram.com/?u=x", "https://instagram.com/reel/A?next=x",
+    "https://instagram.com/p/A/?%75=url", "https://instagram.com/p/A/?redirect_uri=x",
+    "https://instagram.com/p/A/extra", "https://instagram.com/p/%2f",
+    "https://instagram.com/p/A\n", "https://instagram.com/p/A#redirect=x",
+])
+def test_bad_url(tmp_path, url):
+    with pytest.raises(LabError, match="invalid_url"):
+        Store(tmp_path).add_reference(url)
 
 
-def test_inbox_show_returns_record(tmp_path):
-    """inbox_show returns the full job record."""
-    from scripts.strategy_lab_inbox import inbox_show
+def test_canonical_reference(tmp_path, monkeypatch):
+    monkeypatch.setenv("STRATEGY_LAB_DIR", str(tmp_path))
+    result = Store().add_reference("https://instagram.com/reel/Ab-_?igsh=abc==&utm_source=copy")
+    assert result.pop("duplicate") is False
+    assert result["label"] == "https://www.instagram.com/reel/Ab-_/"
+    assert Store().add_reference(result["label"])["duplicate"]
+    assert Store().list() == [result]
+    with pytest.raises(LabError, match="not_found"):
+        Store().get("absent")
 
-    # Create a job dir under $LAB/.jobs/
-    jobs_dir = Path(__file__).resolve().parents[2].parent / ".jobs"
-    job_id = "show-test-001"
-    job_dir = jobs_dir / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
 
-    (job_dir / "status.json").write_text(
-        json.dumps({"status": "extracted", "source_sha256": "b" * 64, "import_channel": "url"}),
-        encoding="utf-8",
-    )
-    (job_dir / "run.json").write_text(
-        json.dumps(
-            {
-                "os": "Linux",
-                "sha256": "b" * 64,
-                "device": "cpu",
-                "values": {"max": 0.9},
-                "symbol": "BTCUSD",
-                "uncertainties": ["instrument resolved"],
-                "transcript_path": "transcript.json",
-                "frames": [],
-                "approved": False,
-                "import_channel": "url",
-            }
-        ),
-        encoding="utf-8",
-    )
+def test_private_and_reversible(tmp_path):
+    root = tmp_path / "private"
+    store = Store(root)
+    assert root.stat().st_mode & 0o777 == 0o700
+    assert store.path.stat().st_mode & 0o777 == 0o600
+    store.rollback()
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (0,)
+        assert not db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    Store(root).add_reference("https://instagram.com/p/A")
+    with pytest.raises(LabError, match="not_empty"):
+        store.rollback()
 
-    record = inbox_show(job_id)
-    assert record is not None
-    assert record["id"] == job_id
-    assert record["status"] == "extracted"
-    assert record["source_sha256"] == "b" * 64
-    assert record["import_channel"] == "url"
 
-    # Clean up
-    import shutil
-    shutil.rmtree(job_dir)
-
+def test_links(tmp_path):
+    root = tmp_path / "lab"
+    path = Store(root).path
+    link = tmp_path / "link"
+    link.symlink_to(root)
+    with pytest.raises(LabError):
+        Store(link / "child")
+    target = tmp_path / "target"
+    target.write_bytes(b"keep")
+    path.unlink()
+    path.symlink_to(target)
+    with pytest.raises(LabError):
+        Store(root)
+    assert target.read_bytes() == b"keep"

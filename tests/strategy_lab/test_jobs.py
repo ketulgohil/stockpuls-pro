@@ -1,20 +1,42 @@
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from core.strategy_lab import LabError, Store, media
 
 
-def test_interrupted_insert(tmp_path):
+def test_without_optional_validator(tmp_path):
+    script = """
+import sys
+from pathlib import Path
+from core.strategy_lab import Store
+store = Store(Path(sys.argv[1]))
+assert store.add_reference("https://instagram.com/p/A/")["status"] == "ready"
+result = store.add_upload("clip.mp4", bytes(4) + b"ftypisom" + bytes(100))
+assert result["status"] == "failed" and result["error"] == "validator_unavailable"
+assert result["retryable"] and result["evidence"]
+"""
+    subprocess.run([sys.executable, "-S", "-c", script, str(tmp_path)],
+                   cwd=Path(__file__).resolve().parents[2], check=True, timeout=10)
+    assert any(row["retryable"] for row in Store(tmp_path).list())
+
+
+def test_interrupted_insert(tmp_path, monkeypatch):
     store = Store(tmp_path)
     url = "https://instagram.com/p/AbC/"
-    with sqlite3.connect(store.path) as db:
-        db.execute("CREATE TRIGGER stop BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT,'stop'); END")
-    with pytest.raises(LabError):
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(store, "_validate", interrupt)
+    with pytest.raises(KeyboardInterrupt):
         store.add_reference(url)
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT count(*) FROM sources").fetchone() == (0,)
-        db.execute("DROP TRIGGER stop")
+        assert db.execute("SELECT count(*) FROM evidence").fetchone() == (0,)
     assert Store(tmp_path).add_reference(url)["duplicate"] is False
 
 
@@ -31,6 +53,8 @@ def test_invalid_after_transient_failure(tmp_path, monkeypatch):
         store.retry(result["id"])
     failed = store.get(result["id"])
     assert failed["error"] == "invalid_video" and not failed["retryable"]
+    with pytest.raises(LabError, match="invalid_video"):
+        Store(tmp_path).add_upload("again.mp4", b"\0\0\0\x18ftypisom" + bytes(100))
 
 
 def test_cleanup_only_expired_failures(tmp_path, monkeypatch):

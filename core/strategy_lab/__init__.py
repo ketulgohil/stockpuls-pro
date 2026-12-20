@@ -13,6 +13,7 @@ from uuid import uuid4
 from . import media
 from .media import LabError
 
+APPLICATION_ID = 0x53504C42  # SPLB
 SCHEMA = (
     """CREATE TABLE sources (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL,
@@ -79,19 +80,29 @@ class Store:
         if ".." in root.parts:
             raise LabError("unsafe_storage")
         self.path = root.expanduser().absolute() / "imports.sqlite3"
-        with self._transaction() as db:
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                if db.execute("SELECT 1 FROM sqlite_master").fetchone():
-                    raise LabError("unsafe_storage")
-                for statement in SCHEMA:
-                    db.execute(statement)
-                db.execute("PRAGMA user_version=1")
-            elif version != 1:
-                raise LabError("unsupported_schema")
+        with self._transaction(initialize=True):
+            pass
+
+    @staticmethod
+    def _check_schema(db, initialize):
+        app_id = db.execute("PRAGMA application_id").fetchone()[0]
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        schema = {row[0] for row in db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")}
+        if initialize and app_id == version == 0 and not schema:
+            for statement in SCHEMA:
+                db.execute(statement)
+            db.execute(f"PRAGMA application_id={APPLICATION_ID}")
+            db.execute("PRAGMA user_version=1")
+            return
+        if app_id != APPLICATION_ID:
+            raise LabError("unsafe_storage")
+        if version != 1:
+            raise LabError("unsupported_schema")
+        if schema != set(SCHEMA):
+            raise LabError("unsafe_storage")
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, initialize=False):
         try:
             _private(self.path)
             with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
@@ -100,6 +111,7 @@ class Store:
                 db.execute("PRAGMA secure_delete=ON")
                 # Serialize deduplication, validation and cleanup across processes.
                 db.execute("BEGIN IMMEDIATE")
+                self._check_schema(db, initialize)
                 yield db
         except (OSError, sqlite3.Error) as exc:
             raise LabError("storage_error") from exc
@@ -112,6 +124,7 @@ class Store:
             for table in ("evidence", "jobs", "sources"):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version=0")
+            db.execute("PRAGMA application_id=0")
 
     def list(self):
         with self._transaction() as db:
@@ -137,7 +150,10 @@ class Store:
         with self._transaction() as db:
             row = db.execute(RECORDS + " WHERE s.identity=?", (identity,)).fetchone()
             if row:
-                return {**_record(row), "duplicate": True}
+                existing = _record(row)
+                if existing["status"] == "failed" and not existing["retryable"]:
+                    raise LabError(existing["error"])
+                return {**existing, "duplicate": True}
             id = uuid4().hex
             db.execute("INSERT INTO sources VALUES (?,?,?,?,?,?,?)",
                        (id, kind, label, _now().isoformat(), digest, len(data), identity))
@@ -151,7 +167,7 @@ class Store:
                 media.decode(fmt, data, self.path.parent)
             except subprocess.TimeoutExpired:
                 status, error = "failed", "validation_timeout"
-            except (OSError, RuntimeError):
+            except (ImportError, OSError, RuntimeError):
                 status, error = "failed", "validator_unavailable"
         db.execute("""INSERT INTO jobs VALUES (?,?,?,?)
                       ON CONFLICT(source_id) DO UPDATE SET status=excluded.status,

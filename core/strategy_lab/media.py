@@ -5,8 +5,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import imageio_ffmpeg
-
 MAX_BYTES = 64 * 1024**2
 TRACKING = r"(?:igsh|igshid|utm_source|utm_medium|utm_campaign|utm_content|utm_term)=[A-Za-z0-9_.=~-]+"
 PERMALINK = re.compile(
@@ -51,6 +49,8 @@ def container(filename: str, data: bytes) -> str:
 
 
 def decode(fmt: str, data: bytes, root: Path) -> None:
+    import imageio_ffmpeg
+
     # stdin is a seekable, unlinked file, so moov-at-end clips work without
     # granting the decoder access to the file or network protocols.
     cmd = [

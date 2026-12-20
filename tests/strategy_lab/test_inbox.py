@@ -34,13 +34,35 @@ def test_private_and_reversible(tmp_path):
     store = Store(root)
     assert root.stat().st_mode & 0o777 == 0o700
     assert store.path.stat().st_mode & 0o777 == 0o600
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("PRAGMA application_id").fetchone()[0] != 0
     store.rollback()
     with sqlite3.connect(store.path) as db:
+        assert db.execute("PRAGMA application_id").fetchone() == (0,)
         assert db.execute("PRAGMA user_version").fetchone() == (0,)
         assert not db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     Store(root).add_reference("https://instagram.com/p/A")
     with pytest.raises(LabError, match="not_empty"):
         store.rollback()
+
+
+@pytest.mark.parametrize("change", [
+    "PRAGMA application_id=0",
+    "PRAGMA application_id=123",
+    "ALTER TABLE jobs ADD COLUMN unrelated TEXT",
+    "CREATE TABLE unrelated (id INTEGER)",
+])
+def test_foreign_or_changed_database_is_preserved(tmp_path, change):
+    store = Store(tmp_path)
+    with sqlite3.connect(store.path) as db:
+        db.execute(change)
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        before = list(db.iterdump())
+    for operation in (store.rollback, store.cleanup, store.list, lambda: Store(tmp_path)):
+        with pytest.raises(LabError, match="unsafe_storage"):
+            operation()
+    with sqlite3.connect(store.path) as db:
+        assert list(db.iterdump()) == before
 
 
 def test_links(tmp_path):

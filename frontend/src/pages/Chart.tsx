@@ -53,14 +53,15 @@ import { ChartPriceMenu, type ChartPriceMenuPosition } from '@/features/chart/Ch
 import { ComparisonPane } from '@/features/chart/ComparisonPane';
 import { SymbolChartPane } from '@/features/chart/SymbolChartPane';
 import { createPaneCrosshair } from '@/features/chart/paneCrosshair';
-import { exchangeDate, exchangeScheduleOptions, exchangeSessionState, quoteBucket, quoteDisplayState } from '@/features/chart/sessions';
+import { exchangeDate, exchangeScheduleOptions, exchangeSessionState, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote } from '@/features/chart/sessions';
 import { chartHistoryOptions, reconcileVisibleRange } from '@/features/chart/history';
 import { useOrdersStore } from '@/stores/paper-trading/useOrdersStore';
 import { usePositionsStore } from '@/stores/paper-trading/usePositionsStore';
 import { OscillatorPane } from '@/features/chart/OscillatorPane';
 import { drawingTimeMilliseconds, drawingTimeline } from '@/features/chart/drawingTimeline';
 import { drawingPrimitive } from '@/features/chart/drawingPrimitive';
-import { indicatorData } from '@/features/chart/indicators';
+import { configurableIndicators, indicatorData, indicatorLabels, indicatorName, indicatorPeriod, separatePaneIndicators } from '@/features/chart/indicators';
+import { cloudOverlay, profileOverlay } from '@/features/chart/studyOverlays';
 import {
   applyQuoteToBar, chartInstrumentKey, chartResolution, drawingSymbolKey, DRAWING_POINTS, INDICATOR_KINDS, loadWorkspace, MAX_COMPANION_PANES, normalizeChartSymbol, sanitizePaneSymbols, sanitizeWorkspace,
   RESOLUTIONS, WORKSPACE_KEY,
@@ -224,17 +225,6 @@ const GROUPS = [
   { label: 'Hours', resolutions: ['1h', '2h', '4h'] },
   { label: 'Daily and longer', resolutions: ['1d', '1wk', '1mo'] },
 ];
-function studyLabels(indicator: Indicator) {
-  switch (indicator.kind) {
-    case 'Bands': return ['Band mid', 'Band upper', 'Band lower'];
-    case 'MACD': return ['MACD', 'MACD signal'];
-    case 'EMA':
-    case 'SMA':
-    case 'RSI': return [`${indicator.kind} ${indicator.period}`];
-    default: return [indicator.kind];
-  }
-}
-
 export function Chart() {
   const wrapperRef = React.useRef<HTMLDivElement>(null);
   const containerRef = React.useRef<HTMLDivElement>(null);
@@ -351,7 +341,8 @@ export function Chart() {
   const [searchIndex, setSearchIndex] = React.useState(-1);
   const symbolResultsId = React.useId();
   const chooseSymbol = symbolInput.trim().toUpperCase();
-  const searching = chooseSymbol.length >= 2 && chartInstrumentKey(chooseSymbol) !== instrument;
+  const isContractKey = chooseSymbol.includes('|') && Boolean(normalizeChartSymbol(chooseSymbol));
+  const searching = !isContractKey && chooseSymbol.length >= 2 && chartInstrumentKey(chooseSymbol) !== instrument;
   const symbolQuery = useQuery({
     queryKey: ['chart-symbol-search', chooseSymbol],
     enabled: searchOpen && searching,
@@ -553,14 +544,14 @@ export function Chart() {
     .filter(indicator => indicator.visible)
     .map(indicator => {
       const series = indicatorData(chartData, indicator);
-      const labels = studyLabels(indicator);
+      const labels = indicatorLabels(indicator);
       const values = series.map((points, index) => ({
         label: labels[index],
         byTime: new Map(points.map(point => [candleTimeKey(point.time), point.value])),
       }));
       return { indicator, series, values };
     }), [chartData, workspace.indicators]);
-  const oscillators = studies.filter(({ indicator }) => indicator.kind === 'RSI' || indicator.kind === 'MACD');
+  const oscillators = studies.filter(({ indicator }) => separatePaneIndicators.has(indicator.kind));
   const liveBarRef = useRef<CandleData | null>(null);
   const [liveLegend, setLiveLegend] = React.useState<{ history: CandleData[]; bar: CandleData } | null>(null);
   const currentScopeRef = useRef(scope);
@@ -577,6 +568,10 @@ export function Chart() {
   const studyColors: Record<IndicatorKind, string> = {
     EMA: palette.primary, SMA: palette.warning, VWAP: palette.info, RSI: palette.rising,
     MACD: palette.falling, Bands: palette.info, Volume: palette.secondary,
+    Supertrend: palette.rising, ATR: palette.warning, ADX: palette.primary,
+    'Pivot Points': palette.info, 'Fibonacci Retracement': palette.warning,
+    'Open Interest': palette.info, 'Volume Profile': palette.primary,
+    'Stochastic RSI': palette.rising, 'Ichimoku Cloud': palette.info,
   };
   const chartOptions = useMemo<DeepPartial<ChartOptions>>(() => {
     return {
@@ -652,9 +647,10 @@ export function Chart() {
 
   const fittedScope = useRef('');
   const displayedHistory = useRef<CandleData[]>([]);
+  const quoteHistoryRefresh = useRef<{ scope: string; at: number; trade: string } | null>(null);
   const updateMain = (series: MainSeries, bar: CandleData) => {
     const type = series.seriesType();
-    series.update(type === 'Line' || type === 'Area' ? { time: bar.time, value: bar.close } : bar);
+    series.update(type === 'Line' || type === 'Area' ? { time: bar.time, value: bar.close } : { ...bar });
   };
   React.useEffect(() => {
     const container = containerRef.current;
@@ -758,7 +754,10 @@ export function Chart() {
         : undefined;
       liveBarRef.current = null;
       const type = series.seriesType();
-      series.setData(type === 'Line' || type === 'Area' ? chartData.map(bar => ({ time: bar.time, value: bar.close })) : chartData);
+      // Lightweight Charts converts date strings in place. Keep application candle times intact.
+      series.setData(chartData.map(bar => type === 'Line' || type === 'Area'
+        ? { time: bar.time, value: bar.close }
+        : { ...bar }));
       if (chartData.length && fittedScope.current !== scope) {
         const saved = workspaceRef.current.visible[scope];
         if (saved && Number.isFinite(saved.from) && Number.isFinite(saved.to) && saved.to > saved.from && saved.to >= 0 && saved.from < chartData.length) {
@@ -781,13 +780,26 @@ export function Chart() {
     const last = liveBarRef.current ?? chartData.at(-1);
     const exchange = history.data?.exchange;
     if (replaying || !series || !quote || !last || !exchange) return;
-    const time = quoteBucket(quote.tradeTimestamp, timeframe, exchange, exchangeSchedule.data, last.time, Date.now());
+    const now = Date.now();
+    const time = quoteBucket(quote.tradeTimestamp, timeframe, exchange, exchangeSchedule.data, last.time, now);
     const live = time === undefined ? undefined : applyQuoteToBar(last, time, quote.price);
-    if (!live || live === liveBarRef.current) return;
+    if (!live) {
+      if (history.isFetching || exchangeSchedule.isPending || quote.price === last.close ||
+          !shouldRefreshCandlesForQuote(quote, exchange, exchangeSchedule.data, now)) return;
+      const trade = `${quote.tradeTimestamp ?? ''}:${quote.price}`;
+      const previous = quoteHistoryRefresh.current;
+      if (previous?.scope === scope && (previous.trade === trade || now - previous.at < 10_000)) return;
+      quoteHistoryRefresh.current = { scope, at: now, trade };
+      pendingHistoryRefresh.current = { instrument, resolution };
+      void queryClient.invalidateQueries({ queryKey: chartHistoryOptions(instrument, resolution).queryKey, exact: true });
+      return;
+    }
+    if (live === liveBarRef.current) return;
     liveBarRef.current = live;
     updateMain(series, live);
     setLiveLegend({ history: chartData, bar: live });
-  }, [chartData, chartType, chartOptions, quote, timeframe, replaying, history.data?.exchange, exchangeSchedule.data]);
+  }, [chartData, chartType, chartOptions, quote, timeframe, replaying, history.data?.exchange, exchangeSchedule.data,
+    history.isFetching, exchangeSchedule.isPending, scope, instrument, resolution, queryClient]);
 
   const livePriceLine = useRef<IPriceLine | null>(null);
   const livePrice = quote?.price;
@@ -813,12 +825,26 @@ export function Chart() {
     const chart = chartRef.current;
     if (!chart) return;
     const registry: ISeriesApi<'Line' | 'Histogram'>[] = [];
+    const main = seriesRef.current;
+    const overlays: Parameters<MainSeries['attachPrimitive']>[0][] = [];
     for (const { indicator, series: studySeries } of studies) {
-      if (indicator.kind === 'RSI' || indicator.kind === 'MACD') continue;
+      if (separatePaneIndicators.has(indicator.kind)) continue;
+      if (main && (indicator.kind === 'Volume Profile' || indicator.kind === 'Ichimoku Cloud')) {
+        const scale = chart.timeScale();
+        const priceToY = (price: number) => main.priceToCoordinate(price);
+        const view = indicator.kind === 'Volume Profile'
+          ? profileOverlay(chartData, () => scale.getVisibleLogicalRange(), priceToY, indicator.color)
+          : cloudOverlay(chartData, index => scale.logicalToCoordinate(index), priceToY, palette.rising, palette.falling);
+        const primitive = { paneViews: () => [view] };
+        main.attachPrimitive(primitive);
+        overlays.push(primitive);
+      }
       const pane = indicator.kind === 'Volume';
       studySeries.forEach((points, index) => {
         const options = { color: indicator.color, priceScaleId: pane ? indicator.id : 'right', priceLineVisible: false, lastValueVisible: false };
-        const series = indicator.kind === 'Volume' ? chart.addHistogramSeries(options) : chart.addLineSeries({ ...options, lineWidth: 1, lineStyle: index ? 2 : 0 });
+        const series = indicator.kind === 'Volume' ? chart.addHistogramSeries(options) : chart.addLineSeries({ ...options, lineWidth: 1, lineStyle: index ? 2 : 0,
+          lineType: indicator.kind === 'Pivot Points' || indicator.kind === 'Fibonacci Retracement' ? 1 : 0,
+        });
         series.setData(indicator.kind === 'Volume' ? points.map((point, barIndex) => ({
           ...point, color: `${chartData[barIndex].close >= chartData[barIndex].open ? palette.rising : palette.falling}CC`,
         })) : points);
@@ -827,7 +853,9 @@ export function Chart() {
       });
     }
     return () => {
-      if (chartRef.current === chart) for (const series of registry) chart.removeSeries(series);
+      if (chartRef.current !== chart) return;
+      if (main && seriesRef.current === main) for (const overlay of overlays) main.detachPrimitive(overlay);
+      for (const series of registry) chart.removeSeries(series);
     };
   }, [chartData, chartType, chartOptions, studies, palette]);
 
@@ -1400,7 +1428,9 @@ export function Chart() {
   const inspectionIndex = inspection?.scope === scope ? Math.min(inspection.index, chartData.length - 1) : -1;
   const keyboardCandle = !activeTool && inspectionIndex >= 0 ? chartData[inspectionIndex] : undefined;
   const latestCandle = !replaying && liveLegend?.history === chartData ? liveLegend.bar : indicators.last;
-  const inspectedCandle = keyboardCandle ?? crosshair?.candle ?? latestCandle;
+  const selectedCandle = keyboardCandle ?? crosshair?.candle;
+  const inspectedCandle = !selectedCandle || (latestCandle && candleTimeKey(selectedCandle.time) === candleTimeKey(latestCandle.time))
+    ? latestCandle : selectedCandle;
   const inspectCandle = (index: number) => {
     const bar = chartData[index];
     const series = seriesRef.current;
@@ -1480,6 +1510,10 @@ export function Chart() {
               onChange={event => { setSymbolInput(event.target.value); setSearchOpen(true); setSearchIndex(-1); }}
               onKeyDown={event => {
                 if (event.key === 'Enter') {
+                  if (isContractKey) {
+                    handleSymbolChange(chooseSymbol);
+                    return;
+                  }
                   if (searchOpen && searching && symbolQuery.isFetching && !activeSuggestion) return;
                   const exact = suggestions.find(item => chartInstrumentKey(item.symbol) === chartInstrumentKey(chooseSymbol));
                   const typedSymbol = chartInstrumentKey(chooseSymbol) === instrument ? symbol : symbolInput;
@@ -1677,23 +1711,27 @@ export function Chart() {
       {showIndicators && (
         <section className="border-b flex flex-wrap gap-2 p-2 items-center bg-card" aria-label="Indicator settings">
           <select aria-label="Indicator kind" className="bg-card border rounded p-1" value={addKind} onChange={event => setAddKind(event.target.value as IndicatorKind)}>
-            {INDICATOR_KINDS.map(kind => <option key={kind}>{kind}</option>)}
+            {INDICATOR_KINDS.map(kind => <option key={kind} value={kind}>{indicatorName(kind)}</option>)}
           </select>
           <select aria-label="Indicator template" value="" onChange={event => {
             const kinds: IndicatorKind[] = event.target.value === 'trend' ? ['EMA', 'SMA', 'Volume']
               : event.target.value === 'momentum' ? ['RSI', 'MACD', 'Volume'] : ['VWAP', 'Bands', 'Volume'];
             setWorkspace(previous => ({ ...previous, indicators: kinds.map(kind => ({
-              id: crypto.randomUUID(), kind, period: kind === 'RSI' ? 14 : 20, color: studyColors[kind], visible: true,
+              id: crypto.randomUUID(), kind, period: indicatorPeriod(kind), color: studyColors[kind], visible: true,
             })) }));
           }}>
             <option value="" disabled>Indicator templates</option><option value="trend">Trend</option>
             <option value="momentum">Momentum</option><option value="intraday">Intraday</option>
           </select>
-          <Button size="sm" onClick={() => setWorkspace(previous => ({ ...previous, indicators: [...previous.indicators, { id: crypto.randomUUID(), kind: addKind, period: addKind === 'RSI' ? 14 : 20, color: studyColors[addKind], visible: true }] }))}>Add indicator</Button>
+          <Button size="sm" onClick={() => setWorkspace(previous => ({ ...previous, indicators: [...previous.indicators, { id: crypto.randomUUID(), kind: addKind, period: indicatorPeriod(addKind), color: studyColors[addKind], visible: true }] }))}>Add indicator</Button>
           {workspace.indicators.map((item, index) => (
             <div className="flex items-center gap-1 border rounded px-1" key={item.id}>
-              <label><input type="checkbox" checked={item.visible} onChange={event => patchIndicator(item.id, { visible: event.target.checked })} /> {item.kind}</label>
-              {['EMA', 'SMA', 'RSI', 'Bands'].includes(item.kind) &&
+              <label><input type="checkbox" checked={item.visible} onChange={event => patchIndicator(item.id, { visible: event.target.checked })} /> {indicatorName(item.kind)}</label>
+              {item.visible && item.kind === 'VWAP' && !RESOLUTIONS[timeframe].minutes &&
+                <span className="text-xs text-muted-foreground">Intraday intervals only</span>}
+              {item.visible && item.kind === 'Volume Profile' &&
+                <span className="text-xs text-muted-foreground">Estimated from visible candles</span>}
+              {configurableIndicators.has(item.kind) &&
                 <input className="w-14 bg-card" type="number" min={2} max={250} aria-label={`${item.kind} period`} defaultValue={item.period} onBlur={event => {
                   const period = Math.min(250, Math.max(2, Math.round(Number(event.target.value) || item.period)));
                   event.target.value = String(period);

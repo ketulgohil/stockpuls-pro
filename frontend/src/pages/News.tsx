@@ -12,7 +12,6 @@ import { Select } from '@/components/ui/select';
 import { cn } from '@/components/ui/cn';
 import { useQuery } from '@tanstack/react-query';
 import { request } from '@/api/client';
-import { MOCK_NEWS as MOCK_NEWS_API } from '@/mocks/market';
 
 type NewsCategory = 'market' | 'earnings' | 'ipo' | 'macro' | 'sector' | 'regulatory' | 'all';
 type NewsSentiment = 'bullish' | 'bearish' | 'neutral';
@@ -32,7 +31,7 @@ interface NewsItem {
 }
 
 interface NewsApiItem {
-  id?: string;
+  id?: string | number;
   title?: string;
   headline?: string;
   summary?: string;
@@ -41,6 +40,7 @@ interface NewsApiItem {
   url?: string;
   time?: string;
   publishedAt?: string | number;
+  published?: string | number;
   kind?: string;
   ticker?: string;
   topics?: string[];
@@ -54,6 +54,10 @@ interface NewsApiItem {
 interface NewsApiResponse {
   items?: NewsApiItem[];
   news?: NewsApiItem[];
+  checked?: string;
+  updated_at?: string;
+  provider?: string;
+  status?: 'current' | 'stale';
 }
 
 const SENTIMENT_HINTS = {
@@ -102,13 +106,13 @@ function articleURL(value?: string) {
 
 function mapNewsItem(item: NewsApiItem): NewsItem {
   const headline = item.headline?.trim() || item.title?.trim() || 'Untitled market update';
-  const publishedAt = articleTimestamp(item.publishedAt ?? item.time);
+  const publishedAt = articleTimestamp(item.publishedAt ?? item.published ?? item.time);
   const url = articleURL(item.url ?? item.link);
   const source = item.source?.trim() || 'Source unavailable';
   const sentiment = String(item.sentiment ?? '').toLowerCase();
 
   return {
-    id: item.id ?? url ?? JSON.stringify([source, headline, publishedAt]),
+    id: item.id != null ? String(item.id) : url ?? JSON.stringify([source, headline, publishedAt]),
     headline,
     summary: item.summary ?? '',
     source,
@@ -117,7 +121,8 @@ function mapNewsItem(item: NewsApiItem): NewsItem {
     category: CATEGORIES.find(category => category.value !== 'all' && category.value === item.category)?.value ?? inferCategory(item),
     sentiment: inferSentiment(item),
     sentimentSource: ['bullish', 'bearish', 'positive', 'negative', 'neutral'].includes(sentiment) ? 'provider' : 'estimated',
-    symbols: item.symbols ?? (item.ticker ? [item.ticker.replace(/\.(NS|BO)$/i, '')] : []),
+    symbols: Array.isArray(item.symbols) ? item.symbols.filter(symbol => typeof symbol === 'string')
+      : (item.ticker ? [item.ticker.replace(/\.(NS|BO)$/i, '')] : []),
     tags: item.tags ?? item.topics ?? [],
   };
 }
@@ -132,10 +137,6 @@ const CATEGORIES: { value: NewsCategory; label: string; icon: typeof Newspaper }
   { value: 'regulatory', label: 'Regulatory', icon: AlertTriangle },
 ];
 
-const FALLBACK_NEWS: NewsItem[] = MOCK_NEWS_API.map((item) =>
-  mapNewsItem(item as unknown as NewsApiItem)
-);
-
 const SENTIMENT_COLORS: Record<NewsSentiment, { bg: string; text: string; icon: typeof TrendingUp | typeof TrendingDown | typeof AlertTriangle }> = {
   bullish: { bg: 'bg-bullish/10', text: 'text-bullish', icon: TrendingUp },
   bearish: { bg: 'bg-bearish/10', text: 'text-bearish', icon: TrendingDown },
@@ -149,8 +150,13 @@ function latestFirst(a: NewsItem, b: NewsItem) {
 }
 
 const EMPTY_NEWS: NewsItem[] = [];
-const SAMPLE_FEED = { sample: true, articles: FALLBACK_NEWS };
-type NewsFeed = { sample: boolean; articles: NewsItem[] };
+type NewsFeed = {
+  articles: NewsItem[];
+  provider?: string;
+  checked?: string;
+  updatedAt?: string;
+  status: 'current' | 'stale';
+};
 
 export function News() {
   const [category, setCategory] = useState<NewsCategory>('all');
@@ -165,20 +171,24 @@ export function News() {
       const response = await request<NewsApiResponse>('/news', { signal });
       const articles = [...new Map((response.items ?? response.news ?? [])
         .map(mapNewsItem).map(article => [article.id, article])).values()].sort(latestFirst);
-      return articles.length ? { sample: false, articles } : SAMPLE_FEED;
+      return {
+        articles, provider: response.provider, checked: response.checked, updatedAt: response.updated_at,
+        status: response.status ?? 'current',
+      } satisfies NewsFeed;
     },
     retry: false,
     refetchInterval: 60_000,
   });
-  const candidate = feed.data ?? (feed.isError ? SAMPLE_FEED : undefined);
-
   useEffect(() => {
-    if (candidate) setVisibleFeed(current => current ?? candidate);
-  }, [candidate]);
+    if (!feed.data) return;
+    const latest = feed.data;
+    setVisibleFeed(current => !current?.articles.length || !latest.articles.length ? latest : current);
+  }, [feed.data]);
 
   const newsData = visibleFeed?.articles ?? EMPTY_NEWS;
   const isLoading = !visibleFeed && !feed.isError;
-  const hasUpdates = Boolean(visibleFeed && feed.data && visibleFeed !== feed.data);
+  const hasUpdates = Boolean(visibleFeed && feed.data?.status === 'current' && visibleFeed.articles !== feed.data.articles);
+  const showingStale = newsData.length > 0 && (feed.isError || feed.data?.status === 'stale');
 
   const filteredNews = useMemo(() => {
     let result = [...newsData];
@@ -235,19 +245,22 @@ export function News() {
             Check for updates
           </Button>
           <span className="text-xs text-muted-foreground">
-            Feed checked: {feed.dataUpdatedAt ? formatFeedTime(feed.dataUpdatedAt) : '—'}
+            Feed checked: {feed.data?.checked ? formatFeedTime(feed.data.checked) : feed.dataUpdatedAt ? formatFeedTime(feed.dataUpdatedAt) : '—'}
           </span>
         </div>
       </div>
 
       <div className="flex min-h-10 flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs">
         <span role="status">
-          {feed.isError ? visibleFeed?.sample ? 'News feed unavailable. Showing sample headlines.' : 'Latest news check failed. Showing the previous feed.'
-            : visibleFeed?.sample ? 'No publisher items available. Showing sample headlines.'
-            : isLoading ? 'Loading publisher headlines…' : 'Publisher feed'}
+          {showingStale ? 'Showing earlier headlines. The latest provider check failed.'
+            : feed.isError ? 'News feed unavailable. Try again shortly.'
+            : isLoading ? 'Loading publisher headlines…'
+            : !newsData.length ? 'The publisher feed returned no headlines.'
+            : hasUpdates ? 'Updated headlines are available.' : visibleFeed?.provider || 'Publisher feed'}
+          {showingStale && visibleFeed?.updatedAt && <> Last successful fetch <FeedTime value={visibleFeed.updatedAt} />.</>}
         </span>
         <Button size="sm" variant="outline" disabled={!hasUpdates} onClick={() => {
-          setVisibleFeed(feed.data);
+          if (feed.data) setVisibleFeed(feed.data);
           heading.current?.focus({ preventScroll: true });
         }}>Show updated headlines</Button>
       </div>
@@ -326,7 +339,7 @@ export function News() {
       {!isLoading && (
         <div className="space-y-md">
           {filteredNews.map(news => (
-            <NewsCard key={news.id} news={news} sample={visibleFeed?.sample ?? false} />
+            <NewsCard key={news.id} news={news} />
           ))}
         </div>
       )}
@@ -343,8 +356,8 @@ export function News() {
         <Card className="card-dashboard">
           <CardBody className="p-lg text-center">
             <Filter className="h-12 w-12 text-muted-foreground/50 mx-auto mb-md" />
-            <p className="text-muted-foreground">{newsData.length ? 'No news matches your filters' : 'No headlines available'}</p>
-            <p className="text-xs text-muted-foreground/70 mt-xs">Try adjusting your search or category</p>
+            <p className="text-muted-foreground">{newsData.length ? 'No news matches your filters' : feed.isError ? 'Headlines unavailable' : 'No headlines available'}</p>
+            {newsData.length > 0 && <p className="text-xs text-muted-foreground/70 mt-xs">Try adjusting your search or category</p>}
           </CardBody>
         </Card>
       )}
@@ -366,7 +379,7 @@ function SentimentCard({ title, count, color, icon: Icon }: { title: string; cou
   );
 }
 
-function NewsCard({ news, sample }: { news: NewsItem; sample: boolean }) {
+function NewsCard({ news }: { news: NewsItem }) {
   const sentiment = SENTIMENT_COLORS[news.sentiment];
   return (
     <FeedEntry
@@ -374,8 +387,8 @@ function NewsCard({ news, sample }: { news: NewsItem; sample: boolean }) {
       title={news.headline}
       reason={news.summary}
       metadata={<>
-        <span>{sample ? `Sample source · ${news.source}` : news.source}</span>
-        {sample ? <span>Sample publication time</span> : <FeedTime value={news.publishedAt} />}
+        <span>{news.source}</span>
+        <FeedTime value={news.publishedAt} />
       </>}
       status={<>
         <Badge variant="default" size="sm" className={cn(sentiment.bg, sentiment.text)}>
@@ -383,7 +396,7 @@ function NewsCard({ news, sample }: { news: NewsItem; sample: boolean }) {
         </Badge>
         <FeedStatus>{news.category}</FeedStatus>
       </>}
-      actions={!sample && news.url && <Button variant="outline" size="sm" asChild>
+      actions={news.url && <Button variant="outline" size="sm" asChild>
         <a href={news.url} target="_blank" rel="noopener noreferrer" aria-label={`Read ${news.headline} at the source`}>
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> Read at source
         </a>

@@ -1,5 +1,6 @@
 import type { Time } from 'lightweight-charts';
-import type { ChartBar, Indicator } from './workspace';
+import { exchangeDate } from './sessions';
+import type { ChartBar, Indicator, IndicatorKind } from './workspace';
 
 export interface Point { time: Time; value: number; color?: string }
 
@@ -11,8 +12,87 @@ function exponential(values: number[], period: number) {
   });
 }
 
+export const indicatorName = (kind: IndicatorKind) => kind === 'Bands' ? 'Bollinger Bands' : kind;
+export const indicatorPeriod = (kind: IndicatorKind) =>
+  ({ RSI: 14, ATR: 14, ADX: 14, Supertrend: 10, 'Stochastic RSI': 14, 'Fibonacci Retracement': 50 } as Partial<Record<IndicatorKind, number>>)[kind] ?? 20;
+export const configurableIndicators = new Set<IndicatorKind>([
+  'EMA', 'SMA', 'RSI', 'Bands', 'ATR', 'ADX', 'Supertrend', 'Stochastic RSI', 'Fibonacci Retracement',
+]);
+export const separatePaneIndicators = new Set<IndicatorKind>(['RSI', 'MACD', 'ATR', 'ADX', 'Open Interest', 'Stochastic RSI']);
+
+const fibRatios = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+
+export function indicatorLabels(indicator: Indicator): string[] {
+  switch (indicator.kind) {
+    case 'Bands': return ['Band mid', 'Band upper', 'Band lower'];
+    case 'MACD': return ['MACD', 'MACD signal', 'MACD histogram'];
+    case 'ADX': return ['ADX', '+DI', '−DI'];
+    case 'Pivot Points': return ['Pivot', 'R1', 'S1', 'R2', 'S2', 'R3', 'S3'];
+    case 'Fibonacci Retracement': return fibRatios.map(ratio => `Fib ${(ratio * 100).toFixed(1)}%`);
+    case 'Stochastic RSI': return ['Stoch RSI %K', 'Stoch RSI %D'];
+    case 'Ichimoku Cloud': return ['Conversion', 'Base', 'Span A', 'Span B', 'Lagging'];
+    default: return [configurableIndicators.has(indicator.kind) ? `${indicator.kind} ${indicator.period}` : indicator.kind];
+  }
+}
+
+function wilder(values: number[], period: number) {
+  let count = 0;
+  let total = 0;
+  return values.map(value => {
+    if (!Number.isFinite(value)) return NaN;
+    count++;
+    total = count <= period ? total + value : total - total / period + value;
+    return count >= period ? total / period : NaN;
+  });
+}
+
+function rangeOf(bars: ChartBar[]) {
+  const high = Math.max(...bars.map(bar => bar.high));
+  const low = Math.min(...bars.map(bar => bar.low));
+  return { high, low };
+}
+
+export function ichimokuValues(bars: ChartBar[]) {
+  const midpoint = (length: number) => bars.map((_, i) => {
+    if (i < length - 1) return NaN;
+    const { high, low } = rangeOf(bars.slice(i - length + 1, i + 1));
+    return (high + low) / 2;
+  });
+  const conversion = midpoint(9);
+  const base = midpoint(26);
+  return { conversion, base, spanA: conversion.map((value, i) => (value + base[i]) / 2), spanB: midpoint(52) };
+}
+
+function pivotLevels(high: number, low: number, close: number) {
+  const pivot = (high + low + close) / 3;
+  return [pivot, 2 * pivot - low, 2 * pivot - high, pivot + high - low, pivot - high + low,
+    high + 2 * (pivot - low), low - 2 * (high - pivot)];
+}
+
+export function volumeProfile(bars: ChartBar[], binCount = 24) {
+  const traded = bars.filter(bar => Number.isFinite(bar.volume) && bar.volume! > 0);
+  if (!traded.length) return [];
+  const { high, low } = rangeOf(traded);
+  if (high === low) return [{ low, high, volume: traded.reduce((sum, bar) => sum + (bar.volume ?? 0), 0) }];
+  const step = (high - low) / binCount;
+  const bins = Array.from({ length: binCount }, (_, i) => ({ low: low + i * step, high: low + (i + 1) * step, volume: 0 }));
+  for (const bar of traded) {
+    const volume = bar.volume ?? 0;
+    if (bar.high === bar.low) {
+      bins[Math.min(binCount - 1, Math.floor((bar.low - low) / step))].volume += volume;
+      continue;
+    }
+    for (const bin of bins) {
+      const overlap = Math.max(0, Math.min(bin.high, bar.high) - Math.max(bin.low, bar.low));
+      bin.volume += volume * overlap / (bar.high - bar.low);
+    }
+  }
+  return bins;
+}
+
 export function indicatorData(bars: ChartBar[], indicator: Indicator): Point[][] {
-  const { kind, period } = indicator;
+  const { kind } = indicator;
+  const period = Math.round(indicator.period);
   const closes = bars.map(bar => bar.close);
   const points = (values: number[], offset = 0) =>
     values.flatMap((value, i) => i >= offset && Number.isFinite(value) ? [{ time: bars[i].time, value }] : []);
@@ -35,17 +115,16 @@ export function indicatorData(bars: ChartBar[], indicator: Indicator): Point[][]
     let date = '';
     let volume = 0;
     let sum = 0;
-    const exchangeDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' });
     return [bars.flatMap(bar => {
       if (typeof bar.time !== 'number') return [];
-      const next = exchangeDate.format(bar.time * 1000);
+      const next = exchangeDate(bar.time * 1000);
       if (next !== date) { volume = 0; sum = 0; date = next; }
       volume += bar.volume ?? 0;
       sum += (bar.high + bar.low + bar.close) / 3 * (bar.volume ?? 0);
       return volume ? [{ time: bar.time, value: sum / volume }] : [];
     })];
   }
-  if (kind === 'RSI') {
+  if (kind === 'RSI' || kind === 'Stochastic RSI') {
     let gain = 0;
     let loss = 0;
     const values = closes.map((value, index) => {
@@ -58,10 +137,98 @@ export function indicatorData(bars: ChartBar[], indicator: Indicator): Point[][]
       if (index < period) return NaN;
       return loss ? 100 - 100 / (1 + gain / loss) : gain ? 100 : 50;
     });
-    return [points(values)];
+    if (kind === 'RSI') return [points(values)];
+    const raw = values.map((value, i) => {
+      if (i < 2 * period - 1) return NaN;
+      const window = values.slice(i - period + 1, i + 1);
+      const low = Math.min(...window);
+      const high = Math.max(...window);
+      return high === low ? 0 : 100 * (value - low) / (high - low);
+    });
+    const smooth = (source: number[]) => source.map((value, i) => (value + source[i - 1] + source[i - 2]) / 3);
+    const k = smooth(raw);
+    return [points(k), points(smooth(k))];
+  }
+  if (kind === 'Open Interest') return [bars.flatMap(bar =>
+    typeof bar.open_interest === 'number' && Number.isFinite(bar.open_interest) && bar.open_interest >= 0
+      ? [{ time: bar.time, value: bar.open_interest }] : []
+  )];
+  if (kind === 'Volume Profile') return [];
+  if (kind === 'Pivot Points') {
+    let active: { date: string; high: number; low: number; close: number } | undefined;
+    let levels = Array<number>(7).fill(NaN);
+    const rows = bars.map(bar => {
+      const date = typeof bar.time === 'number' ? exchangeDate(bar.time * 1000) : String(bar.time);
+      if (active?.date === date) {
+        active.high = Math.max(active.high, bar.high);
+        active.low = Math.min(active.low, bar.low);
+        active.close = bar.close;
+      } else {
+        if (active) levels = pivotLevels(active.high, active.low, active.close);
+        active = { date, high: bar.high, low: bar.low, close: bar.close };
+      }
+      return levels;
+    });
+    return levels.map((_, index) => points(rows.map(row => row[index])));
+  }
+  if (kind === 'Fibonacci Retracement') {
+    const ranges = bars.map((_, i) => {
+      if (i < period - 1) return undefined;
+      const window = bars.slice(i - period + 1, i + 1);
+      const { high, low } = rangeOf(window);
+      const rising = window.findIndex(bar => bar.high === high) >= window.findIndex(bar => bar.low === low);
+      return { high, low, rising };
+    });
+    return fibRatios.map(ratio => points(ranges.map(range => range
+      ? range.rising ? range.high - ratio * (range.high - range.low) : range.low + ratio * (range.high - range.low)
+      : NaN)));
+  }
+  if (kind === 'Ichimoku Cloud') {
+    const { conversion, base, spanA, spanB } = ichimokuValues(bars);
+    return [points(conversion), points(base),
+      points(bars.map((_, i) => spanA[i - 26])),
+      points(bars.map((_, i) => spanB[i - 26])),
+      points(bars.map((_, i) => closes[i + 26]))];
+  }
+  if (kind === 'ATR' || kind === 'ADX' || kind === 'Supertrend') {
+    const trueRange = bars.map((bar, i) => i
+      ? Math.max(bar.high - bar.low, Math.abs(bar.high - closes[i - 1]), Math.abs(bar.low - closes[i - 1]))
+      : bar.high - bar.low);
+    if (kind === 'ADX') trueRange[0] = NaN;
+    const atr = wilder(trueRange, period);
+    if (kind === 'ATR') return [points(atr)];
+    if (kind === 'ADX') {
+      const moves = bars.map((bar, i) => i ? [bar.high - bars[i - 1].high, bars[i - 1].low - bar.low] : [NaN, NaN]);
+      const directional = (index: number) => wilder(moves.map(([up, down], i) => {
+        if (!i) return NaN;
+        const move = index === 0 ? up : down;
+        return move > Math.max(0, index === 0 ? down : up) ? move : 0;
+      }), period).map((value, i) => atr[i] === 0 ? 0 : 100 * value / atr[i]);
+      const plus = directional(0);
+      const minus = directional(1);
+      const dx = plus.map((value, i) => {
+        const sum = value + minus[i];
+        return sum === 0 ? 0 : 100 * Math.abs(value - minus[i]) / sum;
+      });
+      return [points(wilder(dx, period)), points(plus), points(minus)];
+    }
+    let upper = NaN;
+    let lower = NaN;
+    let rising = false;
+    return [bars.flatMap((bar, i) => {
+      if (!Number.isFinite(atr[i])) return [];
+      const midpoint = (bar.high + bar.low) / 2;
+      const nextUpper = midpoint + 3 * atr[i];
+      const nextLower = midpoint - 3 * atr[i];
+      upper = !Number.isFinite(upper) || nextUpper < upper || closes[i - 1] > upper ? nextUpper : upper;
+      lower = !Number.isFinite(lower) || nextLower > lower || closes[i - 1] < lower ? nextLower : lower;
+      rising = rising ? bar.close >= lower : bar.close > upper;
+      return [{ time: bar.time, value: rising ? lower : upper, color: rising ? undefined : '#ef4444' }];
+    })];
   }
   const fast = exponential(closes, 12);
   const slow = exponential(closes, 26);
   const macd = fast.map((value, index) => value - slow[index]);
-  return [points(macd, 25), points(exponential(macd, 9), 33)];
+  const signal = exponential(macd, 9);
+  return [points(macd, 25), points(signal, 33), points(macd.map((value, i) => value - signal[i]), 33)];
 }

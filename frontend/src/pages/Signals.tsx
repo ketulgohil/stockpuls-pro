@@ -1,152 +1,54 @@
-import { FeedEntry, FeedStatus, FeedTime, formatFeedTime } from '@/features/feeds/FeedEntry';
+import { FeedEntry, FeedStatus, formatFeedTime } from '@/features/feeds/FeedEntry';
 import '@/features/feeds/feeds.css';
+import { api } from '@/api/client';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
 import { useState } from 'react';
-import { Zap, ArrowUp, ArrowDown, Minus, Filter, X, RefreshCw } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { Zap, ArrowUp, ArrowDown, Filter, X, RefreshCw } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
 
-type SignalType = 'BUY' | 'SELL' | 'HOLD';
-type FilterType = 'all' | 'BUY' | 'SELL' | 'HOLD';
+type SignalType = 'BUY' | 'SELL';
+type FilterType = 'all' | SignalType;
 
 interface Signal {
-  id: string;
   symbol: string;
-  name: string;
-  signal: SignalType;
-  confidence: number;
-  rationale: string;
-  timestamp: string;
-  changePercent: number;
+  type: SignalType;
+  indicator: string;
+  strength: string;
+  message: string;
+  price: number;
 }
 
-const MOCK_SIGNALS: Signal[] = [
-  {
-    id: '1',
-    symbol: 'RELIANCE',
-    name: 'Reliance Industries Ltd',
-    signal: 'BUY',
-    confidence: 87,
-    rationale: 'Strong volume breakout above 20-day EMA with bullish MACD crossover. Sector rotation favoring energy.',
-    timestamp: '2024-01-15T09:30:00Z',
-    changePercent: 2.15,
-  },
-  {
-    id: '2',
-    symbol: 'TCS',
-    name: 'Tata Consultancy Services',
-    signal: 'BUY',
-    confidence: 72,
-    rationale: 'Reclaiming 50-day SMA with rising RSI momentum. Large-cap IT sector showing relative strength.',
-    timestamp: '2024-01-15T09:25:00Z',
-    changePercent: 1.85,
-  },
-  {
-    id: '3',
-    symbol: 'INFY',
-    name: 'Infosys Ltd',
-    signal: 'SELL',
-    confidence: 65,
-    rationale: 'Bearish divergence on daily RSI. Failed breakout attempt at resistance. Lower highs forming.',
-    timestamp: '2024-01-15T09:20:00Z',
-    changePercent: -0.75,
-  },
-  {
-    id: '4',
-    symbol: 'HDFCBANK',
-    name: 'HDFC Bank Ltd',
-    signal: 'HOLD',
-    confidence: 58,
-    rationale: 'Trading in tight range between support and resistance. Awaiting quarterly results for direction.',
-    timestamp: '2024-01-15T09:15:00Z',
-    changePercent: 0.95,
-  },
-  {
-    id: '5',
-    symbol: 'ICICIBANK',
-    name: 'ICICI Bank Ltd',
-    signal: 'BUY',
-    confidence: 81,
-    rationale: 'Cup and handle pattern completing. Volume surge on breakout day. Banking sector momentum.',
-    timestamp: '2024-01-15T09:10:00Z',
-    changePercent: 3.20,
-  },
-  {
-    id: '6',
-    symbol: 'HINDUNILVR',
-    name: 'Hindustan Unilever Ltd',
-    signal: 'SELL',
-    confidence: 70,
-    rationale: 'Head and shoulders pattern confirmed. MACD bearish crossover. FMCG sector under pressure.',
-    timestamp: '2024-01-15T09:05:00Z',
-    changePercent: -1.45,
-  },
-  {
-    id: '7',
-    symbol: 'ITC',
-    name: 'ITC Ltd',
-    signal: 'HOLD',
-    confidence: 52,
-    rationale: 'Consolidating near 52-week high. Mixed signals from oscillators. Cautious stance advised.',
-    timestamp: '2024-01-15T09:00:00Z',
-    changePercent: 0.12,
-  },
-  {
-    id: '8',
-    symbol: 'SBIN',
-    name: 'State Bank of India',
-    signal: 'BUY',
-    confidence: 78,
-    rationale: 'Breaking out of multi-month base. PSU bank recapitalization tailwinds. Strong volume confirmation.',
-    timestamp: '2024-01-15T08:55:00Z',
-    changePercent: 2.80,
-  },
-  {
-    id: '9',
-    symbol: 'BHARTIARTL',
-    name: 'Bharti Airtel Ltd',
-    signal: 'BUY',
-    confidence: 84,
-    rationale: 'Tariff hike benefits flowing through. 5G capex peaking. Technical breakout with volume.',
-    timestamp: '2024-01-15T08:50:00Z',
-    changePercent: 2.45,
-  },
-  {
-    id: '10',
-    symbol: 'KOTAKBANK',
-    name: 'Kotak Mahindra Bank',
-    signal: 'HOLD',
-    confidence: 60,
-    rationale: 'Range-bound between key moving averages. Private bank sector consolidation phase.',
-    timestamp: '2024-01-15T08:45:00Z',
-    changePercent: -0.30,
-  },
-];
+interface SessionFeed {
+  session_date: string;
+  symbols_scanned: number;
+  symbols_total: number;
+  signals: Signal[];
+}
+
+const EMPTY_SIGNALS: Signal[] = [];
 
 const SIGNAL_TYPES: { value: FilterType; label: string; icon: typeof ArrowUp }[] = [
   { value: 'all', label: 'All', icon: Zap },
   { value: 'BUY', label: 'Buy', icon: ArrowUp },
   { value: 'SELL', label: 'Sell', icon: ArrowDown },
-  { value: 'HOLD', label: 'Hold', icon: Minus },
 ];
-
-const getSignalVariant = (signal: SignalType): 'success' | 'destructive' | 'warning' => {
-  switch (signal) {
-    case 'BUY':
-      return 'success';
-    case 'SELL':
-      return 'destructive';
-    default:
-      return 'warning';
-  }
-};
 
 export function Signals() {
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
-  const filteredSignals = activeFilter === 'all' ? MOCK_SIGNALS : MOCK_SIGNALS.filter(signal => signal.signal === activeFilter);
-  const quotes = useLiveQuotes(MOCK_SIGNALS.map(signal => signal.symbol));
+  const feed = useQuery({
+    queryKey: ['signals', 'daily'],
+    queryFn: ({ signal }) => api.get<SessionFeed>('/signals/daily', { signal, timeout: 45_000 }),
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    retry: false,
+  });
+  const signals = feed.data?.signals ?? EMPTY_SIGNALS;
+  const filteredSignals = activeFilter === 'all' ? signals : signals.filter(signal => signal.type === activeFilter);
+  const quotes = useLiveQuotes(signals.map(signal => signal.symbol));
   const hasActiveFilter = activeFilter !== 'all';
 
   return (
@@ -159,11 +61,17 @@ export function Signals() {
             AI Signals
           </h1>
           <p className="text-sm text-muted-foreground mt-xs">
-            Sample AI signal scenarios with separate market quotes.
+            Technical signals from the latest completed NSE session.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <FeedStatus variant="info">Sample signals</FeedStatus>
+          {feed.data && <FeedStatus variant="info">
+            <time dateTime={feed.data.session_date}>{feed.data.session_date}</time>
+          </FeedStatus>}
+          <Button variant="outline" size="sm" onClick={() => void feed.refetch()} disabled={feed.isFetching}>
+            <RefreshCw className={cn('h-4 w-4', feed.isFetching && 'animate-spin')} aria-hidden="true" />
+            Refresh signals
+          </Button>
           {hasActiveFilter && <Button variant="ghost" size="sm" onClick={() => setActiveFilter('all')}>
             <X className="h-4 w-4" aria-hidden="true" /> Clear filter
           </Button>}
@@ -197,24 +105,28 @@ export function Signals() {
         </CardBody>
       </Card>
 
-      <div className="flex min-h-10 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span role="status">{quotes.isError ? 'Market quotes unavailable.' : quotes.dataUpdatedAt
-          ? `Quotes received ${formatFeedTime(quotes.dataUpdatedAt)}` : 'Waiting for market quotes.'}</span>
-        <Button variant="outline" size="sm" onClick={() => { if (!quotes.isFetching) void quotes.refetch(); }} aria-disabled={quotes.isFetching}>
-          <RefreshCw className={cn('h-4 w-4', quotes.isFetching && 'animate-spin')} aria-hidden="true" /> Refresh quotes
-        </Button>
+      <div className="flex min-h-10 flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status">
+        {feed.isPending && 'Loading daily signals…'}
+        {feed.isError && 'Could not refresh daily signals.'}
+        {feed.data && `${feed.data.symbols_scanned} of ${feed.data.symbols_total} stocks have candles for this session.`}
+        {signals.length > 0 && (quotes.isError ? 'Market quotes unavailable.' : quotes.dataUpdatedAt
+          ? `Quotes received ${formatFeedTime(quotes.dataUpdatedAt)}` : 'Waiting for market quotes.')}
       </div>
 
-      <section aria-label="Sample trading signals" className="space-y-2">
+      <section aria-label="Daily trading signals" className="space-y-2">
+        {feed.data && !filteredSignals.length && <p className="text-sm text-muted-foreground">
+          {feed.data.symbols_scanned === 0 ? 'Waiting for completed session candles.' : 'No signals match this filter.'}
+        </p>}
         {filteredSignals.map(signal => {
           const quote = quotes.data?.[signal.symbol];
-          return <FeedEntry key={signal.id} instrument={signal.symbol} title={signal.name} reason={signal.rationale}
-            metadata={<><span>Sample recorded</span><FeedTime value={signal.timestamp} /></>}
-            status={<><FeedStatus variant={getSignalVariant(signal.signal)}>{signal.signal}</FeedStatus><span>Sample confidence {signal.confidence}%</span></>}>
+          return <FeedEntry key={`${signal.symbol}-${signal.indicator}-${signal.type}`}
+            instrument={signal.symbol.replace(/\.NS$/, '')} title={signal.indicator} reason={signal.message}
+            status={<><FeedStatus variant={signal.type === 'BUY' ? 'success' : 'destructive'}>{signal.type}</FeedStatus>
+              <span>{signal.strength}</span></>}>
             <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border pt-2 text-xs text-muted-foreground">
+              <span>Signal close <strong className="text-foreground">{formatQuotePrice(signal.price)}</strong></span>
               <span>Market quote <strong className="text-foreground">{formatQuotePrice(quote?.price)}</strong></span>
               {quote && <span>Quote change {formatQuoteChange(quote.changePercent)}</span>}
-              <span>Sample move {formatQuoteChange(signal.changePercent)}</span>
             </div>
           </FeedEntry>;
         })}

@@ -3646,6 +3646,29 @@ async function loadPromoterData() {
 }
 
 // IPO
+function _parseIpoDate(dateStr) {
+    if (!dateStr || dateStr === 'TBA' || dateStr === '-') return null;
+    const trimmed = dateStr.trim();
+    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    const direct = new Date(trimmed);
+    if (!isNaN(direct.getTime())) return direct;
+    const withYear = new Date(`${trimmed} ${new Date().getFullYear()}`);
+    return isNaN(withYear.getTime()) ? null : withYear;
+}
+
+function _isIpoClosingToday(ipo) {
+    const status = (ipo.status || '').toLowerCase();
+    if (status !== 'open' && status !== 'upcoming') return false;
+    const parts = (ipo.date || '').split(' - ');
+    const close = _parseIpoDate(parts[1] || parts[0] || '');
+    if (!close) return false;
+    const now = new Date();
+    return close.getFullYear() === now.getFullYear() &&
+        close.getMonth() === now.getMonth() &&
+        close.getDate() === now.getDate();
+}
+
 async function loadIPOs() {
     const container = document.getElementById('ipoContainer');
     container.innerHTML = '<p class="placeholder">Loading IPOs...</p>';
@@ -3656,6 +3679,26 @@ async function loadIPOs() {
         container.innerHTML = '<p class="placeholder">No IPO data available</p>';
         return;
     }
+
+    const statusOrder = { open: 0, upcoming: 1, closed: 2, listed: 3 };
+    const sortedIpos = [...data.ipos].sort((a, b) => {
+        const aClosing = _isIpoClosingToday(a) ? 0 : 1;
+        const bClosing = _isIpoClosingToday(b) ? 0 : 1;
+        if (aClosing !== bClosing) return aClosing - bClosing;
+
+        const aStatus = statusOrder[(a.status || '').toLowerCase()] ?? 99;
+        const bStatus = statusOrder[(b.status || '').toLowerCase()] ?? 99;
+        if (aStatus !== bStatus) return aStatus - bStatus;
+
+        const aCat = (a.type || '').toLowerCase() === 'mainboard' ? 0 : 1;
+        const bCat = (b.type || '').toLowerCase() === 'mainboard' ? 0 : 1;
+        return aCat - bCat;
+    });
+
+    const rawUpdated = sortedIpos.find(i => typeof i.last_updated === 'number')?.last_updated;
+    const updatedLabel = rawUpdated
+        ? new Date(rawUpdated).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+        : sortedIpos[0]?.last_updated;
     
     container.innerHTML = `
         <table>
@@ -3663,6 +3706,7 @@ async function loadIPOs() {
                 <tr>
                     <th>Company</th>
                     <th>Price Band</th>
+                    <th>Lot / Min Inv.</th>
                     <th>Date</th>
                     <th>GMP</th>
                     <th>GMP %</th>
@@ -3671,20 +3715,34 @@ async function loadIPOs() {
                 </tr>
             </thead>
             <tbody>
-                ${data.ipos.map(ipo => `
-                    <tr>
-                        <td><strong>${ipo.name}</strong></td>
+                ${sortedIpos.map(ipo => {
+                    const closingToday = _isIpoClosingToday(ipo);
+                    const statusLabel = ipo.status || ipo.type || 'Upcoming';
+                    const statusLower = statusLabel.toLowerCase();
+                    const lotHtml = ipo.lot_size > 0
+                        ? `${ipo.lot_size} shares${ipo.min_investment ? `<div style="font-size:11px;opacity:0.75">₹${Number(ipo.min_investment).toLocaleString('en-IN')}</div>` : ''}`
+                        : '—';
+                    return `
+                    <tr${closingToday ? ' style="background:rgba(245,158,11,0.08)"' : ''}>
+                        <td>
+                            <strong>${ipo.name}</strong>
+                            ${ipo.registrar && ipo.registrar !== 'TBA' ? `<div style="font-size:11px;opacity:0.75">${ipo.registrar}</div>` : ''}
+                        </td>
                         <td>${ipo.price_band}</td>
+                        <td>${lotHtml}</td>
                         <td>${ipo.date}</td>
-                        <td class="${ipo.gmp && ipo.gmp !== '-' ? 'positive' : ''}">${ipo.gmp}</td>
-                        <td class="${ipo.gmp_pct && ipo.gmp_pct !== '-' ? 'positive' : ''}">${ipo.gmp_pct}</td>
+                        <td class="${ipo.gmp && ipo.gmp !== '-' ? (String(ipo.gmp).startsWith('-') ? 'negative' : 'positive') : ''}">${ipo.gmp}</td>
+                        <td class="${ipo.gmp_pct && ipo.gmp_pct !== '-' ? (String(ipo.gmp_pct).startsWith('-') ? 'negative' : 'positive') : ''}">${ipo.gmp_pct}</td>
                         <td>${ipo.est_listing}</td>
-                        <td><span class="badge ${ipo.type === 'Upcoming' ? 'positive' : ipo.type === 'Open' ? '' : 'neutral'}">${ipo.type}</span></td>
-                    </tr>
-                `).join('')}
+                        <td>
+                            <span class="badge ${statusLower === 'open' || statusLower === 'upcoming' ? 'positive' : 'neutral'}">${statusLabel}</span>
+                            ${closingToday ? '<span class="badge" style="margin-left:4px;background:rgba(245,158,11,0.2);color:#f59e0b;border:1px solid rgba(245,158,11,0.4)">Closing Today</span>' : ''}
+                        </td>
+                    </tr>`;
+                }).join('')}
             </tbody>
         </table>
-        ${data.ipos[0]?.last_updated ? `<p class="placeholder" style="margin-top:8px">Last updated: ${data.ipos[0].last_updated}</p>` : ''}
+        ${updatedLabel ? `<p class="placeholder" style="margin-top:8px">Last updated: ${updatedLabel}</p>` : ''}
     `;
 }
 
@@ -4022,44 +4080,39 @@ async function loadGoldPrices() {
     
     const data = await api('/api/gold/prices');
     
-    if (data.error || data.available === false) {
-        container.innerHTML = `<p class="placeholder">${data.error || 'Spot gold and silver prices are not available with the current data provider.'}</p>`;
+    if (data.error || !Array.isArray(data.metals)) {
+        container.textContent = 'Metal quotes unavailable.';
         return;
     }
-    
-    container.innerHTML = `
-        <div class="gold-prices-grid">
-            <div class="gold-price-card ${data.gold.changePercent >= 0 ? 'positive' : 'negative'}">
-                <div class="price-header">
-                    <span class="commodity-name">🥇 Gold</span>
-                    <span class="commodity-symbol">${data.gold.name}</span>
-                </div>
-                <div class="price-value">$${data.gold.price}</div>
-                <div class="price-change">${data.gold.changePercent >= 0 ? '+' : ''}${data.gold.changePercent}%</div>
-                <div class="price-range">
-                    <span>52W Low: $${data.gold.low52w}</span>
-                    <span>52W High: $${data.gold.high52w}</span>
-                </div>
-            </div>
-            
-            <div class="gold-price-card ${data.silver.changePercent >= 0 ? 'positive' : 'negative'}">
-                <div class="price-header">
-                    <span class="commodity-name">🥈 Silver</span>
-                    <span class="commodity-symbol">${data.silver.name}</span>
-                </div>
-                <div class="price-value">$${data.silver.price}</div>
-                <div class="price-change">${data.silver.changePercent >= 0 ? '+' : ''}${data.silver.changePercent}%</div>
-                <div class="price-range">
-                    <span>52W Low: $${data.silver.low52w}</span>
-                    <span>52W High: $${data.silver.high52w}</span>
-                </div>
-            </div>
-        </div>
-    `;
-    
-    // Render gold chart
-    if (data.gold.chartData && data.gold.chartData.length > 0) {
+
+    const grid = document.createElement('div');
+    grid.className = 'gold-prices-grid';
+    const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
+    data.metals.forEach(metal => {
+        const card = document.createElement('div');
+        card.className = 'gold-price-card';
+        const name = document.createElement('p');
+        name.className = 'commodity-name';
+        name.textContent = `${metal.name} · ${metal.symbol}`;
+        const price = document.createElement('div');
+        price.className = 'price-value';
+        price.textContent = metal.available && Number.isFinite(metal.price) ? dollars.format(metal.price) : 'Quote unavailable';
+        const detail = document.createElement('p');
+        const stamp = new Date(metal.updatedAt);
+        const unit = metal.unit ? `USD per ${metal.unit}` : 'USD';
+        detail.textContent = metal.available && Number.isFinite(stamp.getTime())
+            ? `${unit} · ${metal.stale ? 'Last available' : 'Updated'} ${stamp.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
+            : unit;
+        card.append(name, price, detail);
+        grid.append(card);
+    });
+    container.replaceChildren(grid);
+
+    if (data.gold?.chartData?.length) {
         renderGoldChart(data.gold.chartData);
+    } else {
+        const chart = document.getElementById('goldChart');
+        if (chart) chart.textContent = 'Historical gold prices are unavailable in this quote feed.';
     }
 }
 

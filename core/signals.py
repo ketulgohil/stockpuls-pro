@@ -1,13 +1,26 @@
+from datetime import date
+from threading import Lock
+
 import pandas as pd
-from typing import Optional
+
+from core.cache import MemoryCache
 from core.data_fetcher import ALL_SYMBOLS, get_stock_data
 from core.indicators import add_all_indicators
+from core.intraday.daily_discovery import last_completed_session
+from core.trader_core import IST
+
+
+_complete_feeds = MemoryCache(ttl_seconds=48 * 60 * 60)
+_partial_feeds = MemoryCache(ttl_seconds=5 * 60)
+_feed_lock = Lock()
 
 
 def generate_signals(symbol: str) -> list[dict]:
-    signals = []
+    return evaluate_signals(get_stock_data(symbol, period="6mo"))
 
-    df = get_stock_data(symbol, period="6mo")
+
+def evaluate_signals(df) -> list[dict]:
+    signals = []
     if df is None or df.empty:
         return signals
 
@@ -158,3 +171,41 @@ def get_all_signals() -> list[dict]:
     ))
 
     return all_signals[:30]
+
+
+def _scan_session(session: date) -> dict:
+    symbols = [symbol for symbol in ALL_SYMBOLS if symbol.endswith(".NS")]
+    session_date = session.isoformat()
+    signals = []
+    scanned = 0
+    for symbol in symbols:
+        frame = get_stock_data(symbol, period="1y", interval="1d")
+        if frame is None or frame.empty:
+            continue
+        # Cache round trips can return timestamps as strings.
+        dates = pd.to_datetime(frame.index, format="mixed", errors="coerce", utc=True).tz_convert(IST)
+        frame = frame.set_axis(dates).sort_index()
+        frame = frame.loc[frame.index.date <= session]
+        if frame.empty or frame.index[-1].date() != session:
+            continue
+        scanned += 1
+        signals.extend({**signal, "symbol": symbol} for signal in evaluate_signals(frame))
+
+    signals.sort(key=lambda signal: (signal["strength"] != "Strong", signal["symbol"], signal["indicator"]))
+    return {"session_date": session_date, "symbols_scanned": scanned,
+            "symbols_total": len(symbols), "signals": signals}
+
+
+def get_daily_signals(now) -> dict | None:
+    session = last_completed_session(now)
+    if session is None:
+        return None
+    key = session.isoformat()
+    with _feed_lock:
+        feed = _complete_feeds.get(key) or _partial_feeds.get(key)
+        if feed is None:
+            feed = _scan_session(session)
+            cache = _complete_feeds if feed["symbols_scanned"] == feed["symbols_total"] else _partial_feeds
+            cache.cleanup()
+            cache.set(key, feed)
+        return feed

@@ -23,6 +23,15 @@ from pydantic import BaseModel
 
 from core import upstox_data
 from core.data_fetcher import NIFTY50_SYMBOLS, ALL_SYMBOLS
+from core.intraday.daily_setups import (
+    DEFAULT_MIN_VOLUME,
+    DEFAULT_PRICE_FLOOR,
+    LABEL,
+    MIN_DAILY_BARS,
+    SETUPS,
+    find_setups,
+    rsi,
+)
 from core.trader_core import (
     IST,
     get_default_calendar,
@@ -35,20 +44,8 @@ router = APIRouter(prefix="/api/scanner", tags=["scanner"])
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 SCANS_FILE = os.path.join(DATA_DIR, "scanner_scans.json")
 
-DEFAULT_PRICE_FLOOR = 50.0
 MIN_RANGE_RATIO = 0.003
 MAX_RANGE_RATIO = 0.030
-MIN_DAILY_BARS = 30
-DEFAULT_MIN_VOLUME = 100000
-
-SETUPS = [
-    ("breakout_20d", "20-day closing-high breakout"),
-    ("bull_flag", "bull flag"),
-    ("reclaim_ma20", "reclaimed the 20-day average"),
-    ("oversold", "oversold (RSI under 30)"),
-    ("oversold_bounce", "oversold bounce"),
-]
-LABEL = dict(SETUPS)
 
 OPEN = datetime.time(9, 15)
 CLOSE = datetime.time(15, 30)
@@ -85,51 +82,6 @@ def _save_scan(doc: dict) -> None:
         json.dump(doc, fh, indent=2)
         fh.write("\n")
     os.replace(tmp, SCANS_FILE)
-
-
-def rsi(closes, n=14):
-    """Wilder's RSI on closes."""
-    if len(closes) < n + 1:
-        return None
-    g = [max(0.0, closes[i] - closes[i - 1]) for i in range(1, len(closes))]
-    lo = [max(0.0, closes[i - 1] - closes[i]) for i in range(1, len(closes))]
-    ag, al = sum(g[:n]) / n, sum(lo[:n]) / n
-    for i in range(n, len(g)):
-        ag = (ag * (n - 1) + g[i]) / n
-        al = (al * (n - 1) + lo[i]) / n
-    return 100 - 100 / (1 + ag / al) if al else 100.0
-
-
-def find_setups(closes):
-    """closes (oldest first, >= 30) -> (setup keys, numbers)."""
-    c = closes
-    last = c[-1]
-    hi20 = max(c[-21:-1])
-    ma20 = sum(c[-20:]) / 20.0
-    ma20_prev = sum(c[-21:-1]) / 20.0
-    run = c[-6] / c[-16] - 1 if len(c) >= 16 else 0
-    rng5 = (max(c[-5:]) - min(c[-5:])) / last if last else 0
-    r = rsi(c)
-    r_prev = rsi(c[:-1])
-    tags = []
-    if last > hi20:
-        tags.append("breakout_20d")
-    if run > 0.10 and rng5 < 0.05:
-        tags.append("bull_flag")
-    if c[-2] < ma20_prev and last > ma20:
-        tags.append("reclaim_ma20")
-    if r is not None and r < 30:
-        tags.append("oversold")
-    if r_prev is not None and r_prev < 30 and last > c[-2]:
-        tags.append("oversold_bounce")
-    return tags, {
-        "rsi": r,
-        "rsi_prev": r_prev,
-        "high20": hi20,
-        "ma20": ma20,
-        "run_pct": run * 100,
-        "range5_pct": rng5 * 100,
-    }
 
 
 @router.get("/universe")

@@ -1,6 +1,5 @@
-from fastapi import APIRouter
-from pydantic import BaseModel
-from typing import Optional
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 from core.backtest import backtest_rsi, backtest_macd, backtest_sma_crossover
 
 router = APIRouter(prefix="/api/backtest", tags=["backtest"])
@@ -14,11 +13,15 @@ class BacktestRequest(BaseModel):
     rsi_sell: float = 70
     fast_period: int = 20
     slow_period: int = 50
-    initial_capital: float = 100000
+    initial_capital: float = Field(100000, gt=0, allow_inf_nan=False)
 
 
 @router.post("")
 def run_backtest(request: BacktestRequest):
+    if request.strategy == "rsi" and not 0 <= request.rsi_buy < request.rsi_sell <= 100:
+        raise HTTPException(400, "RSI thresholds must be ordered between 0 and 100")
+    if request.strategy == "sma" and not 1 <= request.fast_period < request.slow_period:
+        raise HTTPException(400, "The fast SMA period must be positive and shorter than the slow period")
     if request.strategy == "rsi":
         result = backtest_rsi(
             request.symbol,

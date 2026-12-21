@@ -1,334 +1,286 @@
-import { formatStockSymbol } from '@/lib/stockSymbol';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { Bookmark, RefreshCw } from 'lucide-react';
+import { api, ApiError } from '@/api/client';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
-
-import { useState, useMemo } from 'react';
-import { Bookmark, Plus, Search, RefreshCw, TrendingUp, TrendingDown, Star, Bell, X, Tag, BarChart2, AlertTriangle, Loader2 } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { cn } from '@/components/ui/cn';
-import { Tabs, TabList, TabTrigger, TabContent } from '@/components/ui/tabs';
+import { FeedTime } from '@/features/feeds/FeedEntry';
+import { ResearchTableRegion } from '@/features/research/researchTable';
+import '@/features/research/research.css';
+import { formatStockSymbol } from '@/lib/stockSymbol';
 
-interface WatchlistItem {
-  id: string;
+interface Stock {
   symbol: string;
   name: string;
-  rsi: number;
-  signal: 'STRONG BUY' | 'BUY' | 'HOLD' | 'SELL' | 'STRONG SELL';
-  alerts: { type: string; value: number; enabled: boolean }[];
-  addedAt: string;
-  tags: string[];
-  notes: string;
 }
 
-interface Watchlist {
+interface Note {
+  id: number;
+  symbol: string;
+  note: string;
+  created_at: string;
+}
+
+interface AlertRule {
   id: string;
-  name: string;
-  description: string;
-  items: string[]; // symbol IDs
-  createdAt: string;
-  updatedAt: string;
-  isDefault: boolean;
+  symbol: string;
+  label: string;
+  type: string;
+  price?: number;
+  paused?: boolean;
+  rung?: boolean;
 }
 
-const MOCK_WATCHLISTS: Watchlist[] = [
-  { id: 'wl-1', name: 'Core Portfolio', description: 'Long-term holdings & convictions', items: ['1', '2', '3', '4', '5'], createdAt: '2024-01-15', updatedAt: '2024-11-20', isDefault: true },
-  { id: 'wl-2', name: 'Intraday Setups', description: 'High momentum ORB/breakout candidates', items: ['1', '6', '7', '8', '9', '10', '11'], createdAt: '2024-06-10', updatedAt: '2024-11-27', isDefault: false },
-  { id: 'wl-3', name: 'Earnings Watch', description: 'Stocks reporting this week', items: ['2', '3', '4', '12', '13'], createdAt: '2024-11-01', updatedAt: '2024-11-25', isDefault: false },
-  { id: 'wl-4', name: 'Dividend Aristocrats', description: 'Consistent dividend payers', items: ['5', '14', '15', '16'], createdAt: '2023-12-01', updatedAt: '2024-10-15', isDefault: false },
-  { id: 'wl-5', name: 'Momentum Leaders', description: 'RSI > 60, volume surge, trending', items: ['1', '6', '9', '17', '18'], createdAt: '2024-09-15', updatedAt: '2024-11-26', isDefault: false },
-];
+const LIST = ['saved-watchlist'] as const;
+const NOTES = ['watchlist-notes'] as const;
+const ALERTS = ['watchlist-alert-rules'] as const;
 
-const MOCK_ITEMS: WatchlistItem[] = [
-  { id: '1', symbol: 'TATAMOTORS', name: 'Tata Motors Ltd', rsi: 68.5, signal: 'STRONG BUY', alerts: [{ type: 'Price Above', value: 980, enabled: true }, { type: 'RSI > 70', value: 70, enabled: true }], addedAt: '2024-11-01', tags: ['ORB', 'Auto', 'Momentum'], notes: 'ORB 15m breakout confirmed. Target 1015. SL 955.' },
-  { id: '2', symbol: 'RELIANCE', name: 'Reliance Industries Ltd', rsi: 64.2, signal: 'BUY', alerts: [{ type: 'Price Above', value: 3000, enabled: false }, { type: 'VWAP Reclaim', value: 2965, enabled: true }], addedAt: '2024-01-20', tags: ['Core', 'Energy', 'Dividend'], notes: 'Q3 beat. O2C margins improving. Target 3200.' },
-  { id: '3', symbol: 'TCS', name: 'Tata Consultancy Services', rsi: 58.3, signal: 'BUY', alerts: [{ type: 'Earnings', value: 0, enabled: true }], addedAt: '2024-02-15', tags: ['Core', 'IT', 'Quality'], notes: 'Steady compounder. FY25 guidance 8-10%.' },
-  { id: '4', symbol: 'HDFCBANK', name: 'HDFC Bank Ltd', rsi: 55.8, signal: 'BUY', alerts: [{ type: 'Price Above', value: 1750, enabled: true }], addedAt: '2024-03-10', tags: ['Core', 'Banking', 'Merger'], notes: 'Merger integration ahead. Target 1950.' },
-  { id: '5', symbol: 'ICICIBANK', name: 'ICICI Bank Ltd', rsi: 61.8, signal: 'BUY', alerts: [{ type: 'RSI > 60', value: 60, enabled: true }], addedAt: '2024-04-05', tags: ['Core', 'Banking', 'Growth'], notes: 'Consistent performer. Credit growth 18%.' },
-  { id: '6', symbol: 'SBIN', name: 'State Bank of India', rsi: 71.3, signal: 'STRONG BUY', alerts: [{ type: 'ORB Breakout', value: 822, enabled: true }], addedAt: '2024-07-20', tags: ['Banking', 'Value', 'PSU'], notes: 'ORB 15m+30m breakout. Asset quality improving.' },
-  { id: '7', symbol: 'BAJFINANCE', name: 'Bajaj Finance Ltd', rsi: 69.1, signal: 'BUY', alerts: [{ type: 'Cup & Handle', value: 7250, enabled: true }], addedAt: '2024-08-10', tags: ['NBFC', 'Growth', 'Pattern'], notes: 'Cup & handle breakout. Target 7800.' },
-  { id: '8', symbol: 'LT', name: 'Larsen & Toubro Ltd', rsi: 66.8, signal: 'BUY', alerts: [{ type: 'Order Inflow', value: 0, enabled: true }], addedAt: '2024-09-01', tags: ['Capital Goods', 'Infra', 'Order Book'], notes: 'Strong order book. Margin expansion.' },
-  { id: '9', symbol: 'AXISBANK', name: 'Axis Bank Ltd', rsi: 48.5, signal: 'HOLD', alerts: [], addedAt: '2024-10-10', tags: ['Banking', 'Turnaround'], notes: 'Waiting for ORB 30m confirmation.' },
-  { id: '10', symbol: 'BHARTIARTL', name: 'Bharti Airtel Ltd', rsi: 52.1, signal: 'HOLD', alerts: [], addedAt: '2024-10-15', tags: ['Telecom', '5G', 'ARPU'], notes: 'ARPU improvement story. 5G rollout.' },
-  { id: '11', symbol: 'ITC', name: 'ITC Ltd', rsi: 55.2, signal: 'HOLD', alerts: [{ type: 'Dividend', value: 0, enabled: true }], addedAt: '2024-01-15', tags: ['FMCG', 'Dividend', 'Cigarette'], notes: 'Dividend yield 3.2%. Rural recovery.' },
-  { id: '12', symbol: 'INFY', name: 'Infosys Ltd', rsi: 42.1, signal: 'SELL', alerts: [{ type: 'Guidance Cut', value: 0, enabled: true }], addedAt: '2024-11-20', tags: ['IT', 'Earnings', 'Avoid'], notes: 'Guidance cut. Avoid near term.' },
-  { id: '13', symbol: 'SUNPHARMA', name: 'Sun Pharmaceutical', rsi: 62.4, signal: 'BUY', alerts: [], addedAt: '2024-11-10', tags: ['Pharma', 'FDA', 'Specialty'], notes: 'US specialty pipeline strong.' },
-  { id: '14', symbol: 'POWERGRID', name: 'Power Grid Corp', rsi: 58.7, signal: 'BUY', alerts: [{ type: 'Dividend', value: 0, enabled: true }], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Monopoly'], notes: 'Dividend aristocrat. Regulated returns.' },
-  { id: '15', symbol: 'COALINDIA', name: 'Coal India Ltd', rsi: 54.3, signal: 'HOLD', alerts: [], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Commodity'], notes: 'High dividend yield. Volume growth.' },
-  { id: '16', symbol: 'NTPC', name: 'NTPC Ltd', rsi: 60.2, signal: 'BUY', alerts: [], addedAt: '2023-12-01', tags: ['Dividend', 'PSU', 'Power'], notes: 'Capacity addition. Green energy pivot.' },
-  { id: '17', symbol: 'MARUTI', name: 'Maruti Suzuki', rsi: 65.8, signal: 'BUY', alerts: [], addedAt: '2024-09-15', tags: ['Auto', 'Market Leader', 'SUV'], notes: 'SUV mix improving. EV launch FY25.' },
-  { id: '18', symbol: 'TATASTEEL', name: 'Tata Steel Ltd', rsi: 70.2, signal: 'STRONG BUY', alerts: [{ type: 'China Stimulus', value: 0, enabled: true }], addedAt: '2024-11-01', tags: ['Metal', 'China', 'Commodity'], notes: 'China stimulus beneficiary. Export duty removal.' },
-];
+function nseKey(symbol: string) {
+  return symbol.trim().toUpperCase().replace(/\.NS$/, '');
+}
 
-const SIGNAL_COLORS: Record<WatchlistItem['signal'], { bg: string; text: string; icon: typeof TrendingUp | typeof TrendingDown }> = {
-  'STRONG BUY': { bg: 'bg-bullish/10', text: 'text-bullish', icon: TrendingUp },
-  'BUY': { bg: 'bg-bullish/10', text: 'text-bullish', icon: TrendingUp },
-  'HOLD': { bg: 'bg-warning/10', text: 'text-warning', icon: AlertTriangle },
-  'SELL': { bg: 'bg-bearish/10', text: 'text-bearish', icon: TrendingDown },
-  'STRONG SELL': { bg: 'bg-bearish/10', text: 'text-bearish', icon: TrendingDown },
-};
+function errorText(error: Error) {
+  if (error instanceof ApiError) {
+    const detail = (error.details as { detail?: unknown } | undefined)?.detail;
+    if (typeof detail === 'string') return detail;
+  }
+  return 'Could not complete this request. Try again.';
+}
 
 export function Watchlist() {
-  const [activeWatchlist, setActiveWatchlist] = useState<string>('wl-1');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newWatchlistName, setNewWatchlistName] = useState('');
-  const currentWatchlist = MOCK_WATCHLISTS.find(w => w.id === activeWatchlist) || MOCK_WATCHLISTS[0];
-  const watchlistItems = MOCK_ITEMS.filter(item => currentWatchlist.items.includes(item.id));
+  const client = useQueryClient();
+  const [filter, setFilter] = useState('');
+  const [lookup, setLookup] = useState('');
+  const [term, setTerm] = useState('');
+  const [selected, setSelected] = useState<string>();
+  const [pendingRemoval, setPendingRemoval] = useState<string>();
 
-  const quotes = useLiveQuotes(watchlistItems.map(item => item.symbol));
-  const isLoading = quotes.isPending;
-  const lastUpdated = quotes.dataUpdatedAt ? new Date(quotes.dataUpdatedAt) : null;
-  const fetchData = () => { void quotes.refetch(); };
+  const saved = useQuery({
+    queryKey: LIST,
+    queryFn: ({ signal }) => api.get<{ watchlist: Stock[] }>('/watchlist', { signal, params: { include_quotes: false } }),
+    retry: false,
+  });
+  const rows = saved.data?.watchlist ?? [];
+  const quotes = useLiveQuotes(rows.map(row => row.symbol));
+  const results = useQuery({
+    queryKey: ['watchlist-symbol-search', term],
+    queryFn: ({ signal }) => api.get<Stock[]>('/stocks/search', { signal, params: { query: term } }),
+    enabled: Boolean(term) && Boolean(saved.data), retry: false,
+  });
+  const notes = useQuery({
+    queryKey: NOTES,
+    queryFn: ({ signal }) => api.get<{ notes: Note[] }>('/features/notes', { signal }),
+    enabled: Boolean(selected), retry: false,
+  });
+  const alerts = useQuery({
+    queryKey: ALERTS,
+    queryFn: ({ signal }) => api.get<{ rules: AlertRule[] }>('/alerts/rules', { signal }),
+    enabled: Boolean(selected), retry: false,
+  });
+  const signals = useQuery({
+    queryKey: ['signals', 'daily'],
+    queryFn: ({ signal }) => api.get<{
+      session_date: string;
+      signals: Array<{ symbol: string; indicator: string; type: string }>;
+    }>('/signals/daily', { signal, timeout: 45_000 }),
+    enabled: rows.length > 0, staleTime: 60_000, refetchInterval: 300_000, retry: false,
+  });
 
-  const filteredItems = useMemo(() => {
-    if (!searchQuery) return watchlistItems;
-    const query = searchQuery.toLowerCase();
-    return watchlistItems.filter(item =>
-      item.symbol.toLowerCase().includes(query) ||
-      item.name.toLowerCase().includes(query) ||
-      item.tags.some(t => t.toLowerCase().includes(query))
-    );
-  }, [watchlistItems, searchQuery]);
+  const add = useMutation({
+    mutationFn: (stock: Stock) => api.post('/watchlist', stock),
+    onSuccess: () => {
+      setTerm('');
+      setLookup('');
+      return client.invalidateQueries({ queryKey: LIST });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (symbol: string) => api.delete(`/watchlist/${encodeURIComponent(symbol)}`),
+    onSuccess: (_, symbol) => {
+      if (selected === symbol) setSelected(undefined);
+      setPendingRemoval(undefined);
+      return client.invalidateQueries({ queryKey: LIST });
+    },
+  });
+  const note = useMutation({
+    mutationFn: (input: { symbol: string; note: string }) => api.post('/features/notes', input),
+    onSuccess: () => client.invalidateQueries({ queryKey: NOTES }),
+  });
+  const alert = useMutation({
+    mutationFn: (input: { symbol: string; type: string; price: number }) => api.post('/alerts/rules', input),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ALERTS }),
+        client.invalidateQueries({ queryKey: ['chart-alert-rules'] }),
+      ]);
+    },
+  });
 
-  const handleCreateWatchlist = () => {
-    if (newWatchlistName.trim()) {
-      const newId = `wl-${Date.now()}`;
-      // In real app, would add to store/backend
-      setActiveWatchlist(newId);
-      setShowCreateModal(false);
-      setNewWatchlistName('');
-    }
-  };
+  const active = rows.find(row => row.symbol === selected);
+  const matching = (symbol: string) => active && nseKey(symbol) === nseKey(active.symbol);
+  const filtered = rows.filter(row => `${row.symbol} ${row.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
+  const protectedFeed = saved.error instanceof ApiError && saved.error.status === 401;
 
   return (
-    <div className="space-y-lg md:space-y-xl">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-sm">
-            <Bookmark className="h-6 w-6 text-primary" aria-hidden="true" />
-            Personal Watchlists
-          </h1>
-          <p className="text-sm text-muted-foreground mt-xs">
-            Example watchlists with market quotes. Signals, alerts, and notes are sample data.
-          </p>
-        </div>
-        <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
-            <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
-            Refresh
-          </Button>
-          <Button variant="primary" size="sm" onClick={() => setShowCreateModal(true)}>
-            <Plus className="h-4 w-4 mr-1" />
-            New Watchlist
-          </Button>
-          <span className="text-xs text-muted-foreground hidden sm:inline">
-            Quotes received: {lastUpdated?.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' }) ?? '—'} IST
-          </span>
-        </div>
+    <div className="research-workspace space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="flex items-center gap-2 text-2xl font-bold">
+          <Bookmark className="h-6 w-6 text-primary" aria-hidden="true" /> Watchlist
+        </h1>
+        <Button variant="outline" size="sm" disabled={saved.isFetching} onClick={() => {
+          void saved.refetch();
+          if (rows.length) {
+            void quotes.refetch();
+            void signals.refetch();
+          }
+          if (selected) {
+            void notes.refetch();
+            void alerts.refetch();
+          }
+        }}>
+          <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh
+        </Button>
       </div>
+      <div className="text-sm text-muted-foreground" role="status">
+        {protectedFeed ? <span>
+          Connect your StockPulse API key in <Link className="underline" to="/paper-trading/auto-trade">Paper Trading → Auto Trade</Link>.
+        </span> : saved.isError ? 'Could not load the saved watchlist.'
+          : saved.isPending ? 'Loading saved watchlist…' : `${rows.length} saved stocks`}
+        {rows.length > 0 && quotes.isError && <p>Market quotes unavailable.</p>}
+        {rows.length > 0 && signals.isError && <p>Daily signals unavailable.</p>}
+        {signals.data && <p>Daily technical signals · Session {signals.data.session_date}</p>}
+      </div>
+      {saved.data && !protectedFeed && <Card className="card-dashboard">
+        <CardBody className="space-y-4 p-4">
+          <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+            event.preventDefault();
+            const next = lookup.trim();
+            if (next === term) void results.refetch();
+            else setTerm(next);
+          }}>
+            <label className="flex flex-col gap-1 text-sm">Find a stock to add
+              <Input value={lookup} onChange={event => setLookup(event.target.value)} maxLength={60} required />
+            </label>
+            <Button type="submit" disabled={!lookup.trim() || results.isFetching}>Search</Button>
+          </form>
+          {term && (results.isPending ? <p role="status">Searching…</p> : results.isError
+            ? <p role="alert">Stock search unavailable.</p> : results.data?.length
+              ? <ul className="divide-y divide-border">
+                {results.data.map(stock => <li key={stock.symbol} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                  <span><strong>{formatStockSymbol(stock.symbol)}</strong> · {stock.name}</span>
+                  <Button size="sm" variant="outline" disabled={add.isPending || rows.some(row => nseKey(row.symbol) === nseKey(stock.symbol))}
+                    onClick={() => add.mutate(stock)}>Add {formatStockSymbol(stock.symbol)}</Button>
+                </li>)}
+              </ul> : <p>No stocks match that search.</p>)}
+          {(add.error ?? remove.error) && <p role="alert" className="text-sm text-warning">
+            {errorText((add.error ?? remove.error)!)}
+          </p>}
+          {!rows.length && <p className="text-sm text-muted-foreground">Your watchlist is empty.</p>}
+          {rows.length > 0 && <>
+            <label className="flex max-w-xs flex-col gap-1 text-sm">Filter saved stocks
+              <Input value={filter} onChange={event => setFilter(event.target.value)} />
+            </label>
+            {!filtered.length ? <p className="text-sm text-muted-foreground">No saved stocks match that filter.</p>
+              : <ResearchTableRegion label="Saved watchlist">
+                <table className="w-full text-sm">
+                  <thead><tr className="border-b border-border bg-muted/30">
+                    {['Stock', 'Last price', 'Change', 'Last trade', 'Daily signals', 'Actions'].map(name =>
+                      <th key={name} scope="col" className="px-3 py-2 text-left">{name}</th>)}
+                  </tr></thead>
+                  <tbody className="divide-y divide-border">
+                    {filtered.map(row => {
+                      const quote = quotes.data?.[row.symbol.toUpperCase()];
+                      const labels = signals.data?.signals.filter(signal => nseKey(signal.symbol) === nseKey(row.symbol))
+                        .map(signal => `${signal.type} · ${signal.indicator}`) ?? [];
+                      return <tr key={row.symbol}>
+                        <td className="px-3 py-2"><strong>{formatStockSymbol(row.symbol)}</strong><p>{row.name}</p></td>
+                        <td className="px-3 py-2 tabular-nums">{formatQuotePrice(quote?.price)}</td>
+                        <td className="px-3 py-2 tabular-nums">{formatQuoteChange(quote?.changePercent)}</td>
+                        <td className="px-3 py-2">{quote?.tradeTimestamp ? <FeedTime value={quote.tradeTimestamp} /> : '—'}</td>
+                        <td className="px-3 py-2">{labels.join(', ') || '—'}</td>
+                        <td className="px-3 py-2">
+                          <div className="flex flex-wrap gap-1">
+                            <Button size="sm" variant="ghost" asChild><Link to={`/chart?symbol=${encodeURIComponent(row.symbol)}`}>Chart</Link></Button>
+                            <Button size="sm" variant="outline" onClick={() => {
+                              setSelected(selected === row.symbol ? undefined : row.symbol);
+                              note.reset();
+                              alert.reset();
+                            }} aria-expanded={selected === row.symbol}>Notes and alerts</Button>
+                            {pendingRemoval === row.symbol ? <>
+                              <Button size="sm" variant="outline" disabled={remove.isPending} onClick={() => remove.mutate(row.symbol)}>
+                                Confirm removal
+                              </Button>
+                              <Button size="sm" variant="ghost" onClick={() => setPendingRemoval(undefined)}>Cancel</Button>
+                            </> : <Button size="sm" variant="ghost" onClick={() => setPendingRemoval(row.symbol)}
+                              aria-label={`Remove ${formatStockSymbol(row.symbol)}`}>Remove</Button>}
+                          </div>
+                        </td>
+                      </tr>;
+                    })}
+                  </tbody>
+                </table>
+              </ResearchTableRegion>}
+          </>}
+        </CardBody>
+      </Card>}
 
-      {quotes.isError && <p className="text-sm text-warning" role="status">Quotes unavailable. Use Refresh to retry.</p>}
-
-      {/* Watchlist Tabs */}
-      <Tabs value={activeWatchlist} onValueChange={setActiveWatchlist} className="space-y-md">
-        <TabList className="flex flex-wrap gap-1 overflow-x-auto p-1 rounded-lg bg-card border border-border" role="tablist">
-          {MOCK_WATCHLISTS.map((wl) => (
-            <TabTrigger
-              key={wl.id}
-              value={wl.id}
-              className={cn(
-                'flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap',
-                wl.isDefault && 'bg-primary/10 text-primary'
-              )}
-              role="tab"
-            >
-              <Bookmark className={cn('h-3.5 w-3.5', wl.isDefault && 'text-primary')} />
-              <span>{wl.name}</span>
-              <Badge variant="default" size="sm" className="text-[10px]">{wl.items.length}</Badge>
-              {wl.isDefault && <Star className="h-3 w-3 fill-current text-warning" />}
-            </TabTrigger>
-          ))}
-          <TabTrigger
-            value="create-new"
-            onClick={() => setShowCreateModal(true)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
-            role="tab"
-            disabled
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </TabTrigger>
-        </TabList>
-
-        {/* Watchlist Content */}
-        {MOCK_WATCHLISTS.map((wl) => (
-          <TabContent key={wl.id} value={wl.id} className="space-y-md" role="tabpanel">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md mb-md">
-              <div>
-                <CardTitle className="text-base font-semibold flex items-center gap-sm">
-                  <Bookmark className="h-4 w-4 text-primary" />
-                  {wl.name}
-                  {wl.isDefault && <Badge variant="default" size="sm" className="text-[10px] text-primary">Default</Badge>}
-                </CardTitle>
-                <p className="text-sm text-muted-foreground mt-xs">{wl.description} • {wl.items.length} symbols</p>
-              </div>
-              <div className="flex items-center gap-sm">
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    type="text"
-                    placeholder="Filter symbols..."
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    className="pl-9 h-9 w-64"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {isLoading ? (
-              <div className="h-[400px] flex items-center justify-center">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
-              </div>
-            ) : filteredItems.length === 0 ? (
-              <Card className="card-dashboard">
-                <CardBody className="p-lg text-center">
-                  <Bookmark className="h-12 w-12 text-muted-foreground/50 mx-auto mb-md" />
-                  <p className="text-muted-foreground">No symbols in this watchlist</p>
-                  <p className="text-xs text-muted-foreground/70 mt-xs">Add symbols from the screener or search</p>
-                </CardBody>
-              </Card>
-            ) : (
-              <Card className="card-dashboard">
-                <CardBody className="p-0">
-                  <div className="overflow-x-auto">
-                    <table className="w-full" role="table">
-                      <thead>
-                        <tr className="border-b border-border bg-muted/30">
-                          <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                          <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Name</th>
-                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Last price</th>
-                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Change</th>
-                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Change %</th>
-                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">Volume</th>
-                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">High / Low</th>
-                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">VWAP</th>
-                          <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground uppercase tracking-wide">RSI</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Signal</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Alerts</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Tags</th>
-                          <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/50">
-                        {filteredItems.map((item, index) => {
-                          const quote = quotes.data?.[item.symbol];
-                          const signalConfig = SIGNAL_COLORS[item.signal];
-                          const SignalIcon = signalConfig.icon;
-                          const activeAlerts = item.alerts.filter(a => a.enabled).length;
-                          return (
-                            <tr key={item.id} className={cn(index % 2 === 0 ? 'bg-muted/20' : '', item.signal === 'STRONG BUY' && 'bg-bullish/5')}>
-                              <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(item.symbol)}</td>
-                              <td className="px-4 py-3">
-                                <p className="text-sm font-medium text-foreground truncate max-w-[160px]">{formatStockSymbol(item.name)}</p>
-                              </td>
-                              <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quote?.price)}</td>
-                              <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quote?.change ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
-                                {quote && quote.change > 0 ? '+' : ''}{formatQuotePrice(quote?.change)}
-                              </td>
-                              <td className="px-4 py-3 text-right tabular-nums text-sm font-bold" style={{ color: (quote?.changePercent ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>
-                                {formatQuoteChange(quote?.changePercent)}
-                              </td>
-                              <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{quote?.volume?.toLocaleString() ?? '—'}</td>
-                              <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">
-                                {formatQuotePrice(quote?.dayHigh)} / {formatQuotePrice(quote?.dayLow)}
-                              </td>
-                              <td className="px-4 py-3 text-right tabular-nums text-sm text-primary">{formatQuotePrice(quote?.vwap)}</td>
-                              <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: item.rsi >= 70 ? 'var(--color-bearish)' : item.rsi <= 30 ? 'var(--color-bullish)' : 'var(--color-foreground)' }}>
-                                {item.rsi.toFixed(1)}
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                <Badge variant="default" size="sm" className={cn(signalConfig.bg, signalConfig.text, 'text-[10px]')} dot>
-                                  <SignalIcon className="h-2.5 w-2.5 mr-1" />
-                                  {item.signal}
-                                </Badge>
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                {activeAlerts > 0 ? (
-                                  <Badge variant="info" size="sm" dot className="text-[10px]">
-                                    <Bell className="h-2.5 w-2.5 mr-1" />
-                                    {activeAlerts}
-                                  </Badge>
-                                ) : (
-                                  <span className="text-xs text-muted-foreground">—</span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                <div className="flex flex-wrap justify-center gap-1">
-                                  {item.tags.slice(0, 3).map((tag, i) => (
-                                    <Badge key={i} variant="default" size="sm" className="text-[10px]">{tag}</Badge>
-                                  ))}
-                                  {item.tags.length > 3 && (
-                                    <Badge variant="default" size="sm" className="text-[10px] text-muted-foreground">+{item.tags.length - 3}</Badge>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                <div className="flex items-center justify-center gap-1">
-                                  <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Chart">
-                                    <BarChart2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Set Alert">
-                                    <Bell className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Notes">
-                                    <Tag className="h-3.5 w-3.5" />
-                                  </Button>
-                                  <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Remove">
-                                    <X className="h-3.5 w-3.5 text-destructive" />
-                                  </Button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </CardBody>
-              </Card>
-            )}
-          </TabContent>
-        ))}
-
-        {/* Create New Watchlist Modal */}
-        {showCreateModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 animate-in fade-in">
-            <Card className="w-full max-w-md animate-in slide-in-from-top-4">
-              <CardHeader>
-                <CardTitle className="text-lg">Create New Watchlist</CardTitle>
-              </CardHeader>
-              <CardBody className="space-y-md">
-                <Input
-                  type="text"
-                  placeholder="Watchlist name (e.g., 'Swing Trades')"
-                  value={newWatchlistName}
-                  onChange={e => setNewWatchlistName(e.target.value)}
-                  autoFocus
-                />
-                <div className="flex justify-end gap-sm pt-md">
-                  <Button variant="outline" onClick={() => setShowCreateModal(false)}>Cancel</Button>
-                  <Button variant="primary" onClick={handleCreateWatchlist} disabled={!newWatchlistName.trim()}>
-                    Create
-                  </Button>
-                </div>
-              </CardBody>
-            </Card>
-          </div>
-        )}
-      </Tabs>
+      {active && !protectedFeed && <Card key={active.symbol} className="card-dashboard">
+        <CardHeader className="px-4 pb-2"><CardTitle>{formatStockSymbol(active.symbol)} notes and alerts</CardTitle></CardHeader>
+        <CardBody className="grid gap-6 px-4 pb-4 md:grid-cols-2">
+          <section className="space-y-3" aria-label="Stock notes">
+            <h3 className="text-sm font-semibold">Notes</h3>
+            {notes.isError ? <p role="alert">Notes unavailable.</p> : notes.isPending ? <p>Loading notes…</p>
+              : notes.data?.notes.some(row => matching(row.symbol)) ? <ul className="divide-y divide-border">
+                {notes.data.notes.filter(row => matching(row.symbol)).map(row =>
+                  <li key={`${row.symbol}-${row.id}`} className="py-2 text-sm">{row.note}</li>)}
+              </ul> : <p>No saved notes for this stock.</p>}
+            <form className="space-y-2" onSubmit={event => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const text = String(new FormData(form).get('note') ?? '').trim();
+              if (text) note.mutate({ symbol: active.symbol, note: text }, { onSuccess: () => form.reset() });
+            }}>
+              <label className="flex flex-col gap-1 text-sm">New note
+                <Input name="note" required maxLength={2000} />
+              </label>
+              <Button type="submit" size="sm" disabled={note.isPending}>Save note</Button>
+            </form>
+            {note.error && <p role="alert">{errorText(note.error)}</p>}
+          </section>
+          <section className="space-y-3" aria-label="Price alerts">
+            <h3 className="text-sm font-semibold">Alert rules</h3>
+            {alerts.isError ? <p role="alert">Alert rules unavailable.</p> : alerts.isPending ? <p>Loading alert rules…</p>
+              : alerts.data?.rules.some(row => matching(row.symbol)) ? <ul className="divide-y divide-border">
+                {alerts.data.rules.filter(row => matching(row.symbol)).map(row => <li key={row.id} className="py-2 text-sm">
+                  {row.label} · {formatQuotePrice(row.price)} · {row.paused ? 'Paused' : row.rung ? 'Triggered' : 'Armed'}
+                </li>)}
+              </ul> : <p>No saved rules for this stock.</p>}
+            <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const fields = new FormData(form);
+              const price = Number(fields.get('price'));
+              if (Number.isFinite(price) && price > 0) alert.mutate({
+                symbol: active.symbol, type: String(fields.get('type')), price,
+              }, { onSuccess: () => form.reset() });
+            }}>
+              <label className="flex flex-col gap-1 text-sm">Condition
+                <select name="type" className="rounded border border-border bg-background px-3 py-2">
+                  <option value="above">Price above</option><option value="below">Price below</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-sm">Threshold (₹)
+                <Input name="price" type="number" min="0.01" step="0.01" required />
+              </label>
+              <Button type="submit" size="sm" disabled={alert.isPending}>Create alert</Button>
+            </form>
+            {alert.error && <p role="alert">{errorText(alert.error)}</p>}
+          </section>
+        </CardBody>
+      </Card>}
     </div>
   );
 }

@@ -1,721 +1,380 @@
-import { formatStockSymbol } from '@/lib/stockSymbol';
-import '@/features/trading/trading.css';
-import { TradeModeBadge, OrderStateBadge } from '@/features/trading/tradeLabels';
-import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
-
-import { useState, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Compass, Search, Target, Flag, Zap, Scale, FileText, Clock, Building2, Users, Bell, ChevronLeft, ChevronRight, CheckCircle, AlertCircle, TrendingUp, Shield } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Compass, RefreshCw } from 'lucide-react';
+import { api, ApiError } from '@/api/client';
+import { formatQuotePrice } from '@/api/liveQuotes';
 import { Button } from '@/components/ui/button';
-import { cn, formatCompactCurrency, formatPercent } from '@/components/ui/cn';
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatFeedTime } from '@/features/feeds/FeedEntry';
+import '@/features/trading/trading.css';
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { useAppStore } from '@/stores/useAppStore';
 
 const STEPS = [
-  { id: 'step-1', num: 1, title: 'Scanner', desc: 'Identify high-probability setups', icon: Search, color: 'var(--color-primary)' },
-  { id: 'step-2', num: 2, title: 'Entry Trigger', desc: 'Confluence validation & timing', icon: Target, color: 'var(--color-primary)' },
-  { id: 'step-3', num: 3, title: 'Exit Strategy', desc: 'Target levels & trailing rules', icon: Flag, color: 'var(--color-primary)' },
-  { id: 'step-4', num: 4, title: 'Position Size', desc: 'Capital allocation & risk sizing', icon: Scale, color: 'var(--color-primary)' },
-  { id: 'step-5', num: 5, title: 'Risk Check', desc: 'Max risk per trade validation', icon: Shield, color: 'var(--color-primary)' },
-  { id: 'step-6', num: 6, title: 'Order Review', desc: 'Review sample order states', icon: FileText, color: 'var(--color-primary)' },
-  { id: 'step-7', num: 7, title: 'Time Machine', desc: 'Historical trade replay', icon: Clock, color: 'var(--color-primary)' },
-  { id: 'step-8', num: 8, title: 'Institutional Flow', desc: 'FII/DII block trades analysis', icon: Building2, color: 'var(--color-primary)' },
-  { id: 'step-9', num: 9, title: 'Example Analyst Targets', desc: 'Price targets & ratings', icon: Users, color: 'var(--color-primary)' },
-  { id: 'step-10', num: 10, title: 'Alerts & Guard', desc: 'Automated trade monitor', icon: Bell, color: 'var(--color-primary)' },
-];
+  ['step-1', 'Scanner'], ['step-2', 'Entry trigger'], ['step-3', 'Exit plan'],
+  ['step-4', 'Position size'], ['step-5', 'Risk checks'], ['step-6', 'Order proposals'],
+  ['step-7', 'Time Machine'], ['step-8', 'Institutional deals'],
+  ['step-9', 'Company fundamentals'], ['step-10', 'Alert rules'],
+] as const;
+type Step = typeof STEPS[number][0];
 
-// Mock data for each step
-const SCANNER_RESULTS = [
-  { symbol: 'TATAMOTORS', name: 'Tata Motors', signal: 'ORB Breakout', score: 92, volume: '4.8M', timeframe: '15m' },
-  { symbol: 'RELIANCE', name: 'Reliance Industries', signal: 'VWAP Reclaim', score: 88, volume: '3.2M', timeframe: '15m' },
-  { symbol: 'SBIN', name: 'State Bank of India', signal: 'Supertrend Flip', score: 85, volume: '5.1M', timeframe: '30m' },
-  { symbol: 'ICICIBANK', name: 'ICICI Bank', signal: 'RSI 60 Cross', score: 82, volume: '2.8M', timeframe: '15m' },
-  { symbol: 'BAJFINANCE', name: 'Bajaj Finance', signal: 'Volume Surge', score: 79, volume: '890K', timeframe: '5m' },
-];
-
-const ENTRY_TRIGGERS = [
-  { symbol: 'TATAMOTORS', condition: 'Price > 15m High (982.50)', status: 'TRIGGERED', confluence: 4, time: '11:15:22' },
-  { symbol: 'RELIANCE', condition: 'VWAP Reclaim + Volume > 2x Avg', status: 'WATCHING', confluence: 3, time: '11:18:45' },
-  { symbol: 'SBIN', condition: 'Supertrend Buy + RSI > 60', status: 'TRIGGERED', confluence: 4, time: '11:12:10' },
-  { symbol: 'ICICIBANK', condition: 'ORB 30m Breakout', status: 'PENDING', confluence: 2, time: '11:25:00' },
-];
-
-const EXIT_LEVELS = [
-  { symbol: 'TATAMOTORS', entry: 985.40, target1: 1015.00, target2: 1045.00, target3: 1075.00, stopLoss: 955.00, trailing: 'ATR 2x', rrRatio: '1:3.2' },
-  { symbol: 'RELIANCE', entry: 2980.40, target1: 3050.00, target2: 3120.00, target3: 3190.00, stopLoss: 2910.00, trailing: 'EMA 20', rrRatio: '1:2.8' },
-  { symbol: 'SBIN', entry: 825.40, target1: 855.00, target2: 885.00, target3: 915.00, stopLoss: 795.00, trailing: 'Supertrend', rrRatio: '1:3.5' },
-];
-
-const POSITION_SIZING = [
-  { symbol: 'TATAMOTORS', capital: 5_00_000, riskPerTrade: 2, riskAmount: 10000, shares: 335, positionValue: 3_30_109, portfolioPct: 8.2, leverage: 1 },
-  { symbol: 'RELIANCE', capital: 5_00_000, riskPerTrade: 2, riskAmount: 10000, shares: 145, positionValue: 4_32_158, portfolioPct: 10.7, leverage: 1 },
-  { symbol: 'SBIN', capital: 5_00_000, riskPerTrade: 2, riskAmount: 10000, shares: 520, positionValue: 4_29_208, portfolioPct: 10.6, leverage: 1 },
-];
-
-const RISK_CHECKS = [
-  { check: 'Max Risk Per Trade (2%)', status: 'PASS', detail: '₹10,000 ≤ ₹10,000 limit' },
-  { check: 'Max Open Positions (5)', status: 'PASS', detail: '3 active positions' },
-  { check: 'Sector Concentration (25%)', status: 'PASS', detail: 'Auto: 18%, Banking: 22%' },
-  { check: 'Correlation Check', status: 'WARN', detail: 'ICICI & HDFC correlation: 0.72' },
-  { check: 'Drawdown Limit (5%)', status: 'PASS', detail: 'Current DD: 1.2%' },
-  { check: 'Margin Availability', status: 'PASS', detail: '₹12.5L available' },
-];
-
-const PENDING_ORDERS = [
-  { id: 'ORD-001', symbol: 'TATAMOTORS', type: 'BUY', qty: 335, price: 985.40, orderType: 'LIMIT', status: 'PENDING', time: '11:15:23' },
-  { id: 'ORD-002', symbol: 'RELIANCE', type: 'BUY', qty: 145, price: 2980.00, orderType: 'LIMIT', status: 'PARTIAL', filled: 72, time: '11:19:12' },
-  { id: 'ORD-003', symbol: 'SBIN', type: 'BUY', qty: 520, price: 825.40, orderType: 'MARKET', status: 'FILLED', time: '11:12:15' },
-];
-
-const HISTORICAL_TRADES = [
-  { date: '2024-11-20', symbol: 'TATAMOTORS', side: 'LONG', entry: 945.20, exit: 985.40, pnl: 13_332, pnlPct: 4.24, duration: '2D', setup: 'ORB' },
-  { date: '2024-11-18', symbol: 'RELIANCE', side: 'LONG', entry: 2910.00, exit: 2980.40, pnl: 9_250, pnlPct: 2.42, duration: '1D', setup: 'VWAP' },
-  { date: '2024-11-15', symbol: 'SBIN', side: 'LONG', entry: 798.50, exit: 825.40, pnl: 13_440, pnlPct: 3.37, duration: '3D', setup: 'Supertrend' },
-  { date: '2024-11-12', symbol: 'ICICIBANK', side: 'LONG', entry: 1055.00, exit: 1089.30, pnl: 6_480, pnlPct: 3.25, duration: '2D', setup: 'RSI' },
-];
-
-const INSTITUTIONAL_FLOWS = [
-  { date: '2024-11-27', symbol: 'HDFCBANK', type: 'FII BUY', qty: '45.2L', price: 1742.60, value: '₹787 Cr', impact: 'HIGH' },
-  { date: '2024-11-27', symbol: 'ICICIBANK', type: 'FII BUY', qty: '32.8L', price: 1089.30, value: '₹357 Cr', impact: 'HIGH' },
-  { date: '2024-11-26', symbol: 'RELIANCE', type: 'DII SELL', qty: '18.5L', price: 2965.00, value: '₹549 Cr', impact: 'MEDIUM' },
-  { date: '2024-11-26', symbol: 'TCS', type: 'FII BUY', qty: '12.4L', price: 4120.10, value: '₹511 Cr', impact: 'HIGH' },
-  { date: '2024-11-25', symbol: 'INFY', type: 'DII BUY', qty: '25.6L', price: 1835.00, value: '₹470 Cr', impact: 'MEDIUM' },
-];
-
-const ANALYST_CONSENSUS = [
-  { symbol: 'TATAMOTORS', rating: 'BUY', target: 1150, analysts: 28, strongBuy: 12, buy: 10, hold: 6 },
-  { symbol: 'RELIANCE', rating: 'BUY', target: 3200, analysts: 32, strongBuy: 15, buy: 12, hold: 5 },
-  { symbol: 'SBIN', rating: 'BUY', target: 950, analysts: 25, strongBuy: 10, buy: 11, hold: 4 },
-  { symbol: 'ICICIBANK', rating: 'BUY', target: 1250, analysts: 30, strongBuy: 14, buy: 12, hold: 4 },
-];
-
-const ALERTS = [
-  { id: 'ALT-001', symbol: 'TATAMOTORS', type: 'TARGET 1 HIT', message: '₹1015 target reached - Trail SL to breakeven', severity: 'info', time: '11:28:45', acknowledged: false },
-  { id: 'ALT-002', symbol: 'RELIANCE', type: 'STOP LOSS NEAR', message: 'Price approaching ₹2910 SL (2.3% away)', severity: 'warning', time: '11:30:12', acknowledged: false },
-  { id: 'ALT-003', symbol: 'SBIN', type: 'VOLUME SPIKE', message: 'Unusual volume: 3.4x avg in last 5 min', severity: 'info', time: '11:25:30', acknowledged: true },
-  { id: 'ALT-004', symbol: 'ICICIBANK', type: 'ENTRY TRIGGERED', message: 'ORB 30m breakout confirmed at ₹1092', severity: 'success', time: '11:25:00', acknowledged: false },
-];
-
-const formatNumber = (value: number): string => {
-  return value.toLocaleString('en-IN');
-};
-
-export function TraderDesk() {
-  const { subTab } = useParams<{ subTab?: string }>();
-  const navigate = useNavigate();
-  const { setActiveSubTab } = useAppStore();
-  const currentStepId = subTab || 'step-1';
-  const currentStep = STEPS.find((s) => s.id === currentStepId) || STEPS[0];
-  const quotes = useLiveQuotes(currentStepId === 'step-1' ? SCANNER_RESULTS.map(row => row.symbol)
-    : currentStepId === 'step-9' ? ANALYST_CONSENSUS.map(row => row.symbol) : []);
-  const currentStepIndex = STEPS.findIndex(s => s.id === currentStepId);
-  const [isLoading, setIsLoading] = useState(false);
-
-  const handleStepChange = useCallback((stepId: string) => {
-    setActiveSubTab('traderdesk', stepId);
-    navigate(`/traderdesk/${stepId}`);
-  }, [setActiveSubTab, navigate]);
-
-  const handleNext = useCallback(() => {
-    if (currentStepIndex < STEPS.length - 1) {
-      handleStepChange(STEPS[currentStepIndex + 1].id);
-    }
-  }, [currentStepIndex, handleStepChange]);
-
-  const handlePrev = useCallback(() => {
-    if (currentStepIndex > 0) {
-      handleStepChange(STEPS[currentStepIndex - 1].id);
-    }
-  }, [currentStepIndex, handleStepChange]);
-
-  const runStep = useCallback(async () => {
-    setIsLoading(true);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    setIsLoading(false);
-  }, []);
-
-  const stepContent = {
-    'step-1': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Scanner Results</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Name</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Price</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Change</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Signal</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Score</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Volume</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">TF</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {SCANNER_RESULTS.map((stock, index) => (
-                    <tr key={stock.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(stock.symbol)}</td>
-                      <td className="px-4 py-3 text-sm text-foreground">{stock.name}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatQuotePrice(quotes.data?.[stock.symbol]?.price)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm" style={{ color: (quotes.data?.[stock.symbol]?.change ?? 0) >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatQuoteChange(quotes.data?.[stock.symbol]?.changePercent)}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant="default" size="sm" className="text-[10px]">{stock.signal}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <div className="flex items-center justify-center gap-1">
-                          <div className="w-16 h-2 bg-muted rounded-full overflow-hidden">
-                            <div className="h-full bg-primary rounded-full" style={{ width: `${stock.score}%` }} />
-                          </div>
-                          <span className="font-bold font-mono text-sm">{stock.score}</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{quotes.data?.[stock.symbol]?.volume?.toLocaleString() ?? '—'}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant="default" size="sm" className="text-[10px]">{stock.timeframe}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <Button size="sm" variant="outline" onClick={() => handleStepChange('step-2')}>Analyze</Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-2': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Entry Triggers & Confluence</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Condition</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Status</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Confluence</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Time</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {ENTRY_TRIGGERS.map((trigger, index) => (
-                    <tr key={trigger.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(trigger.symbol)}</td>
-                      <td className="px-4 py-3 text-sm text-foreground">{trigger.condition}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge
-                          variant={trigger.status === 'TRIGGERED' ? 'success' : trigger.status === 'WATCHING' ? 'warning' : 'default'}
-                          size="sm"
-                          dot
-                        >
-                          {trigger.status}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <div className="flex items-center justify-center gap-1">
-                          <span className="font-bold font-mono">{trigger.confluence}/5</span>
-                          {[...Array(trigger.confluence)].map((_, i) => (
-                            <TrendingUp key={i} className="h-3 w-3 text-bullish" />
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{trigger.time}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Button size="sm" variant={trigger.status === 'TRIGGERED' ? 'primary' : 'outline'} onClick={() => handleStepChange('step-3')}>
-                          {trigger.status === 'TRIGGERED' ? 'Proceed to Exit' : 'Monitor'}
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-3': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Exit Strategy & Targets</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Entry</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Target 1</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Target 2</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Target 3</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Stop Loss</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Trailing</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">R:R</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {EXIT_LEVELS.map((exit, index) => (
-                    <tr key={exit.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(exit.symbol)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(exit.entry)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target1)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target2)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{formatCompactCurrency(exit.target3)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-destructive">{formatCompactCurrency(exit.stopLoss)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{exit.trailing}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-primary">{exit.rrRatio}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Button size="sm" variant="outline" onClick={() => handleStepChange('step-4')}>Next</Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-4': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Position Sizing Calculator</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Capital</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Risk %</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Risk ₹</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Shares</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Pos Value</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Portfolio %</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Leverage</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {POSITION_SIZING.map((pos, index) => (
-                    <tr key={pos.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(pos.symbol)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(pos.capital)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm">{pos.riskPerTrade}%</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-warning">{formatCompactCurrency(pos.riskAmount)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatNumber(pos.shares)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm font-semibold text-foreground">{formatCompactCurrency(pos.positionValue)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm font-bold text-primary">{pos.portfolioPct}%</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm">{pos.leverage}x</td>
-                      <td className="px-4 py-3 text-center">
-                        <Button size="sm" variant="outline" onClick={() => handleStepChange('step-5')}>Validate</Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-5': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Example Risk Checks</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="space-y-sm">
-              {RISK_CHECKS.map((check) => (
-                <div key={check.check} className="flex items-center justify-between p-md bg-muted/30 rounded-lg border border-border/50">
-                  <div className="flex items-center gap-md">
-                    <div className={cn('h-5 w-5 rounded-full flex items-center justify-center', check.status === 'PASS' ? 'bg-bullish/10 text-bullish' : 'bg-warning/10 text-warning')}>
-                      {check.status === 'PASS' ? <CheckCircle className="h-3 w-3" /> : <AlertCircle className="h-3 w-3" />}
-                    </div>
-                    <div>
-                      <p className="font-medium text-foreground">{check.check}</p>
-                      <p className="text-xs text-muted-foreground">{check.detail}</p>
-                    </div>
-                  </div>
-                  <Badge variant={check.status === 'PASS' ? 'success' : 'warning'} size="sm">{check.status}</Badge>
-                </div>
-              ))}
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-6': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Sample orders</CardTitle>
-            <p className="text-sm text-muted-foreground">Example order states for the workflow preview.</p>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Order ID</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Type</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Qty</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Price</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Order Type</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Status</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Time</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {PENDING_ORDERS.map((order, index) => (
-                    <tr key={order.id} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{order.id}</td>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(order.symbol)}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant={order.type === 'BUY' ? 'success' : 'destructive'} size="sm" dot>{order.type}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm">{formatNumber(order.qty)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(order.price)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm">{order.orderType}</td>
-                      <td className="px-4 py-3 text-center">
-                        <OrderStateBadge status={order.status} />
-                        {order.filled !== undefined && <span className="ml-2 text-xs text-muted-foreground">{order.filled} of {order.qty}</span>}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{order.time}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Button size="sm" variant="outline" onClick={() => handleStepChange('step-7')}>Next</Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-7': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Time Machine - Historical Trade Replay</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Date</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Side</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Entry</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Exit</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">P&L</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">P&L %</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Duration</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Setup</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {HISTORICAL_TRADES.map((trade, index) => (
-                    <tr key={trade.date} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{trade.date}</td>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(trade.symbol)}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant={trade.side === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{trade.side}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{formatCompactCurrency(trade.entry)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(trade.exit)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnl >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatCompactCurrency(trade.pnl)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm" style={{ color: trade.pnlPct >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)' }}>{formatPercent(trade.pnlPct)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{trade.duration}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant="default" size="sm" className="text-[10px]">{trade.setup}</Badge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-8': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Institutional Flow Tracker</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Date</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Type</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Qty</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Price</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Value</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Impact</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {INSTITUTIONAL_FLOWS.map((flow, index) => (
-                    <tr key={index} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-mono text-sm text-muted-foreground">{flow.date}</td>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(flow.symbol)}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant={flow.type.includes('BUY') ? 'success' : 'destructive'} size="sm" dot>{flow.type}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm">{flow.qty}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatCompactCurrency(flow.price)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm text-primary">{flow.value}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant={flow.impact === 'HIGH' ? 'destructive' : 'warning'} size="sm">{flow.impact}</Badge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-9': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Example Analyst Targets & Price Targets</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="trading-table" role="region" aria-label={`${currentStep.title} details`} tabIndex={0}>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wide">Symbol</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Rating</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Target</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Current</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Upside</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Analysts</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Strong Buy</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Buy</th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wide">Hold</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {ANALYST_CONSENSUS.map((analyst, index) => (
-                    <tr key={analyst.symbol} className={index % 2 === 0 ? 'bg-muted/20' : ''}>
-                      <td className="px-4 py-3 font-semibold text-foreground font-mono">{formatStockSymbol(analyst.symbol)}</td>
-                      <td className="px-4 py-3 text-center">
-                        <Badge variant="success" size="sm" dot>{analyst.rating}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm font-bold text-primary">{formatCompactCurrency(analyst.target)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{formatQuotePrice(quotes.data?.[analyst.symbol]?.price)}</td>
-                      <td className="px-4 py-3 text-center font-bold font-mono text-sm text-bullish">{quotes.data?.[analyst.symbol]?.price ? formatQuoteChange((analyst.target / quotes.data[analyst.symbol].price - 1) * 100) : '—'}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm">{analyst.analysts}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-bullish">{analyst.strongBuy}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-foreground">{analyst.buy}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-sm text-muted-foreground">{analyst.hold}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-    'step-10': (
-      <div className="space-y-md">
-        <Card className="card-dashboard">
-          <CardHeader className="p-0 pb-lg px-lg">
-            <CardTitle className="text-base font-semibold">Alerts & Trade Guard</CardTitle>
-          </CardHeader>
-          <CardBody className="p-0">
-            <div className="space-y-sm">
-              {ALERTS.map((alert) => (
-                <div key={alert.id} className="flex items-center justify-between p-md bg-muted/30 rounded-lg border border-border/50">
-                  <div className="flex items-center gap-md">
-                    <div className={cn('h-8 w-8 rounded-full flex items-center justify-center',
-                      alert.severity === 'success' ? 'bg-bullish/10 text-bullish' :
-                      alert.severity === 'warning' ? 'bg-warning/10 text-warning' :
-                      'bg-info/10 text-info'
-                    )}>
-                      {alert.severity === 'success' ? <CheckCircle className="h-4 w-4" /> :
-                       alert.severity === 'warning' ? <AlertCircle className="h-4 w-4" /> :
-                       <Bell className="h-4 w-4" />}
-                    </div>
-                    <div>
-                      <p className="font-medium text-foreground flex items-center gap-sm">
-                        <span className="font-mono text-muted-foreground">{formatStockSymbol(alert.symbol)}</span>
-                        <Badge variant="default" size="sm" className="text-[10px]">{alert.type}</Badge>
-                      </p>
-                      <p className="text-sm text-muted-foreground">{alert.message}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-sm">
-                    <span className="text-xs font-mono text-muted-foreground">{alert.time}</span>
-                    {!alert.acknowledged && (
-                      <Button size="sm" variant="ghost" disabled>Sample alert</Button>
-                    )}
-                    {alert.acknowledged && (
-                      <Badge variant="success" size="sm" className="text-[10px]">ACK</Badge>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </CardBody>
-        </Card>
-        <StepNavigation currentStep={currentStep} onNext={handleNext} onPrev={handlePrev} onRun={runStep} isLoading={isLoading} />
-      </div>
-    ),
-  };
-
-  return (
-    <div className="trading-workspace space-y-lg md:space-y-xl">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-sm">
-            <Compass className="h-6 w-6 text-primary" aria-hidden="true" />
-            Trader Desk - 10 Step Workflow
-          </h1>
-          <p className="text-xs text-muted-foreground">Live stock quotes alongside sample workflows.</p>
-          <p className="text-sm text-muted-foreground mt-xs">
-            Review example setups, sizing, risk checks, and order outcomes.
-          </p>
-        </div>
-        <div className="flex items-center gap-sm">
-          <TradeModeBadge mode="sample" />
-        </div>
-      </div>
-
-      {/* 10-Step Horizontal Stepper */}
-      <div className="overflow-x-auto p-2 rounded-lg bg-card border border-border">
-        <div className="flex items-center gap-2 min-w-max">
-          {STEPS.map((step) => {
-            const isSelected = currentStepId === step.id;
-            const isCompleted = STEPS.findIndex(s => s.id === currentStepId) > STEPS.findIndex(s => s.id === step.id);
-            return (
-              <button
-                key={step.id}
-                type="button"
-                onClick={() => handleStepChange(step.id)}
-                className={`flex flex-col items-center gap-1 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  isSelected
-                    ? 'bg-primary text-on-primary font-bold shadow-1'
-                    : isCompleted
-                    ? 'bg-bullish/10 text-bullish font-semibold'
-                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                }`}
-                style={{ borderLeftColor: step.color }}
-              >
-                <div className="flex items-center gap-1">
-                  <span className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                    isSelected ? 'bg-black text-white' : isCompleted ? 'bg-bullish text-white' : 'bg-muted-foreground/20 text-foreground'
-                  }`}>
-                    {isCompleted ? <CheckCircle className="h-3 w-3" /> : step.num}
-                  </span>
-                </div>
-                <span className="whitespace-nowrap">{step.title}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Step Detail View */}
-      <Card className="card-dashboard">
-        <CardHeader className="p-0 pb-lg px-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-sm">
-          <div>
-            <CardTitle className="text-base font-semibold flex items-center gap-sm">
-              <span className="h-6 w-6 rounded-lg flex items-center justify-center text-white font-bold text-sm" style={{ backgroundColor: currentStep.color }}>
-                {currentStep.num}
-              </span>
-              Step {currentStep.num}: {currentStep.title}
-            </CardTitle>
-            <p className="text-xs text-muted-foreground mt-0.5">{currentStep.desc}</p>
-          </div>
-          <Badge variant="info" size="sm">STEP {currentStep.num} OF {STEPS.length}</Badge>
-        </CardHeader>
-        <CardBody className="p-0 px-lg pb-lg pt-0">
-          {stepContent[currentStepId as keyof typeof stepContent]}
-        </CardBody>
-      </Card>
-    </div>
-  );
+interface DeskRow {
+  key: string;
+  cells: Array<string | number>;
+  symbol?: string;
 }
 
-function StepNavigation({ currentStep, onNext, onPrev, onRun, isLoading }: {
-  currentStep: typeof STEPS[0];
-  onNext: () => void;
-  onPrev: () => void;
-  onRun: () => void;
-  isLoading: boolean;
-}) {
+interface DeskPanel {
+  columns: string[];
+  rows: DeskRow[];
+  context?: string;
+  empty?: string;
+}
+
+interface EntryCheck {
+  symbol: string;
+  now: string;
+  status: string;
+  reason: string;
+  date: string;
+}
+
+interface ExitPlan {
+  symbol: string;
+  date: string;
+  entry: number;
+  stop: number;
+  target: number;
+  net_reward_risk: number;
+}
+
+interface Proposal {
+  id: string;
+  symbol: string;
+  quantity: number;
+  limit_price: string;
+  total_loss_at_stop: string;
+  order_type: string;
+  status: string;
+}
+
+const FIELD_CLASS = 'rounded border border-border bg-background px-3 py-2 text-sm';
+
+const SETUPS: Record<string, string> = {
+  breakout_20d: '20-session breakout',
+  bull_flag: 'Bull flag',
+  reclaim_ma20: 'MA20 reclaim',
+  oversold: 'Oversold watchlist',
+  oversold_bounce: 'Oversold bounce',
+};
+
+function numberLabel(value: number | string | null | undefined) {
+  if (value == null || value === '') return '—';
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—';
+}
+
+function money(value: number | string | null | undefined) {
+  return value == null || value === '' ? '—' : formatQuotePrice(Number(value));
+}
+
+function label(value: string) {
+  return value.replaceAll('_', ' ');
+}
+
+function errorText(error: Error) {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return 'Connect your API key in Paper Trading → Auto Trade.';
+    const detail = (error.details as { detail?: unknown } | undefined)?.detail;
+    if (typeof detail === 'string') return detail;
+  }
+  return 'Could not load data. Try again.';
+}
+
+async function loadPanel(step: Step, symbol: string, signal: AbortSignal): Promise<DeskPanel> {
+  switch (step) {
+    case 'step-1': {
+      const feed = await api.get<{
+        last_session_date: string | null;
+        reason: string | null;
+        setups: Array<{ symbol: string; setup_tags: string[]; liquidity: { price?: number; volume?: number } }>;
+      }>('/paper/auto-trial/discovery', { signal });
+      return {
+        columns: ['Symbol', 'Daily setups', 'Session close', 'Session volume'],
+        rows: feed.setups.map(row => ({
+          key: row.symbol, symbol: row.symbol,
+          cells: [formatStockSymbol(row.symbol), row.setup_tags.map(tag => SETUPS[tag] ?? label(tag)).join(', '),
+            money(row.liquidity.price), numberLabel(row.liquidity.volume)],
+        })),
+        context: feed.last_session_date ? `Completed NSE session ${feed.last_session_date}` : undefined,
+        empty: feed.reason ?? (feed.last_session_date ? 'No qualifying daily setups.' : 'Waiting for the first daily scan.'),
+      };
+    }
+    case 'step-2': {
+      const { entries } = await api.get<{ entries: EntryCheck[] }>('/entry/history', { signal });
+      return {
+        columns: ['Symbol', 'Session', 'Checked at (IST)', 'Status', 'Reason'],
+        rows: entries.map((row, index) => ({
+          key: `${row.symbol}-${row.now}-${index}`,
+          cells: [formatStockSymbol(row.symbol), row.date, row.now, label(row.status), row.reason],
+        })),
+        empty: 'No saved triggered entries.',
+      };
+    }
+    case 'step-3': {
+      const { plans } = await api.get<{ plans: Record<string, ExitPlan> }>('/exit/plans', { signal });
+      return {
+        columns: ['Symbol', 'Session', 'Entry', 'Stop', 'Target', 'Net reward / risk'],
+        rows: Object.values(plans).map(row => ({
+          key: row.symbol,
+          cells: [formatStockSymbol(row.symbol), row.date, money(row.entry), money(row.stop),
+            money(row.target), numberLabel(row.net_reward_risk)],
+        })),
+        empty: 'No saved exit plans.',
+      };
+    }
+    case 'step-4':
+    case 'step-6': {
+      const { orders } = await api.get<{ orders: Array<{ created_at: string; orders: Proposal[] }> }>(
+        '/budget/orders', { signal },
+      );
+      return {
+        columns: ['Symbol', 'Shares', 'Limit price', 'Estimated loss at stop', 'Order type', 'Status', 'Proposed at'],
+        rows: orders.flatMap(record => record.orders.map((row, index) => ({
+          key: `${record.created_at}-${row.id}-${index}`,
+          cells: [formatStockSymbol(row.symbol), numberLabel(row.quantity), money(row.limit_price),
+            money(row.total_loss_at_stop), row.order_type, label(row.status), formatFeedTime(record.created_at)],
+        }))),
+        context: 'These are saved sizing proposals. No broker orders are created here.',
+        empty: 'No saved proposals.',
+      };
+    }
+    case 'step-5': {
+      const { checks } = await api.get<{ checks: Array<{
+        created_at: string; expires_at?: string; paper: boolean;
+        results: Array<{ symbol: string; verdict: string; reasons: string[]; warnings: string[] }>;
+      }> }>('/risk/checks', { signal });
+      return {
+        columns: ['Symbol', 'Account mode', 'Recorded verdict', 'Reasons and warnings', 'Checked at', 'Expires at'],
+        rows: checks.flatMap(check => check.results.map((row, index) => ({
+          key: `${check.created_at}-${row.symbol}-${index}`,
+          cells: [formatStockSymbol(row.symbol), check.paper ? 'Paper' : 'Live', row.verdict,
+            [...row.reasons, ...row.warnings].join(' · ') || '—', formatFeedTime(check.created_at),
+            check.expires_at ? formatFeedTime(check.expires_at) : '—'],
+        }))),
+        context: 'Historical advisory results for the original proposals and account inputs.',
+        empty: 'No recorded risk checks.',
+      };
+    }
+    case 'step-7': {
+      const { runs } = await api.get<{ runs: Array<{
+        created_at: string;
+        data?: { session_count?: number; symbol?: string; pool_sessions?: number };
+        comparison?: Array<{ label: string; fills: number; net_pnl: number }>;
+      }> }>('/timemachine/history', { signal });
+      return {
+        columns: ['Run date', 'Instrument / strategy', 'Sessions', 'Fills', 'Net P&L'],
+        rows: runs.flatMap((run, index) => run.comparison?.length
+          ? run.comparison.map((row, strategyIndex) => ({
+            key: `${run.created_at}-${index}-${strategyIndex}`,
+            cells: [formatFeedTime(run.created_at), row.label, numberLabel(run.data?.session_count), row.fills, money(row.net_pnl)],
+          }))
+          : [{ key: `${run.created_at}-${index}`,
+            cells: [formatFeedTime(run.created_at), run.data?.symbol ? formatStockSymbol(run.data.symbol) : 'Saved simulation',
+              numberLabel(run.data?.pool_sessions), '—', '—'] }]),
+        context: 'Saved Time Machine runs. Simulated results use the assumptions of the original run.',
+        empty: 'No saved replays. Run one from Upstox Intraday → ORB Backtest.',
+      };
+    }
+    case 'step-8': {
+      const feed = await api.get<{ source?: string; deals: Array<{
+        symbol: string; client?: string; deal_type?: string; quantity?: number | string; price?: number | string; date?: string;
+      }> }>('/institutional/deals', { signal, timeout: 20_000 });
+      return {
+        columns: ['Disclosure date', 'Symbol', 'Disclosed client', 'Side', 'Quantity', 'Price'],
+        rows: feed.deals.map((row, index) => ({
+          key: `${row.date}-${row.symbol}-${index}`,
+          cells: [row.date || '—', formatStockSymbol(row.symbol), row.client || '—',
+            row.deal_type || '—', numberLabel(row.quantity), money(row.price)],
+        })),
+        context: feed.source === 'cache' ? 'Cached exchange disclosures. Check each row’s disclosure date.'
+          : 'Public NSE bulk-deal disclosures.',
+        empty: feed.source === 'cache' ? 'Live disclosures unavailable and no cached deals are available.' : 'No deals returned.',
+      };
+    }
+    case 'step-9': {
+      const ticker = symbol.replace(/\.(NS|BO)$/, '');
+      const feed = await api.get<{
+        error?: string; stock?: { name?: string; sector?: string };
+        fundamentals?: { pe?: number; earnings_per_share?: number; roe?: number };
+      }>(`/downstox/stocks/${encodeURIComponent(ticker)}`, { signal });
+      if (feed.error) throw new Error(feed.error);
+      const facts = feed.fundamentals;
+      return {
+        columns: ['Company', 'Sector', 'P/E', 'EPS', 'Return on equity (provider value)'],
+        rows: facts ? [{ key: ticker, cells: [feed.stock?.name || ticker, feed.stock?.sector || '—',
+          numberLabel(facts.pe), money(facts.earnings_per_share), numberLabel(facts.roe)] }] : [],
+        context: 'Downstox fundamentals snapshot. A reporting date and analyst consensus were not supplied.',
+        empty: 'No fundamentals returned for this symbol.',
+      };
+    }
+    case 'step-10': {
+      const { rules } = await api.get<{ rules: Array<{
+        id: string; symbol: string; type: string; label: string; paused?: boolean; rung?: boolean; rung_at?: string;
+      }> }>('/alerts/rules', { signal });
+      return {
+        columns: ['Symbol', 'Rule', 'Condition', 'State', 'Triggered at'],
+        rows: rules.map(row => ({
+          key: row.id,
+          cells: [formatStockSymbol(row.symbol), row.label, label(row.type),
+            row.paused ? 'Paused' : row.rung ? 'Triggered' : 'Armed', row.rung_at ? formatFeedTime(row.rung_at) : '—'],
+        })),
+        empty: 'No saved alert rules.',
+      };
+    }
+  }
+}
+
+export function TraderDesk() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { subTab } = useParams<{ subTab?: string }>();
+  const setActiveSubTab = useAppStore(store => store.setActiveSubTab);
+  const current = STEPS.find(([step]) => step === subTab) ?? STEPS[0];
+  const [step, title] = current;
+  const [symbol, setSymbol] = useState('');
+  const panel = useQuery({
+    queryKey: ['trader-desk', step, step === 'step-9' ? symbol : null],
+    queryFn: ({ signal }) => loadPanel(step, symbol, signal),
+    enabled: step !== 'step-9' || Boolean(symbol),
+    retry: false,
+  });
+  const entry = useMutation({
+    mutationFn: (ticker: string) => api.post<EntryCheck>('/entry/check', {
+      symbol: ticker, setup: 'orb', or_minutes: 15,
+    }, { timeout: 25_000 }),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['trader-desk', 'step-2'] }); },
+  });
+  const exit = useMutation({
+    mutationFn: (input: Record<string, string | number>) => api.post<ExitPlan>('/exit/plan', input),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['trader-desk', 'step-3'] }); },
+  });
+  const sizing = useMutation({
+    mutationFn: (input: Record<string, string | number>) => api.post<{
+      qty: number; total_loss_at_stop: number; refusal?: string | null;
+    }>('/budget/size', input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['trader-desk', 'step-4'] });
+      void queryClient.invalidateQueries({ queryKey: ['trader-desk', 'step-6'] });
+    },
+  });
+
+  function go(next: Step) {
+    setActiveSubTab('traderdesk', next);
+    navigate(`/traderdesk/${next}`);
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const ticker = String(fields.get('symbol') ?? '').trim().toUpperCase();
+    if (!ticker) return;
+    setSymbol(ticker);
+    if (step === 'step-2') entry.mutate(ticker);
+    if (step === 'step-3') exit.mutate({
+      symbol: ticker, entry: Number(fields.get('entry')), stop_rule: 'price',
+      stop_param: Number(fields.get('stop')), target_rule: 'price',
+      target_param: Number(fields.get('target')), qty: Number(fields.get('qty')),
+    });
+    if (step === 'step-4') sizing.mutate({
+      symbol: ticker, entry: Number(fields.get('entry')), stop: Number(fields.get('stop')),
+      target: Number(fields.get('target')), budget: Number(fields.get('budget')),
+    });
+  }
+
+  const form = step === 'step-2' ? { action: 'Check 15m ORB', mutation: entry }
+    : step === 'step-3' ? { action: 'Calculate and save plan', mutation: exit }
+    : step === 'step-4' ? { action: 'Calculate sizing proposal', mutation: sizing }
+    : step === 'step-9' ? { action: 'Load fundamentals', mutation: null } : null;
+  const data = panel.data;
+
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 pt-md border-t border-border/50">
-      <div className="flex items-center gap-sm">
-        <Button variant="outline" size="sm" onClick={onPrev} disabled={currentStep.num === 1}>
-          <ChevronLeft className="h-4 w-4 mr-1" />
-          Previous
-        </Button>
-        <Button variant="primary" size="sm" onClick={onRun} disabled={isLoading} className="ml-2">
-          {isLoading ? (
-            <>
-              <span className="animate-spin h-4 w-4 border-2 border-current border-t-transparent rounded-full mr-1" />
-              Running...
-            </>
-          ) : (
-            <>
-              <Zap className="h-4 w-4 mr-1" />
-              Preview step
-            </>
-          )}
-        </Button>
-      </div>
-      <div className="flex items-center gap-sm">
-        <Button variant="primary" size="sm" onClick={onNext} disabled={currentStep.num === STEPS.length}>
-          Next
-          <ChevronRight className="h-4 w-4 ml-1" />
-        </Button>
-      </div>
+    <div className="trading-workspace space-y-4">
+      <h1 className="flex items-center gap-2 text-2xl font-bold">
+        <Compass className="h-6 w-6 text-primary" aria-hidden="true" /> Trader Desk
+      </h1>
+      <nav aria-label="Trader Desk steps" className="flex flex-wrap gap-2">
+        {STEPS.map(([id, name], index) => (
+          <Button key={id} size="sm" variant={id === step ? 'primary' : 'outline'}
+            aria-current={id === step ? 'step' : undefined} onClick={() => go(id)}>
+            {index + 1}. {name}
+          </Button>
+        ))}
+      </nav>
+      <Card className="card-dashboard">
+        <CardHeader className="flex flex-wrap items-center justify-between gap-3 px-4 pb-2">
+          <CardTitle>{title}</CardTitle>
+          {(step !== 'step-9' || symbol) && <Button variant="outline" size="sm"
+            disabled={panel.isFetching} onClick={() => void panel.refetch()}>
+            <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh
+          </Button>}
+        </CardHeader>
+        <CardBody className="space-y-4 px-4 pb-4">
+          {step === 'step-7' && <Button variant="outline" size="sm" onClick={() => navigate('/upstox/backtest')}>
+            Open ORB replay
+          </Button>}
+          {form && <form key={step} className="flex flex-wrap items-end gap-3" onSubmit={submit}>
+            <label className="flex flex-col gap-1 text-sm">
+              NSE symbol
+              <input className={FIELD_CLASS} name="symbol" defaultValue={symbol} required maxLength={30} />
+            </label>
+            {(step === 'step-3' || step === 'step-4') && [
+              ['entry', 'Entry (₹)'], ['stop', 'Stop (₹)'], ['target', 'Target (₹)'],
+              step === 'step-3' ? ['qty', 'Shares for cost estimate'] : ['budget', 'Budget (₹)'],
+            ].map(([name, fieldLabel]) => <label key={name} className="flex flex-col gap-1 text-sm">
+              {fieldLabel}
+              <input className={FIELD_CLASS} name={name} type="number" min={name === 'qty' ? '1' : '0.01'}
+                step={name === 'qty' ? '1' : '0.01'} required />
+            </label>)}
+            <Button type="submit" disabled={form.mutation?.isPending || (step === 'step-9' && panel.isFetching)}>
+              {form.mutation?.isPending ? 'Calculating…' : form.action}
+            </Button>
+          </form>}
+          <div role="status" className="space-y-1 text-sm text-muted-foreground">
+            {form?.mutation?.error && <p>{errorText(form.mutation.error)}</p>}
+            {step === 'step-2' && entry.data && <p>
+              {formatStockSymbol(entry.data.symbol)} · {entry.data.now} IST · {label(entry.data.status)} · {entry.data.reason}
+            </p>}
+            {step === 'step-3' && exit.data && <p>Saved exit plan for {formatStockSymbol(exit.data.symbol)}.</p>}
+            {step === 'step-4' && sizing.data && <p>{sizing.data.refusal ||
+              `Proposed ${numberLabel(sizing.data.qty)} shares · Estimated loss at stop ${money(sizing.data.total_loss_at_stop)}`}</p>}
+            {panel.error && <p>{errorText(panel.error)}</p>}
+            {panel.isPending && panel.isFetching && <p>Loading {title.toLowerCase()}…</p>}
+            {data?.context && <p>{data.context}</p>}
+            {data && !data.rows.length && <p>{data.empty ?? 'No records available.'}</p>}
+          </div>
+          {data && data.rows.length > 0 && <div className="trading-table" role="region" aria-label={title} tabIndex={0}>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-border bg-muted/30">
+                {data.columns.map(column => <th key={column} scope="col" className="px-3 py-2 text-left">{column}</th>)}
+                {step === 'step-1' && <th scope="col" className="px-3 py-2 text-left">Action</th>}
+              </tr></thead>
+              <tbody className="divide-y divide-border/50">
+                {data.rows.map(row => <tr key={row.key}>
+                  {row.cells.map((value, index) => <td key={data.columns[index]} className="px-3 py-2 tabular-nums">{value}</td>)}
+                  {step === 'step-1' && row.symbol && <td className="px-3 py-2">
+                    <Button size="sm" variant="outline" onClick={() => {
+                      setSymbol(row.symbol ?? '');
+                      go('step-2');
+                    }}>Analyze {formatStockSymbol(row.symbol)}</Button>
+                  </td>}
+                </tr>)}
+              </tbody>
+            </table>
+          </div>}
+        </CardBody>
+      </Card>
     </div>
   );
 }

@@ -1,0 +1,98 @@
+import { queryOptions } from '@tanstack/react-query';
+import { api } from '@/api/client';
+
+interface TrialPosition {
+  id: string;
+  symbol: string;
+  quantity: number;
+  strategy?: string;
+  signal_source: string;
+  status: 'OPEN' | 'CLOSED';
+  entry_price: number;
+  current_price: number;
+  stop_loss: number;
+  target: number;
+  unrealized_pnl: number;
+  realized_pnl: number;
+  exit_price: number | null;
+  exit_reason: string | null;
+  created_at?: string;
+  closed_at?: string | null;
+  proposed_quantity?: number;
+  approved_quantity?: number;
+}
+
+interface TrialCandidate {
+  symbol: string;
+  strategy: string;
+  source: string;
+  mode: 'shadow' | 'live';
+  score: number | null;
+  result: string;
+  proposed_quantity: number;
+  approved_quantity: number;
+  rejection_reason: string | null;
+}
+
+interface TrialStrategy {
+  key: string;
+  label: string;
+  mode: 'shadow' | 'live';
+}
+
+export interface Trial {
+  enabled: boolean;
+  status: string;
+  initial_capital: number;
+  cash: number;
+  total_portfolio_value: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  last_scan: string | null;
+  max_entries: number;
+  position_cap: number;
+  candidates: TrialCandidate[];
+  positions: TrialPosition[];
+  strategies?: TrialStrategy[];
+  review_sessions?: string[];
+}
+
+export const TRIAL_KEY = ['paper-auto-trial'] as const;
+export const TRIAL_PATH = '/paper/auto-trial';
+
+export const paperAutoTrialOptions = queryOptions({
+  queryKey: TRIAL_KEY,
+  queryFn: ({ signal }) => api.get<Trial>(TRIAL_PATH, { signal }),
+  staleTime: 5000,
+  retry: false,
+});
+
+export const PAPER_TRIAL_STATUS: Record<string, string> = {
+  paused: 'New entries paused',
+  waiting: 'Waiting for the first scan',
+  market_closed: 'NSE session closed',
+  no_fresh_quotes: 'Waiting for fresh Upstox quotes',
+  schedule_unavailable: 'NSE session schedule unavailable',
+  warming_up: 'Collecting complete five-minute candles',
+  scanning: 'Scanning the current session',
+  entries_closed: 'Closing positions before the session ends',
+  scan_error: 'Scan failed. The server will retry.',
+};
+
+export const formatTrialTime = (value: string) => new Date(value).toLocaleString('en-IN', {
+  timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+});
+
+export function paperTradeActivity(trial?: Trial) {
+  return (trial?.positions ?? []).flatMap(position => {
+    const { id, symbol, quantity, created_at, closed_at, exit_price, exit_reason } = position;
+    return [
+      { id: id + '-entry', symbol, quantity, time: created_at, price: position.entry_price, kind: 'Paper buy filled' },
+      { id: id + '-exit', symbol, quantity, time: closed_at, price: exit_price, kind: 'Paper position closed',
+        reason: exit_reason, pnl: position.realized_pnl },
+    ];
+  }).flatMap(event => {
+    const timestamp = Date.parse(event.time ?? '');
+    return event.time && Number.isFinite(timestamp) ? [{ ...event, time: event.time, timestamp }] : [];
+  }).sort((first, second) => second.timestamp - first.timestamp);
+}

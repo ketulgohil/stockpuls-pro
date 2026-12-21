@@ -27,7 +27,8 @@ from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 
 from core.trader_core import IST
-from core.news import get_stock_news, get_market_news
+from core.cache import MemoryCache, cached
+from core.news import get_stock_news, fetch_market_news
 from core.auth import verify_api_key
 
 router = APIRouter(prefix="/api/news", tags=["news"])
@@ -39,6 +40,9 @@ IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30), name="IST")
 
 YAHOO_INDIA_RSS = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=IN&lang=en-IN"
 GOOGLE_NEWS_RSS = "https://news.google.com/rss/search?q=%s&hl=en-IN&gl=IN&ceid=IN:en"
+MARKET_RSS = GOOGLE_NEWS_RSS % urllib.parse.quote("India stock market (Nifty OR Sensex OR NSE) when:2d")
+_news_cache = MemoryCache(ttl_seconds=60)
+_last_available_news = MemoryCache(ttl_seconds=24 * 60 * 60)
 NSE_ANNOUNCEMENTS = "https://www.nseindia.com/api/corporate-announcements?index=equities&symbol=%s"
 
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
@@ -170,12 +174,15 @@ def _safe_fromstring(data: bytes, ticker: str, label: str = "XML") -> Any:
         raise NewsError(f"{label} for {ticker} is not valid XML: {exc}")
 
 
-def _parse_google_rss(data: bytes, ticker: str) -> List[dict]:
+def _parse_google_rss(data: bytes, ticker: Optional[str]) -> List[dict]:
     root = _safe_fromstring(data, ticker, "Google News RSS")
+    if _local(root.tag) != "rss" or root.find("channel") is None:
+        raise NewsError("Google News did not return an RSS channel")
     out = []
-    sym = _yahoo_symbol(ticker)
     for it in root.iter("item"):
         title = _sanitize_text(_text(it, "title"), 300)
+        if not title:
+            continue
         link = _text(it, "link")
         guid = _text(it, "guid") or link
         desc = _sanitize_text(_text(it, "description"), 500)
@@ -183,9 +190,9 @@ def _parse_google_rss(data: bytes, ticker: str) -> List[dict]:
         pub_date = _parse_time(_text(it, "pubDate"))
         out.append({
             "id": "google:" + guid,
-            "source": "Google News India",
+            "source": source,
             "kind": "headline",
-            "ticker": sym,
+            "ticker": _yahoo_symbol(ticker) if ticker else None,
             "title": title,
             "summary": desc,
             "link": link,
@@ -380,29 +387,44 @@ def _json_ready(items: List[dict]) -> List[dict]:
     return out
 
 
+def _fetch_google_market_news() -> Optional[List[dict]]:
+    try:
+        return _parse_google_rss(_fetch(MARKET_RSS, timeout=5), None)[:20]
+    except (OSError, NewsError, ValueError):
+        return None
+
+
+@cached(_news_cache)
+def _read_market_feed():
+    provider = "Downstox"
+    articles = fetch_market_news(limit=20)
+    if articles is None:
+        provider = "Google News India RSS"
+        articles = _fetch_google_market_news()
+    checked = datetime.datetime.now(IST).isoformat()
+    if articles is None:
+        previous = _last_available_news.get("market")
+        if previous:
+            return {**previous, "checked": checked, "status": "stale"}
+        raise HTTPException(status_code=503, detail="Market news providers unavailable")
+
+    response = {"checked": checked, "updated_at": checked, "timezone": "IST", "provider": provider,
+                "status": "current", "news": articles, "items": articles, "moves": [], "notes": []}
+    if articles:
+        _last_available_news.set("market", response)
+    else:
+        _last_available_news.delete("market")
+    return response
+
+
 @router.get("")
 def get_news(
     tickers: Optional[str] = Query(default=None),
     hours: float = Query(default=48),
     show_all: bool = Query(default=False),
 ):
-    """Get aggregated market news from Downstox."""
-    try:
-        now = datetime.datetime.now(datetime.timezone.utc)
-        market_news = get_market_news(limit=20)
-
-        result = {
-            "checked": now.astimezone(IST).isoformat(),
-            "updated_at": now.astimezone(IST).isoformat(),
-            "timezone": "IST",
-            "news": market_news,
-            "moves": [],
-            "items": market_news,
-            "notes": [],
-        }
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """Get the market headline feed and its availability status."""
+    return _read_market_feed()
 
 
 @router.get("/{symbol}")

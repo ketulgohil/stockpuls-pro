@@ -106,7 +106,7 @@ export function PaperTrading() {
           <TabContent value="capital" className="h-full" role="tabpanel">
             <CapitalManagement />
           </TabContent>
-          <TabContent value="auto-trade" className="h-full" role="tabpanel">
+          <TabContent value="auto-trade" className="h-full overflow-y-auto pr-1" role="tabpanel">
             <AutoTradeConfig />
           </TabContent>
           <TabContent value="experiment" className="h-full overflow-y-auto" role="tabpanel">

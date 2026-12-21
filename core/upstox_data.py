@@ -611,7 +611,8 @@ def search_stocks(query: str) -> List[dict]:
 # Option chain
 # ---------------------------------------------------------------------------
 
-def _option_expiries(instrument_key: str) -> List[str]:
+@cached(stock_cache)
+def fetch_option_contracts(instrument_key: str) -> Optional[List[dict]]:
     client = get_client()
     url = f"https://api.upstox.com/v2/option/contract"
     params = {"instrument_key": instrument_key}
@@ -619,12 +620,18 @@ def _option_expiries(instrument_key: str) -> List[str]:
 
     try:
         resp = httpx.get(url, params=params, headers=client._get_headers(), timeout=15.0)
-        if resp.status_code != 200:
-            return []
-        data = resp.json().get("data", [])
-        return sorted({row.get("expiry") for row in data if row.get("expiry")})
-    except Exception:
-        return []
+        resp.raise_for_status()
+        payload = resp.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(data, list) and all(isinstance(row, dict) for row in data):
+            return data
+    except (httpx.HTTPError, ValueError):
+        pass
+    return None
+
+
+def _option_expiries(instrument_key: str) -> List[str]:
+    return sorted({row["expiry"] for row in fetch_option_contracts(instrument_key) or [] if row.get("expiry")})
 
 
 def get_option_chain(symbol: str = "^NSEI", expiry: Optional[str] = None) -> dict:
@@ -731,27 +738,31 @@ def get_instrument_news(symbol: str, limit: int = 10) -> List[dict]:
         return []
 
 
-def get_market_news(limit: int = 20) -> List[dict]:
-    """Market-wide news from Downstox."""
-    try:
-        from core.downstox import _fetch
+def fetch_market_news(limit: int = 20) -> Optional[List[dict]]:
+    """Return Downstox articles, or None if the provider response is unavailable."""
+    from core.downstox import _fetch
 
-        payload = _fetch("/news")
-        if not payload:
-            return []
-        articles = payload.get("articles", []) if isinstance(payload, dict) else []
-        return [
-            {
-                "title": a.get("title", ""),
-                "publisher": a.get("source") or a.get("publisher", ""),
-                "link": a.get("url") or a.get("link", ""),
-                "publishedAt": a.get("publishedAt") or a.get("published_at", ""),
-                "summary": a.get("summary") or a.get("description", ""),
-            }
-            for a in articles[:limit]
-        ]
-    except Exception:
-        return []
+    payload = _fetch("/news")
+    articles = payload.get("articles") if isinstance(payload, dict) and payload.get("success") else None
+    if not isinstance(articles, list):
+        return None
+    mapped = [
+        {
+            "id": a.get("id"), "title": a.get("title", ""),
+            "publisher": a.get("source") or a.get("publisher", ""),
+            "link": a.get("url") or a.get("link", ""),
+            "publishedAt": a.get("publishedAt") or a.get("published_at", ""),
+            "summary": a.get("summary") or a.get("description", ""),
+            "symbols": a.get("symbols"), "sentiment": a.get("sentiment"),
+            "category": a.get("category"),
+        }
+        for a in articles[:limit] if isinstance(a, dict) and isinstance(a.get("title"), str) and a["title"].strip()
+    ]
+    return mapped if mapped or not articles else None
+
+
+def get_market_news(limit: int = 20) -> List[dict]:
+    return fetch_market_news(limit) or []
 
 
 # ---------------------------------------------------------------------------

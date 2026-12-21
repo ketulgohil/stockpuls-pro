@@ -1,8 +1,55 @@
-from fastapi import APIRouter
+from datetime import date, datetime
+from math import isfinite
+
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional
 
+from core import upstox_data
+from core.trader_core import IST
+
 router = APIRouter(prefix="/api/tools", tags=["tools"])
+
+
+def _contract_number(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value):
+        return value
+    return None
+
+
+@router.get("/option-contracts")
+def option_contracts(symbol: str = Query("NIFTY", min_length=1, max_length=60), expiry: Optional[date] = None):
+    ticker = symbol.strip().upper()
+    instrument_key = upstox_data.normalize_symbol(ticker)
+    if not instrument_key:
+        raise HTTPException(400, "Enter an NSE or BSE underlying symbol")
+    rows = upstox_data.fetch_option_contracts(instrument_key)
+    if rows is None:
+        raise HTTPException(503, "Upstox option contracts unavailable for this symbol")
+
+    today = datetime.now(IST).date()
+    by_expiry = {}
+    for row in rows:
+        try:
+            day = date.fromisoformat(row["expiry"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if day < today or not row.get("instrument_key"):
+            continue
+        by_expiry.setdefault(day, {})[row["instrument_key"]] = row
+
+    expiries = sorted(by_expiry)
+    selected = expiry if expiry is not None else (expiries[0] if expiries else None)
+    contracts = []
+    for key, row in by_expiry.get(selected, {}).items():
+        contracts.append({
+            "instrument_key": key, "trading_symbol": row.get("trading_symbol"),
+            "type": row.get("instrument_type"), "strike": _contract_number(row.get("strike_price")),
+            "lot_size": _contract_number(row.get("lot_size")), "tick_size": _contract_number(row.get("tick_size")),
+            "weekly": row.get("weekly") if isinstance(row.get("weekly"), bool) else None,
+        })
+    contracts.sort(key=lambda row: (row["strike"] is None, row["strike"] or 0, row["instrument_key"]))
+    return {"symbol": ticker, "expiries": expiries, "selected_expiry": selected, "contracts": contracts}
 
 
 class RiskCalcRequest(BaseModel):

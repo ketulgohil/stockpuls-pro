@@ -1,3 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/api/client';
+import { queries } from '@/api/endpoints';
 import { formatStockSymbol } from '@/lib/stockSymbol';
 import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
 import { formatResearchPriceChange, formatResearchVolume } from '@/features/research/format';
@@ -11,40 +14,62 @@ import { Table, TableHeader, TableRow, TableHeaderCell, TableCell } from '@/comp
 import { Activity, TrendingUp, TrendingDown, DollarSign, ArrowUpRight, PieChart, BarChart2, Gauge } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 
-interface SectorData {
-  name: string;
-  change: number;
-  stocks: number;
-  leaders: string[];
+interface MarketBreadth {
+  session_date: string | null;
+  as_of: string | null;
+  covered: number;
+  total: number;
+  advances: number | null;
+  declines: number | null;
+  unchanged: number | null;
 }
 
-const SECTOR_DATA: SectorData[] = [
-  { name: 'Auto', change: 1.48, stocks: 15, leaders: ['TATAMOTORS', 'M&M', 'MARUTI'] },
-  { name: 'Metal', change: 1.78, stocks: 12, leaders: ['TATASTEEL', 'JSWSTEEL', 'HINDALCO'] },
-  { name: 'Pharma', change: 1.01, stocks: 20, leaders: ['SUNPHARMA', 'DRREDDY', 'CIPLA'] },
-  { name: 'Banking', change: 0.78, stocks: 12, leaders: ['HDFCBANK', 'ICICIBANK', 'KOTAKBANK'] },
-  { name: 'IT', change: -0.74, stocks: 10, leaders: ['TCS', 'INFY', 'HCLTECH'] },
-  { name: 'FMCG', change: -0.16, stocks: 15, leaders: ['ITC', 'HINDUNILVR', 'NESTLEIND'] },
-  { name: 'Realty', change: -1.24, stocks: 10, leaders: ['DLF', 'GODREJPROP', 'OBEROIRLTY'] },
-  { name: 'Energy', change: 0.32, stocks: 8, leaders: ['RELIANCE', 'ONGC', 'BPCL'] },
-];
+interface InstitutionalFlow {
+  buyValue?: number;
+  sellValue?: number;
+  netValue?: number;
+}
 
-const MARKET_BREADTH = {
-  advances: 1847,
-  declines: 932,
-  unchanged: 142,
-  newHighs: 89,
-  newLows: 12,
-};
+interface InstitutionalFlows {
+  date?: string;
+  fii?: InstitutionalFlow;
+  dii?: InstitutionalFlow;
+  error?: string;
+}
 
-const FII_DII_FLOWS = {
-  fii: { equity: 1247.80, debt: -234.50, total: 1013.30 },
-  dii: { equity: -892.40, debt: 567.80, total: -324.60 },
-};
+function formatFlow(value: number | undefined) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value.toLocaleString('en-IN', { maximumFractionDigits: 2 })
+    : '—';
+}
 
 export function Market() {
   const [activeTab, setActiveTab] = React.useState<'indices' | 'breadth' | 'sectors' | 'flows'>('indices');
 
+  const sectors = useQuery({
+    ...queries.sectors(),
+    enabled: activeTab === 'sectors',
+    refetchInterval: activeTab === 'sectors' ? 60_000 : false,
+  });
+  const breadth = useQuery({
+    queryKey: ['market', 'breadth'],
+    queryFn: ({ signal }) => api.get<MarketBreadth>('/market/breadth', { signal }),
+    enabled: activeTab === 'breadth',
+    refetchInterval: activeTab === 'breadth' ? 60_000 : false,
+    retry: false,
+  });
+  const flows = useQuery({
+    queryKey: ['market', 'institutional-flows'],
+    queryFn: async ({ signal }) => {
+      const result = await api.get<InstitutionalFlows>('/downstox/fii-dii', { signal });
+      if (result.error) throw new Error(result.error);
+      return result;
+    },
+    enabled: activeTab === 'flows',
+    staleTime: 5 * 60_000,
+    refetchInterval: activeTab === 'flows' ? 5 * 60_000 : false,
+    retry: false,
+  });
   const quotes = useLiveQuotes(Object.keys(MARKET_INDEX_LABELS));
   const indices = Object.entries(MARKET_INDEX_LABELS).flatMap(([symbol, name]) => {
     const quote = quotes.data?.[symbol];
@@ -58,7 +83,21 @@ export function Market() {
   const indicesSort = useResearchSort<'symbol' | 'price' | 'change' | 'changePct' | 'volume'>('symbol');
   const sectorSort = useResearchSort<'name' | 'change' | 'stocks'>('change', 'desc');
   const sortedIndices = indicesSort.order(indices, (row, key) => row[key]);
-  const sortedSectors = sectorSort.order(SECTOR_DATA, (row, key) => row[key]);
+  const sectorRows = (sectors.data ?? []).map(row => {
+    const covered = (row.advancing ?? 0) + (row.declining ?? 0) + (row.unchanged ?? 0);
+    return {
+      name: row.sector ?? row.name ?? 'Unknown',
+      change: covered ? row.changePct ?? row.change : undefined,
+      stocks: row.stocks ?? row.stockCount ?? 0,
+      covered,
+      leader: row.topGainer?.symbol,
+    };
+  });
+  const sortedSectors = sectorSort.order(sectorRows, (row, key) => row[key]);
+  const breadthData = breadth.data;
+  const advanceDecline = breadthData?.advances != null && breadthData.declines
+    ? (breadthData.advances / breadthData.declines).toFixed(2)
+    : '—';
   const vix = quotes.data?.['^INDIAVIX'];
 
   return (
@@ -208,85 +247,36 @@ export function Market() {
         </div>
       )}
 
-      {/* Market Breadth Tab */}
-      {activeTab === 'breadth' && <p className="text-sm text-muted-foreground">Sample market breadth figures</p>}
       {activeTab === 'breadth' && (
         <div className="space-y-4">
-          {/* Breadth Summary Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-            <Card>
-              <CardBody className="p-4 flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Advances</p>
-                  <h3 className="text-2xl font-bold font-mono text-bullish mt-1">{MARKET_BREADTH.advances.toLocaleString()}</h3>
-                </div>
-                <div className="h-12 w-12 rounded-lg bg-bullish/10 text-bullish flex items-center justify-center">
-                  <TrendingUp className="h-6 w-6" />
-                </div>
-              </CardBody>
-            </Card>
-            <Card>
-              <CardBody className="p-4 flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Declines</p>
-                  <h3 className="text-2xl font-bold font-mono text-bearish mt-1">{MARKET_BREADTH.declines.toLocaleString()}</h3>
-                </div>
-                <div className="h-12 w-12 rounded-lg bg-bearish/10 text-bearish flex items-center justify-center">
-                  <TrendingDown className="h-6 w-6" />
-                </div>
-              </CardBody>
-            </Card>
-            <Card>
-              <CardBody className="p-4 flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Unchanged</p>
-                  <h3 className="text-2xl font-bold font-mono text-muted-foreground mt-1">{MARKET_BREADTH.unchanged.toLocaleString()}</h3>
-                </div>
-                <div className="h-12 w-12 rounded-lg bg-muted/10 text-muted-foreground flex items-center justify-center">
-                  <PieChart className="h-6 w-6" />
-                </div>
-              </CardBody>
-            </Card>
-            <Card>
-              <CardBody className="p-4 flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">A/D Ratio</p>
-                  <h3 className="text-2xl font-bold font-mono text-primary mt-1">
-                    {(MARKET_BREADTH.advances / MARKET_BREADTH.declines).toFixed(2)}
-                  </h3>
-                </div>
-                <div className="h-12 w-12 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
-                  <ArrowUpRight className="h-6 w-6" />
-                </div>
-              </CardBody>
-            </Card>
-          </div>
-
-          {/* Breadth Details */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card>
-              <CardHeader className="p-4 pb-2">
-                <CardTitle className="text-base font-semibold">52-Week Highs / Lows</CardTitle>
-              </CardHeader>
-              <CardBody className="p-4 space-y-3">
-                {[
-                  { label: 'New 52-week highs', count: MARKET_BREADTH.newHighs, color: 'bg-bullish' },
-                  { label: 'New 52-week lows', count: MARKET_BREADTH.newLows, color: 'bg-bearish' },
-                ].map(({ label, count, color }) => (
-                  <div key={label}>
-                    <div className="mb-1 flex justify-between gap-2 text-sm">
-                      <span>{label}</span>
-                      <span className="font-mono tabular-nums">{count}</span>
-                    </div>
-                    <div className="h-2 overflow-hidden rounded bg-muted" aria-hidden="true">
-                      <div className={cn('h-full', color)}
-                        style={{ width: `${100 * count / Math.max(MARKET_BREADTH.newHighs, MARKET_BREADTH.newLows, 1)}%` }} />
-                    </div>
+          <p role="status" className="text-sm text-muted-foreground">
+            {breadth.isError ? 'Could not refresh market breadth. ' : ''}
+            {breadth.isPending ? 'Loading market breadth…' : breadthData?.session_date
+              ? `Tracked NSE stocks · ${breadthData.covered} of ${breadthData.total} covered · Latest quote session ${breadthData.session_date}`
+              : breadthData ? 'Market breadth unavailable for tracked NSE stocks.' : ''}
+            {breadthData?.as_of && <> · Latest trade <time dateTime={breadthData.as_of}>
+              {new Date(breadthData.as_of).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+            </time></>}
+          </p>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: 'Advances', value: breadthData?.advances, icon: TrendingUp, color: 'text-bullish' },
+              { label: 'Declines', value: breadthData?.declines, icon: TrendingDown, color: 'text-bearish' },
+              { label: 'Unchanged', value: breadthData?.unchanged, icon: PieChart, color: 'text-muted-foreground' },
+              { label: 'A/D ratio', value: advanceDecline, icon: ArrowUpRight, color: 'text-primary' },
+            ].map(({ label, value, icon: Icon, color }) => (
+              <Card key={label}>
+                <CardBody className="flex items-center justify-between p-4">
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">{label}</p>
+                    <p className={cn('mt-1 font-mono text-2xl font-bold', color)}>{value ?? '—'}</p>
                   </div>
-                ))}
-              </CardBody>
-            </Card>
-
+                  <Icon className={cn('h-6 w-6', color)} aria-hidden="true" />
+                </CardBody>
+              </Card>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card>
               <CardHeader className="p-4 pb-2">
                 <CardTitle className="text-base font-semibold">India VIX</CardTitle>
@@ -322,7 +312,9 @@ export function Market() {
         <Card>
           <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-base font-semibold">Sector Performance</CardTitle>
-            <Badge variant="default" size="sm">Sample data</Badge>
+            <span role="status" className="text-xs text-muted-foreground">
+              {sectors.isError ? 'Could not refresh sectors' : sectors.isPending ? 'Loading sectors…' : 'Tracked NSE stocks'}
+            </span>
           </CardHeader>
           <CardBody className="p-0">
             <ResearchTableRegion label="Sector performance, scroll for more columns">
@@ -331,30 +323,33 @@ export function Market() {
                 <TableRow>
                   <ResearchSortHeader direction={sectorSort.key === 'name' ? sectorSort.direction : undefined} onSort={() => sectorSort.select('name')}>Sector</ResearchSortHeader>
                   <ResearchSortHeader numeric direction={sectorSort.key === 'change' ? sectorSort.direction : undefined} onSort={() => sectorSort.select('change', 'desc')}>Change %</ResearchSortHeader>
-                  <ResearchSortHeader numeric direction={sectorSort.key === 'stocks' ? sectorSort.direction : undefined} onSort={() => sectorSort.select('stocks', 'desc')}>Stocks</ResearchSortHeader>
-                  <TableHeaderCell>Top Leaders</TableHeaderCell>
+                  <ResearchSortHeader numeric direction={sectorSort.key === 'stocks' ? sectorSort.direction : undefined} onSort={() => sectorSort.select('stocks', 'desc')}>Quote coverage</ResearchSortHeader>
+                  <TableHeaderCell>Top mover</TableHeaderCell>
                   <TableHeaderCell>Signal</TableHeaderCell>
                 </TableRow>
               </TableHeader>
               <tbody>
+                {!sectors.isPending && !sortedSectors.length && <TableRow>
+                  <TableCell colSpan={5}>Sector data unavailable.</TableCell>
+                </TableRow>}
                 {sortedSectors.map((sector) => (
                   <TableRow key={sector.name} hover>
                     <TableCell className="font-semibold text-foreground">{sector.name}</TableCell>
-                    <TableCell className={cn('text-right tabular-nums font-semibold', sector.change >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      {formatQuoteChange(sector.change)}
+                    <TableCell className={cn('text-right tabular-nums font-semibold', sector.change === undefined ? 'text-muted-foreground' : sector.change >= 0 ? 'text-bullish' : 'text-bearish')}>
+                      {sector.change === undefined ? '—' : formatQuoteChange(sector.change)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums text-muted-foreground">{sector.stocks}</TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">{sector.covered} / {sector.stocks}</TableCell>
                     <TableCell className="font-mono text-sm">
-                      {sector.leaders.join(', ')}
+                      {sector.leader ? formatStockSymbol(sector.leader) : '—'}
                     </TableCell>
                     <TableCell>
-                      <Badge
+                      {sector.change === undefined ? '—' : <Badge
                         variant={sector.change > 0.5 ? 'success' : sector.change < -0.5 ? 'destructive' : 'warning'}
                         size="sm"
                         dot
                       >
                         {sector.change > 0.5 ? 'BULLISH' : sector.change < -0.5 ? 'BEARISH' : 'NEUTRAL'}
-                      </Badge>
+                      </Badge>}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -365,95 +360,38 @@ export function Market() {
         </Card>
       )}
 
-      {/* FII/DII Flows Tab */}
-      {activeTab === 'flows' && <p className="text-sm text-muted-foreground">Sample institutional flows</p>}
       {activeTab === 'flows' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card>
-              <CardHeader className="p-4 pb-2">
-                <CardTitle className="text-base font-semibold flex items-center gap-2">
-                  <DollarSign className="h-5 w-5 text-bullish" />
-                  <span>FII Flows (₹ Cr)</span>
-                </CardTitle>
-              </CardHeader>
-              <CardBody className="p-4 space-y-3">
-                <div className="grid grid-cols-3 gap-4">
-                  <div className="p-3 rounded-lg bg-bullish/10 border border-bullish/20 text-center">
-                    <p className="text-xs text-muted-foreground">Equity</p>
-                    <p className="text-xl font-bold font-mono text-bullish">+₹{FII_DII_FLOWS.fii.equity.toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-bearish/10 border border-bearish/20 text-center">
-                    <p className="text-xs text-muted-foreground">Debt</p>
-                    <p className="text-xl font-bold font-mono text-bearish">-₹{Math.abs(FII_DII_FLOWS.fii.debt).toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-primary/10 border border-primary/20 text-center">
-                    <p className="text-xs text-muted-foreground">Net Total</p>
-                    <p className="text-xl font-bold font-mono text-primary">+₹{FII_DII_FLOWS.fii.total.toLocaleString()}</p>
-                  </div>
-                </div>
-                <div className="h-32 bg-muted/30 rounded flex items-center justify-center text-muted-foreground text-sm">
-                  FII flow trend chart (30 days)
-                </div>
-              </CardBody>
-            </Card>
-
-            <Card>
-              <CardHeader className="p-4 pb-2">
-                <CardTitle className="text-base font-semibold flex items-center gap-2">
-                  <DollarSign className="h-5 w-5 text-primary" />
-                  <span>DII Flows (₹ Cr)</span>
-                </CardTitle>
-              </CardHeader>
-              <CardBody className="p-4 space-y-3">
-                <div className="grid grid-cols-3 gap-4">
-                  <div className="p-3 rounded-lg bg-bearish/10 border border-bearish/20 text-center">
-                    <p className="text-xs text-muted-foreground">Equity</p>
-                    <p className="text-xl font-bold font-mono text-bearish">-₹{Math.abs(FII_DII_FLOWS.dii.equity).toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-bullish/10 border border-bullish/20 text-center">
-                    <p className="text-xs text-muted-foreground">Debt</p>
-                    <p className="text-xl font-bold font-mono text-bullish">+₹{FII_DII_FLOWS.dii.debt.toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 rounded-lg bg-warning/10 border border-warning/20 text-center">
-                    <p className="text-xs text-muted-foreground">Net Total</p>
-                    <p className="text-xl font-bold font-mono text-warning">-₹{Math.abs(FII_DII_FLOWS.dii.total).toLocaleString()}</p>
-                  </div>
-                </div>
-                <div className="h-32 bg-muted/30 rounded flex items-center justify-center text-muted-foreground text-sm">
-                  DII flow trend chart (30 days)
-                </div>
-              </CardBody>
-            </Card>
-          </div>
-
-          {/* Net Flow Summary */}
-          <Card>
-            <CardHeader className="p-4 pb-2">
-              <CardTitle className="text-base font-semibold">Net Market Flow</CardTitle>
-            </CardHeader>
-            <CardBody className="p-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-4 rounded-lg bg-primary/10 border border-primary/20 text-center">
-                  <p className="text-xs text-muted-foreground">Net FII + DII</p>
-                  <p className="text-2xl font-bold font-mono text-primary">
-                    +₹{(FII_DII_FLOWS.fii.total + FII_DII_FLOWS.dii.total).toLocaleString(undefined, { minimumFractionDigits: 1 })}
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">Market liquidity positive</p>
-                </div>
-                <div className="p-4 rounded-lg bg-muted/50 border border-border text-center">
-                  <p className="text-xs text-muted-foreground">FII Sentiment</p>
-                  <p className="text-xl font-bold font-mono text-bullish">BULLISH</p>
-                  <p className="text-xs text-muted-foreground mt-1">Consistent buying</p>
-                </div>
-                <div className="p-4 rounded-lg bg-muted/50 border border-border text-center">
-                  <p className="text-xs text-muted-foreground">DII Sentiment</p>
-                  <p className="text-xl font-bold font-mono text-bearish">BEARISH</p>
-                  <p className="text-xs text-muted-foreground mt-1">Profit booking</p>
-                </div>
-              </div>
-            </CardBody>
-          </Card>
+          <p role="status" className="text-sm text-muted-foreground">
+            {flows.isError ? 'Could not refresh institutional flows. ' : ''}
+            {flows.isPending ? 'Loading institutional flows…' : flows.data?.date
+              ? `Downstox · Latest reported session ${flows.data.date} · ₹ crore`
+              : flows.data ? 'Dated institutional flows unavailable.' : ''}
+          </p>
+          {flows.data?.date && <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {[
+              { label: 'FII', flow: flows.data.fii },
+              { label: 'DII', flow: flows.data.dii },
+            ].map(({ label, flow }) => (
+              <Card key={label}>
+                <CardHeader className="p-4 pb-2">
+                  <CardTitle className="text-base font-semibold">{label} cash flows</CardTitle>
+                </CardHeader>
+                <CardBody className="grid grid-cols-3 gap-4 p-4">
+                  {[
+                    { label: 'Buy value', value: flow?.buyValue },
+                    { label: 'Sell value', value: flow?.sellValue },
+                    { label: 'Net value', value: flow?.netValue },
+                  ].map(item => (
+                    <div key={item.label} className="rounded-lg bg-muted/50 p-3">
+                      <p className="text-xs text-muted-foreground">{item.label}</p>
+                      <p className="font-mono text-lg font-bold tabular-nums">{formatFlow(item.value)}</p>
+                    </div>
+                  ))}
+                </CardBody>
+              </Card>
+            ))}
+          </div>}
         </div>
       )}
     </div>

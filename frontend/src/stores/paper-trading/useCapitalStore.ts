@@ -46,8 +46,8 @@ export const useCapitalStore = create<CapitalState>()(
   persist(
     (set, get) => ({
       // Initial State
-      cash: 950000,
-      initialCapital: 1000000,
+      cash: DEFAULT_CAPITAL_CONFIG.initialCapital,
+      initialCapital: DEFAULT_CAPITAL_CONFIG.initialCapital,
       capitalConfig: DEFAULT_CAPITAL_CONFIG,
       autoTradeConfig: DEFAULT_AUTO_TRADE_CONFIG,
 
@@ -70,10 +70,10 @@ export const useCapitalStore = create<CapitalState>()(
         useOrdersStore.getState().clearOrders();
         useTradesStore.getState().clearTrades();
         useJournalStore.getState().clearJournal();
-        useEquityStore.getState().resetEquityCurve(1000000);
+        useEquityStore.getState().resetEquityCurve(DEFAULT_CAPITAL_CONFIG.initialCapital);
         set({
-          cash: 1000000,
-          initialCapital: 1000000,
+          cash: DEFAULT_CAPITAL_CONFIG.initialCapital,
+          initialCapital: DEFAULT_CAPITAL_CONFIG.initialCapital,
         });
       },
 

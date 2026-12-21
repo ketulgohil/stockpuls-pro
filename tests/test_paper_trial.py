@@ -1,0 +1,174 @@
+from datetime import date, datetime, timedelta
+
+import pandas as pd
+import pytest
+
+from core.intraday import paper_trial
+from core.trader_core.calendar import IST
+
+
+class Quotes:
+    def __init__(self):
+        self.quotes = {}
+
+    def get_latest_quotes(self):
+        return self.quotes
+
+    def quote(self, symbol, now, price, volume=1_000):
+        self.quotes[symbol] = {"last_price": price, "volume": volume, "last_trade_time": now.isoformat()}
+
+
+def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch):
+    monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: {
+        "stop_loss": 95, "target_1": 110,
+    })
+    monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
+    path = tmp_path / "trial.json"
+    desk = paper_trial.PaperTrialDesk(path)
+    assert desk.cash == 50_000
+    desk.set_enabled(True)
+    start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
+    end = start + timedelta(hours=6, minutes=15)
+    broker = Quotes()
+    for index in range(6):
+        when = start + timedelta(minutes=index)
+        broker.quote("TEST.NS", when, 100, 1_000 + 200 * index)
+        broker.quote("EXPENSIVE", when, 9_000, 1_000 + 200 * index)
+        broker.quote("TEST.BO", when, 100)
+        desk.scan(broker, when, [(start, end)])
+    assert len(desk.positions) == 1
+    position = desk.positions[0]
+    assert position["symbol"] == "TEST"
+    assert position["quantity"] == 75
+    assert desk.cash == 42_500
+    assert any(candidate["result"] == "Above available position budget" for candidate in desk.candidates)
+    assert any(candidate["rejection_reason"] == "budget" for candidate in desk.candidates)
+    assert any(candidate["proposed_quantity"] == 0 for candidate in desk.candidates
+               if candidate["rejection_reason"] == "budget")
+    when += timedelta(seconds=30)
+    broker.quote("TEST.NS", when, 100)
+    desk.scan(broker, when, [(start, end)])
+    assert len(desk.positions) == 1
+
+    desk.set_enabled(False)
+    when = end - timedelta(minutes=4)
+    broker.quote("TEST.NS", when, 102)
+    desk.scan(broker, when, [(start, end)])
+    assert position["exit_reason"] == "SESSION_EXIT"
+    assert desk.cash == 50_150
+    restored = paper_trial.PaperTrialDesk(path)
+    assert not restored.auto_trade_enabled
+    assert restored.review()["realized_pnl"] == 150
+
+
+def test_trial_review_exposes_shadow_daily_discovery(tmp_path):
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    session = date(2026, 12, 4)
+    index = [(session - timedelta(days=29) + timedelta(days=offset)).isoformat() for offset in range(30)]
+    frame = pd.DataFrame(
+        {"Close": [100.0] * 29 + [121.0], "Volume": [250_000] * 30},
+        index=index,
+    )
+    desk.discovery.symbols = ["TEST.NS"]
+    desk.discovery._fetch = lambda symbol, period, interval: frame
+
+    class Calendar:
+        def is_trading_day(self, day):
+            return day.weekday() < 5
+
+    review = desk.run_discovery(datetime(2026, 12, 7, 8, 0, tzinfo=IST), calendar=Calendar())
+
+    assert review["status"] == "scanned"
+    assert review["setups"][0]["symbol"] == "TEST"
+    assert review["setups"][0]["setup_tags"] == ["breakout_20d"]
+    assert desk.review()["discovery"]["last_session_date"] == session.isoformat()
+
+
+def test_stale_quotes_and_closed_sessions_do_not_trade(tmp_path):
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    desk.set_enabled(True)
+    now = datetime(2026, 12, 7, 11, 0, tzinfo=IST)
+    broker = Quotes()
+    broker.quote("TEST", now - timedelta(minutes=10), 100)
+    desk.scan(broker, now, [(now - timedelta(hours=1), now + timedelta(hours=1))])
+    assert desk.status == "no_fresh_quotes"
+    desk.scan(broker, now, [])
+    assert desk.status == "market_closed"
+    assert desk.positions == []
+    assert desk.cash == 50_000
+
+
+def test_new_rules_default_to_shadow_and_baselines_are_live(tmp_path):
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    modes = {row["key"]: row["mode"] for row in desk.review()["strategies"]}
+
+    assert modes["orb"] == "live"
+    assert modes["confluence"] == "live"
+    assert modes["breakout_20d"] == "shadow"
+    assert modes["reclaim_ma20"] == "shadow"
+    assert modes["bull_flag"] == "shadow"
+    assert modes["oversold_bounce"] == "shadow"
+
+
+def test_strategy_modes_persist_and_reject_bad_values(tmp_path):
+    path = tmp_path / "trial.json"
+    desk = paper_trial.PaperTrialDesk(path)
+    desk.set_strategy_modes({"breakout_20d": "live", "bull_flag": "live"})
+
+    restored = paper_trial.PaperTrialDesk(path)
+    assert restored.strategy_mode("breakout_20d") == "live"
+    assert restored.strategy_mode("bull_flag") == "live"
+    assert restored.strategy_mode("reclaim_ma20") == "shadow"
+
+    with pytest.raises(ValueError, match="unknown strategies"):
+        desk.set_strategy_modes({"nope": "live"})
+    with pytest.raises(ValueError, match="mode must be one of"):
+        desk.set_strategy_modes({"breakout_20d": "turbo"})
+    assert desk.strategy_mode("breakout_20d") == "live"
+
+
+def test_restart_restores_opening_range_from_completed_candles(tmp_path):
+    from core.trader_core import Candle
+
+    path = tmp_path / "trial.json"
+    paper_trial.PaperTrialDesk(path).set_enabled(True)
+    desk = paper_trial.PaperTrialDesk(path)
+    start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
+    now = start + timedelta(minutes=17)
+    broker = Quotes()
+    broker.quote("TEST", now, 103)
+    desk.scan(broker, now, [(start, start + timedelta(hours=6))])
+
+    assert desk.tape.get_opening_range("TEST") == {}
+    assert desk.tape.has_candle_gap("TEST", now)
+    candles = [
+        Candle(start + timedelta(minutes=5 * index), 100, 102 + index, 99, 101, 1_000)
+        for index in range(4)
+    ]
+    desk.tape.restore_bars("TEST", reversed(candles), now)
+
+    assert desk.tape.get_opening_range("TEST") == {"locked": True, "high": 104, "low": 99}
+    assert len(desk.tape.get_5m_candles("TEST")) == 3
+    assert not desk.tape.has_candle_gap("TEST", now)
+
+
+def test_missed_close_reconciles_from_last_mark_after_restart(tmp_path):
+    path = tmp_path / "trial.json"
+    desk = paper_trial.PaperTrialDesk(path)
+    start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
+    end = start + timedelta(hours=6, minutes=15)
+    desk.execute_buy("TEST", 5, 95, 110, entry_price=100, entry_time=start.isoformat())
+    broker = Quotes()
+    mark_time = end - timedelta(minutes=7)
+    broker.quote("TEST", mark_time, 102)
+    desk.scan(broker, mark_time, [(start, end)])
+    desk.scan(broker, end - timedelta(minutes=1), [(start, end)])
+    assert desk.positions[0]["status"] == "OPEN"
+
+    desk = paper_trial.PaperTrialDesk(path)
+    desk.scan(broker, end, [(start, end)])
+    desk.scan(broker, end + timedelta(minutes=1), [(start, end)])
+    assert desk.positions[0]["exit_reason"] == "SESSION_EXIT_LAST_MARK"
+    assert desk.positions[0]["exit_price"] == 102
+    assert desk.cash == 50_010
+    assert desk.review_history.review("2026-12-07")["totals"]["exits"] == 1

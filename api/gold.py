@@ -7,10 +7,9 @@ router = APIRouter(prefix="/api/gold", tags=["gold"])
 
 @router.get("/prices")
 def gold_silver_prices():
-    from core.gold_silver import get_gold_prices, get_silver_prices
-    gold = get_gold_prices()
-    silver = get_silver_prices()
-    return {"gold": gold, "silver": silver}
+    from core.gold_silver import get_metals_prices
+    metals = get_metals_prices()
+    return {"gold": metals[0], "silver": metals[1], "metals": metals}
 
 
 @router.get("/etfs")

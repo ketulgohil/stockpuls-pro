@@ -60,7 +60,10 @@ class PaperTradingDesk:
         target: float,
         notes: str = "",
         entry_price: Optional[float] = None,
-        engine: Optional[Any] = None
+        engine: Optional[Any] = None,
+        *,
+        entry_time: Optional[str] = None,
+        metadata: Optional[dict] = None,
     ) -> dict:
         clean_symbol = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
 
@@ -92,18 +95,22 @@ class PaperTradingDesk:
             "current_price": price,
             "unrealized_pnl": 0.0,
             "realized_pnl": 0.0,
-            "created_at": datetime.now().isoformat(),
+            "created_at": entry_time or datetime.now().isoformat(),
             "closed_at": None,
             "exit_reason": None,
             "exit_price": None
         }
+        if metadata:
+            position.update(metadata)
 
         self.positions.append(position)
         self._save_state()
         logger.info(f"Executed BUY paper trade for {quantity} {clean_symbol} @ {price} (SL: {stop_loss}, Target: {target})")
         return position
 
-    def update_mtm(self, current_quotes: Dict[str, dict], engine: Optional[Any] = None) -> List[dict]:
+    def update_mtm(
+        self, current_quotes: Dict[str, dict], engine: Optional[Any] = None, *, exit_time: Optional[str] = None
+    ) -> List[dict]:
         events = []
         engine_quotes = engine.get_latest_quotes() if engine else {}
 
@@ -134,7 +141,7 @@ class PaperTradingDesk:
                 if ltp <= stop_loss:
                     pos["status"] = "CLOSED"
                     pos["exit_price"] = ltp
-                    pos["closed_at"] = datetime.now().isoformat()
+                    pos["closed_at"] = exit_time or datetime.now().isoformat()
                     pos["exit_reason"] = "STOP_LOSS_HIT"
                     pos["realized_pnl"] = (ltp - entry) * qty
                     self.cash += (qty * ltp)
@@ -153,7 +160,7 @@ class PaperTradingDesk:
                 elif ltp >= target:
                     pos["status"] = "CLOSED"
                     pos["exit_price"] = ltp
-                    pos["closed_at"] = datetime.now().isoformat()
+                    pos["closed_at"] = exit_time or datetime.now().isoformat()
                     pos["exit_reason"] = "TARGET_HIT"
                     pos["realized_pnl"] = (ltp - entry) * qty
                     self.cash += (qty * ltp)
@@ -176,7 +183,9 @@ class PaperTradingDesk:
         position_id: str,
         exit_price: Optional[float] = None,
         reason: str = "MANUAL",
-        engine: Optional[Any] = None
+        engine: Optional[Any] = None,
+        *,
+        exit_time: Optional[str] = None,
     ) -> dict:
         target_pos = None
         for pos in self.positions:
@@ -200,7 +209,7 @@ class PaperTradingDesk:
 
         target_pos["status"] = "CLOSED"
         target_pos["exit_price"] = price
-        target_pos["closed_at"] = datetime.now().isoformat()
+        target_pos["closed_at"] = exit_time or datetime.now().isoformat()
         target_pos["exit_reason"] = reason
 
         entry = target_pos["entry_price"]

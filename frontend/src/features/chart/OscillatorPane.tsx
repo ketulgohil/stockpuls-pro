@@ -1,7 +1,7 @@
 import { chartPalette, type ChartTheme } from '@/styles/terminalTheme';
 import { useEffect, useRef } from 'react';
 import { ColorType, createChart, type IChartApi, type ISeriesApi } from 'lightweight-charts';
-import type { Point } from './indicators';
+import { configurableIndicators, type Point } from './indicators';
 import type { ChartBar, Indicator } from './workspace';
 
 interface Props {
@@ -17,7 +17,7 @@ interface Props {
 export function OscillatorPane({ indicator, bars, series, main, height, theme, onResize }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const pane = useRef<IChartApi | null>(null);
-  const lines = useRef<ISeriesApi<'Line'>[]>([]);
+  const lines = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
 
   useEffect(() => {
     const element = container.current;
@@ -60,21 +60,25 @@ export function OscillatorPane({ indicator, bars, series, main, height, theme, o
     const chart = pane.current;
     if (!chart) return;
     while (lines.current.length < series.length) {
-      lines.current.push(chart.addLineSeries({ lineWidth: 1, priceLineVisible: false }));
+      const options = { priceLineVisible: false };
+      lines.current.push(indicator.kind === 'MACD' && lines.current.length === 2
+        ? chart.addHistogramSeries(options) : chart.addLineSeries({ ...options, lineWidth: 1 }));
     }
     series.forEach((points, index) => {
       const lookup = new Map(points.map(point => [point.time, point]));
-      lines.current[index].applyOptions({ color: index ? chartPalette(theme).warning : indicator.color });
+      const palette = chartPalette(theme);
+      lines.current[index].applyOptions({ color: [indicator.color, palette.warning, palette.falling][index] });
       lines.current[index].setData(bars.map(bar => lookup.get(bar.time) ?? { time: bar.time }));
     });
     const visible = main?.timeScale().getVisibleLogicalRange();
     if (visible && bars.length) chart.timeScale().setVisibleLogicalRange(visible);
-  }, [main, theme, indicator.color, bars, series]);
+  }, [main, theme, indicator.color, indicator.kind, bars, series]);
 
   return (
-    <section className="border-t bg-card" aria-label={`${indicator.kind} oscillator pane`}>
+    <section className="border-t bg-card" aria-label={`${indicator.kind} indicator pane`}>
       <div className="flex items-center justify-between px-2 text-xs">
-        <span>{indicator.kind}{indicator.kind === 'RSI' ? ` (${indicator.period})` : ''}</span>
+        <span>{indicator.kind}{configurableIndicators.has(indicator.kind) ? ` (${indicator.period})` : ''}
+          {indicator.kind === 'Open Interest' && !series[0]?.length && ' · No data. Enter a futures or options instrument key in the symbol field.'}</span>
         <input aria-label={`${indicator.kind} pane height`} type="range" min={90} max={240} value={height}
           onChange={event => onResize(Number(event.target.value))} />
       </div>

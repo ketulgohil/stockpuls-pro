@@ -71,6 +71,7 @@ def _enrich_holdings():
             "name": symbol.removesuffix(".NS").removesuffix(".BO"),
             "sector": SECTOR_MAP.get(symbol, "Others"),
             "currentPrice": price,
+            "tradeTimestamp": quote.get("tradeTimestamp") if price is not None else None,
             "invested": round(cost, 2),
             "currentValue": value,
             "pnl": pnl,
@@ -244,11 +245,13 @@ def corp_action_endpoint(
     summary="Get Watchlist",
     description="Returns all symbols in user watchlist with live price changes."
 )
-def watchlist(auth: bool = Depends(verify_api_key)):
+def watchlist(auth: bool = Depends(verify_api_key), include_quotes: bool = True):
     symbols = get_watchlist()
+    if not include_quotes:
+        return {"watchlist": symbols}
     for item in symbols:
         price_data = get_live_price(item["symbol"])
-        if price_data:
+        if price_data and price_data.get("price") is not None and price_data.get("previousClose"):
             item["price"] = price_data["price"]
             item["change"] = round(price_data["price"] - price_data["previousClose"], 2)
             item["changePercent"] = round((price_data["price"] - price_data["previousClose"]) / price_data["previousClose"] * 100, 2)
@@ -260,6 +263,8 @@ def watchlist(auth: bool = Depends(verify_api_key)):
     summary="Add to Watchlist"
 )
 def add_to_watchlist_endpoint(request: WatchlistRequest, auth: bool = Depends(verify_api_key)):
+    if not request.symbol.strip():
+        raise HTTPException(400, "Enter a stock symbol")
     item = add_to_watchlist(request.symbol, request.name)
     return item
 

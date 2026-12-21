@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { UTCTimestamp } from 'lightweight-charts';
 import { chartHistoryOptions } from './history';
-import { chartWatchlistExchange, exchangeSessionState, quoteBucket, quoteDisplayState } from './sessions';
+import { chartWatchlistExchange, exchangeSessionState, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote } from './sessions';
 import { chartInstrumentKey, sanitizePaneSymbols } from './workspace';
 
 const seconds = (iso: string) => (Date.parse(iso) / 1000) as UTCTimestamp;
@@ -28,6 +28,21 @@ describe('live candle timestamps', () => {
     expect(quoteBucket(at('10:24'), '5m', 'NSE', schedule, latest, now)).toBe(seconds(at('10:20')));
     expect(quoteBucket(at('10:59'), '1h', 'NSE', schedule, latest, now)).toBe(latest);
     expect(quoteBucket(at('10:24'), '1d', 'NSE', schedule, day, now)).toBe(day);
+  });
+
+  it('places weekly and monthly live trades on the provider’s period starts', () => {
+    expect(quoteBucket(at('10:24'), '1wk', 'NSE', schedule, '2026-11-23', now)).toBe('2026-11-30');
+    expect(quoteBucket(at('10:24'), '1mo', 'NSE', schedule, '2026-11-01', now)).toBe('2026-12-01');
+    expect(quoteBucket(at('15:38'), '1mo', 'NSE', schedule, '2026-12-01', now)).toBeUndefined();
+  });
+
+  it('allows a provider candle refresh for a closing print without creating an off-session bucket', () => {
+    const quote = { price: 100, change: 1, changePercent: 1, receivedAt: now };
+    expect(quoteBucket(at('15:38'), '15m', 'NSE', schedule, seconds(at('15:15')), now)).toBeUndefined();
+    expect(shouldRefreshCandlesForQuote({ ...quote, tradeTimestamp: at('15:38') }, 'NSE', schedule, now)).toBe(true);
+    expect(shouldRefreshCandlesForQuote({ ...quote, tradeTimestamp: at('09:14') }, 'NSE', schedule, now)).toBe(false);
+    expect(shouldRefreshCandlesForQuote({ ...quote, tradeTimestamp: '2026-12-03T15:38:00+05:30' }, 'NSE', schedule, now)).toBe(false);
+    expect(shouldRefreshCandlesForQuote(quote, 'NSE', schedule, Date.parse(at('14:30')))).toBe(true);
   });
 
   it('excludes pre-open, closing, stale, future and unmatched exchange quotes', () => {

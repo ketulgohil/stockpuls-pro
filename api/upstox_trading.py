@@ -1,15 +1,17 @@
 from fastapi import APIRouter, HTTPException, Query, Path, WebSocket, WebSocketDisconnect, Depends
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, time, timedelta
 
 from core.upstox.client import UpstoxClient
-from core.upstox.stream import upstox_engine
+from core.upstox.stream import upstox_engine, quote_trade_time
 from core.intraday.orb import ORBScanner
 from core.intraday.signals import ConfluenceSignalEngine
 from core.intraday.paper_trading import PaperTradingDesk
+from core.intraday.paper_trial import _fresh_quotes
 from core.intraday.backtest import IntradayBacktester
 from core.auth import verify_api_key
+from core.trader_core import IST, get_default_calendar
 
 router = APIRouter(prefix="/api/upstox", tags=["upstox"])
 
@@ -18,6 +20,54 @@ paper_desk = PaperTradingDesk()
 orb_scanner = ORBScanner()
 signal_engine = ConfluenceSignalEngine()
 backtester = IntradayBacktester()
+
+
+class IntradayScanView:
+    """Limit the terminal to fresh quotes and completed bars from this session."""
+
+    def __init__(self, engine, now):
+        self.engine = engine
+        self.now = now
+        self.start = datetime.combine(now.date(), time(9, 15), IST)
+        self.started_at = max(self.start, engine.started_at or self.start)
+        phase = get_default_calendar().get_session_phase(now)
+        self.session_open = phase in {"orb", "active", "pre-close"}
+        self.quotes = _fresh_quotes(engine.get_latest_quotes(), now, self.start) if self.session_open else {}
+        self.symbols = list(self.quotes)
+        self.candles = {symbol: self._completed_candles(symbol) for symbol in self.symbols}
+
+    def get_latest_quotes(self):
+        return self.quotes
+
+    def get_5m_candles(self, symbol):
+        return self.candles.get(symbol, [])
+
+    def _completed_candles(self, symbol):
+        completed_through = self.now - timedelta(minutes=5)
+        rows = {}
+        for bar in self.engine.get_5m_candles(symbol):
+            stamp = quote_trade_time(bar.get("timestamp"))
+            if stamp and self.started_at <= stamp <= completed_through:
+                rows[stamp] = dict(bar)
+        for bar in self.engine.get_recovered_bars(symbol):
+            stamp = quote_trade_time(bar.get("timestamp"))
+            if stamp and self.start <= stamp <= completed_through:
+                rows[stamp] = bar
+        if not rows or self.now - max(rows) >= timedelta(minutes=10):
+            return []
+        return [rows[stamp] for stamp in sorted(rows)]
+
+    def get_opening_range(self, symbol):
+        bars = self.get_5m_candles(symbol)[:3]
+        times = [quote_trade_time(bar["timestamp"]) for bar in bars]
+        if times != [self.start + timedelta(minutes=offset) for offset in (0, 5, 10)]:
+            return {}
+        return {"locked": True, "high": max(bar["high"] for bar in bars),
+                "low": min(bar["low"] for bar in bars)}
+
+    def metadata(self):
+        return {"session_date": self.now.date().isoformat(), "session_open": self.session_open,
+                "quotes_available": len(self.quotes)}
 
 class PaperOrderRequest(BaseModel):
     symbol: str = Field(..., example="RELIANCE")
@@ -88,8 +138,10 @@ async def get_upstox_quote_detail(symbol: str = Path(..., example="INFY")):
     description="Scans all tracked symbols for Opening Range Breakouts."
 )
 def get_orb_scanner_results():
-    breakouts = orb_scanner.scan_all(engine=upstox_engine)
-    return {"breakouts": breakouts, "count": len(breakouts)}
+    view = IntradayScanView(upstox_engine, datetime.now(IST))
+    breakouts = orb_scanner.scan_all(engine=view)
+    return {"breakouts": breakouts, "count": len(breakouts), **view.metadata(),
+            "ranges_available": sum(bool(view.get_opening_range(symbol)) for symbol in view.symbols)}
 
 @router.get(
     "/scanner/signals",
@@ -97,8 +149,12 @@ def get_orb_scanner_results():
     description="Aggregates technical signals across multiple timeframes."
 )
 def get_signals_scanner_results():
-    signals = signal_engine.scan_all(engine=upstox_engine)
-    return {"signals": signals, "count": len(signals)}
+    view = IntradayScanView(upstox_engine, datetime.now(IST))
+    signals = signal_engine.scan_all(engine=view)
+    for signal in signals:
+        signal["signal_bar"] = view.get_5m_candles(signal["symbol"])[-1]["timestamp"]
+    return {"signals": signals, "count": len(signals), **view.metadata(),
+            "symbols_ready": sum(len(view.get_5m_candles(symbol)) >= 20 for symbol in view.symbols)}
 
 @router.get(
     "/paper/portfolio",

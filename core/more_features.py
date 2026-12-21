@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Optional
 import json
+import re
 import urllib.request
 import urllib.error
 
@@ -9,38 +10,139 @@ from core.data_fetcher import get_stock_info
 
 
 DOWNSTOX_IPO_URL = "https://downstox.com/api/ipo/gmp"
+DOWNSTOX_IPO_LIST_URL = "https://downstox.com/api/ipo"
+
+
+def _fetch_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode())
+
+
+def _normalize_company_key(name: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]", "", (name or "").lower())
+    for suffix in ("limited", "ltd", "india"):
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
+            cleaned = cleaned[: -len(suffix)]
+    return cleaned
+
+
+def _format_gmp(gmp) -> str:
+    if gmp is None:
+        return "-"
+    if gmp > 0:
+        return f"+₹{gmp}"
+    if gmp < 0:
+        return f"-₹{abs(gmp)}"
+    return "₹0"
+
+
+def _format_price_band(price_band) -> str:
+    if price_band is None or price_band == "":
+        return "TBA"
+    if isinstance(price_band, (int, float)):
+        return f"₹{price_band}"
+    text = str(price_band).strip()
+    text = re.sub(r"Rs\.?\s*", "₹", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+to\s+", " - ", text, flags=re.IGNORECASE)
+    return text
 
 
 def get_ipo_data() -> list[dict]:
+    gmp_data = {}
+    list_data = {}
+
     try:
-        req = urllib.request.Request(DOWNSTOX_IPO_URL, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode())
-
-        if data.get("success") and data.get("rows"):
-            ipos = []
-            for row in data["rows"]:
-                ipos.append({
-                    "name": row.get("company", ""),
-                    "symbol": row.get("norm", "").upper(),
-                    "price_band": f"\u20b9{row['priceBand']}" if row.get("priceBand") else "TBA",
-                    "gmp": f"+₹{row['gmp']}" if row.get("gmp") else "-",
-                    "gmp_pct": f"{row['gainPct']}%" if row.get("gainPct") else "-",
-                    "est_listing": f"\u20b9{row['estListing']}" if row.get("estListing") else "-",
-                    "date": row.get("date", ""),
-                    "type": row.get("type", ""),
-                    "status": row.get("type", ""),
-                    "last_updated": row.get("status", ""),
-                })
-            return ipos
+        gmp_data = _fetch_json(DOWNSTOX_IPO_URL)
     except Exception as e:
-        pass
+        print(f"Error fetching IPO GMP data from Downstox: {e}")
 
-    return []
+    try:
+        list_data = _fetch_json(DOWNSTOX_IPO_LIST_URL)
+    except Exception as e:
+        print(f"Error fetching IPO list data from Downstox: {e}")
+
+    gmp_rows = gmp_data.get("rows") if gmp_data.get("success") else []
+    gmp_by_key = {}
+    for row in gmp_rows or []:
+        key = _normalize_company_key(row.get("norm") or row.get("company") or "")
+        if key:
+            gmp_by_key[key] = row
+
+    updated_at = list_data.get("updatedAt") or gmp_data.get("updatedAt")
+    ipos: list[dict] = []
+    seen_keys: set[str] = set()
+
+    if list_data.get("success"):
+        for bucket, default_status in (("open", "Open"), ("upcoming", "Upcoming"), ("closed", "Closed")):
+            for row in list_data.get(bucket) or []:
+                key = _normalize_company_key(row.get("company") or row.get("symbol") or "")
+                if key:
+                    seen_keys.add(key)
+                gmp_row = gmp_by_key.get(key, {})
+
+                gmp = row.get("gmp") if row.get("gmp") is not None else gmp_row.get("gmp")
+                gain_pct = gmp_row.get("gainPct")
+                est_listing = gmp_row.get("estListing")
+                open_date = row.get("openDate")
+                close_date = row.get("closeDate")
+                date_str = f"{open_date} - {close_date}" if open_date and close_date else (open_date or close_date or "TBA")
+                sub_x = row.get("subscriptionX")
+
+                ipos.append({
+                    "name": row.get("company", "Unknown"),
+                    "symbol": (row.get("symbol") or gmp_row.get("norm") or "").upper(),
+                    "price_band": _format_price_band(row.get("priceBand") or gmp_row.get("priceBand")),
+                    "lot_size": row.get("lotSize") or 0,
+                    "min_investment": row.get("minInvestment"),
+                    "face_value": row.get("faceValue"),
+                    "issue_size": row.get("issueSizeShares") or 0,
+                    "issue_size_text": (row.get("issueSizeText") or "").strip('"'),
+                    "gmp": _format_gmp(gmp),
+                    "gmp_pct": f"{gain_pct}%" if gain_pct is not None else "-",
+                    "est_listing": f"₹{est_listing}" if est_listing is not None else "-",
+                    "date": date_str,
+                    "type": row.get("segment") or gmp_row.get("type") or "Mainboard",
+                    "status": row.get("status") or default_status,
+                    "registrar": row.get("registrar") or "TBA",
+                    "last_updated": updated_at or row.get("status") or default_status,
+                    "subscription": {"total": float(sub_x)} if sub_x is not None else None,
+                })
+
+    for row in gmp_rows or []:
+        key = _normalize_company_key(row.get("norm") or row.get("company") or "")
+        if key and key in seen_keys:
+            continue
+        gmp = row.get("gmp")
+        est_listing = row.get("estListing")
+        gain_pct = row.get("gainPct")
+        status = row.get("status") or "Upcoming"
+
+        ipos.append({
+            "name": row.get("company", "Unknown"),
+            "symbol": (row.get("norm") or "").upper(),
+            "price_band": _format_price_band(row.get("priceBand")),
+            "lot_size": 0,
+            "min_investment": None,
+            "face_value": None,
+            "issue_size": 0,
+            "issue_size_text": "",
+            "gmp": _format_gmp(gmp),
+            "gmp_pct": f"{gain_pct}%" if gain_pct is not None else "-",
+            "est_listing": f"₹{est_listing}" if est_listing is not None else "-",
+            "date": row.get("date") or "TBA",
+            "type": row.get("type") or "Mainboard",
+            "status": status,
+            "registrar": "TBA",
+            "last_updated": gmp_data.get("updatedAt") or status,
+            "subscription": None,
+        })
+
+    return ipos
 
 
 def get_stock_financials(symbol: str) -> dict:
-    """Fundamentals sourced from Downstox via get_stock_info."""
+    """Fundamentals sourced from Upstox via get_stock_info."""
     try:
         info = get_stock_info(symbol)
         if not info:
@@ -155,7 +257,7 @@ def get_economic_calendar() -> list[dict]:
     monthly_events = [
         ("CPI Inflation", "High", "3.5-4.5%"),
         ("IIP Data", "Medium", "3.0-4.0%"),
-        ("GST Collections", "Medium", "\u20b91.6-1.8 Lakh Cr"),
+        ("GST Collections", "Medium", "₹1.6-1.8 Lakh Cr"),
         ("Trade Deficit Data", "Medium", "-"),
     ]
 

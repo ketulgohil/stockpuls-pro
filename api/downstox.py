@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 
@@ -61,8 +61,11 @@ def weekly_outlook():
 
 @router.get("/announcements")
 def announcements():
-    from core.downstox import get_announcements
-    return {"announcements": get_announcements()}
+    from core.downstox import fetch_announcements
+    rows = fetch_announcements()
+    if rows is None:
+        raise HTTPException(503, "Exchange announcements unavailable")
+    return {"announcements": rows}
 
 
 @router.get("/other-side")

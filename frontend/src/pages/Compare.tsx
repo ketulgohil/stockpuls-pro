@@ -177,14 +177,15 @@ export function Compare() {
           </CardTitle>
         </CardHeader>
         <CardBody className="p-0 px-lg pb-lg">
-          <div className="flex flex-wrap gap-sm mb-md">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
             {selectedStocks.map(({ symbol, exchange }) => (
-              <div key={symbol} className="flex items-center gap-sm bg-muted/50 rounded-lg px-3 py-2 border border-border/50">
+              <div key={symbol} className="flex h-11 max-w-full items-center gap-2 rounded-md border border-border/50 bg-muted/50 pl-3 pr-1">
                 <span className="font-semibold font-mono text-sm">{formatStockSymbol(symbol)}</span>
                 <Badge variant="default" size="sm" className="text-[10px]">{exchange}</Badge>
                 <Button
                   variant="ghost"
                   size="icon"
+                  className="shrink-0"
                   onClick={() => removeStock(symbol)}
                   disabled={selectedStocks.length <= 2}
                   aria-label={`Remove ${formatStockSymbol(symbol)} from comparison`}
@@ -334,8 +335,10 @@ function AddStockInput({ onAdd }: { onAdd: (symbol: string) => void }) {
   };
 
   return (
-    <div className="relative">
-      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+    <div className="relative w-44 max-w-full">
+      <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted-foreground" aria-hidden="true">
+        <Search className="h-4 w-4" />
+      </span>
       <Input
         type="text"
         aria-label="Add comparison symbol"
@@ -343,7 +346,7 @@ function AddStockInput({ onAdd }: { onAdd: (symbol: string) => void }) {
         value={inputValue}
         onChange={e => setInputValue(e.target.value.toUpperCase())}
         onKeyDown={handleKeyDown}
-        className="pl-10 h-9 w-40"
+        className="h-11 pl-9"
         maxLength={10}
       />
     </div>

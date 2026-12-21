@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 import json
 import os
 
 from core.auth import verify_api_key
+from core import telegram
 
 router = APIRouter(prefix="/api/advanced", tags=["advanced"])
 
@@ -31,7 +32,6 @@ def promoter_data(symbol: str):
 
 
 # Telegram Alerts
-TELEGRAM_CONFIG = "data/telegram_config.json"
 TELEGRAM_ALERTS = "data/telegram_alerts.json"
 
 
@@ -46,17 +46,8 @@ class TelegramAlertRequest(BaseModel):
     target_price: Optional[float] = None
 
 
-def load_telegram_config():
-    if os.path.exists(TELEGRAM_CONFIG):
-        with open(TELEGRAM_CONFIG, "r") as f:
-            return json.load(f)
-    return {}
-
-
-def save_telegram_config(data):
-    os.makedirs(os.path.dirname(TELEGRAM_CONFIG), exist_ok=True)
-    with open(TELEGRAM_CONFIG, "w") as f:
-        json.dump(data, f)
+class PaperTelegramRequest(BaseModel):
+    enabled: bool
 
 
 def load_telegram_alerts():
@@ -74,19 +65,24 @@ def save_telegram_alerts(data):
 
 @router.post("/telegram/config")
 def set_telegram_config(request: TelegramConfigRequest, auth: bool = Depends(verify_api_key)):
-    save_telegram_config({
-        "bot_token": request.bot_token,
-        "chat_id": request.chat_id
-    })
-    return {"message": "Telegram config saved", "status": "configured"}
+    try:
+        status = telegram.update_telegram_credentials(request.bot_token, request.chat_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    return {**status, "message": "Telegram config saved", "status": "configured"}
 
 
 @router.get("/telegram/config")
 def get_telegram_config(auth: bool = Depends(verify_api_key)):
-    config = load_telegram_config()
-    if config.get("bot_token"):
-        return {"configured": True}
-    return {"configured": False}
+    return telegram.telegram_status(telegram.read_json(telegram.CONFIG_PATH))
+
+
+@router.put("/telegram/paper-trades")
+def configure_paper_telegram(request: PaperTelegramRequest, auth: bool = Depends(verify_api_key)):
+    try:
+        return telegram.set_paper_telegram(request.enabled)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
 
 
 @router.post("/telegram/alert")
@@ -119,24 +115,11 @@ def delete_telegram_alert(alert_id: int, auth: bool = Depends(verify_api_key)):
 
 @router.post("/telegram/test")
 def test_telegram(auth: bool = Depends(verify_api_key)):
-    config = load_telegram_config()
-    if not config.get("bot_token"):
-        return {"error": "Telegram not configured"}
-    
+    credentials = telegram.telegram_credentials(telegram.read_json(telegram.CONFIG_PATH))
+    if credentials is None:
+        raise HTTPException(status_code=400, detail="Telegram is not configured.")
     try:
-        import urllib.request
-        import urllib.parse
-        
-        message = "StockPulse Alert Test! Your Telegram alerts are working."
-        url = f"https://api.telegram.org/bot{config['bot_token']}/sendMessage"
-        data = urllib.parse.urlencode({
-            "chat_id": config["chat_id"],
-            "text": message
-        }).encode()
-        
-        req = urllib.request.Request(url, data=data)
-        response = urllib.request.urlopen(req)
-        
-        return {"message": "Test message sent successfully"}
-    except Exception as e:
-        return {"error": str(e)}
+        telegram.send_telegram(credentials, "StockPulse test notification. Telegram delivery is working.")
+    except telegram.TelegramError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from None
+    return {"message": "Test message sent successfully"}

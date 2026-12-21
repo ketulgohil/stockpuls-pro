@@ -17,6 +17,12 @@ data/watchlist.json
 data/alerts.json
 data/upstox_instruments_full.json
 data/paper_trading_portfolio.json
+data/paper_auto_trial.json
+data/paper_auto_trial.tmp
+data/paper_trial_discovery.json
+data/paper_trial_discovery.tmp
+data/paper_trial_review.json
+data/paper_trial_review.tmp
 data/sentinel_alerts.json
 data/sentinel_digests.json
 # Runtime state from IDT merge (not committed)

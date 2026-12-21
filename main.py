@@ -169,6 +169,11 @@ app.add_exception_handler(Exception, generic_exception_handler)
 async def startup_event():
     print("🚀 StockPulse Pro started successfully!")
     sentinel_engine.start()
+    app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
+    app.state.paper_trial_task = asyncio.create_task(paper_trading.paper_trial_loop())
+    from core.intraday.paper_telegram import paper_telegram_loop
+    app.state.paper_telegram_task = asyncio.create_task(paper_telegram_loop(paper_trading.trial_desk.storage_file))
+    app.state.paper_trial_backfill_task = asyncio.create_task(paper_trading.paper_trial_backfill_loop())
     app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
     if upstox_engine.client.is_authenticated:
         upstox_engine.start()
@@ -189,9 +194,12 @@ async def startup_event():
 async def shutdown_event():
     sentinel_engine.stop()
     upstox_engine.stop()
-    task = getattr(app.state, "portfolio_recommendation_task", None)
-    if task:
-        task.cancel()
+    for name in ("portfolio_recommendation_task", "paper_trial_task", "paper_discovery_task",
+                 "paper_trial_backfill_task", "paper_telegram_task"):
+        task = getattr(app.state, name, None)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 app.include_router(stocks.router)
 app.include_router(screener.router)

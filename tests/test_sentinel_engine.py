@@ -2,13 +2,22 @@ import unittest
 from unittest.mock import patch, MagicMock, AsyncMock
 import pandas as pd
 import numpy as np
-from datetime import datetime
+from datetime import datetime, timedelta
 from core.sentinel.engine import SentinelEngine, DEFAULT_TRACKED
 from core.sentinel.scheduler import ISTScheduler
 from core.sentinel.types import SentinelAlert, DeskFinding, BullBearReview, MarketDigest
+from core.trader_core import IST
 
 class TestSentinelEngine(unittest.TestCase):
     def setUp(self):
+        for path, value in (
+            ("core.sentinel.engine.NewsDesk.scan", []),
+            ("core.sentinel.engine.FundamentalsDesk.scan", []),
+            ("core.gemini.client", None),
+        ):
+            dependency = patch(path, new=None) if value is None else patch(path, return_value=value)
+            dependency.start()
+            self.addCleanup(dependency.stop)
         # Create synthetic OHLCV dataframe with indicators for positive scan
         dates = pd.date_range(end=datetime.now(), periods=50, freq='D')
         self.df = pd.DataFrame({
@@ -69,7 +78,7 @@ class TestSentinelEngine(unittest.TestCase):
         with patch("asyncio.create_task", side_effect=mock_create_task):
             engine.start()
             self.assertTrue(engine.is_running)
-            self.assertEqual(len(created_coros), 1)
+            self.assertEqual(len(created_coros), 2)
 
             engine.stop()
             self.assertFalse(engine.is_running)
@@ -79,11 +88,25 @@ class TestSentinelEngine(unittest.TestCase):
 
     async def _async_test_run_routine(self):
         engine = SentinelEngine()
+        timestamp = (datetime.now(IST) - timedelta(minutes=2)).isoformat()
+
+        async def call_inline(function):
+            return function()
+
         with patch("core.sentinel.engine.dispatcher.save_digest") as mock_save, \
-             patch("core.sentinel.engine.dispatcher.broadcast_ws", new_callable=AsyncMock) as mock_broadcast:
-            await engine.run_routine("PRE_MARKET")
+             patch("core.sentinel.engine.dispatcher.broadcast_ws", new_callable=AsyncMock) as mock_broadcast, \
+             patch("core.sentinel.engine.asyncio.to_thread", new=call_inline), \
+             patch("core.sentinel.engine.upstox_data.get_market_indices", return_value={
+                 "nifty": {"name": "NIFTY 50", "price": 24000, "changePercent": -0.4, "tradeTimestamp": timestamp},
+                 "invalid": {"name": "Incomplete", "price": 1, "changePercent": 15},
+             }):
+            digest = await engine.run_routine("PRE_MARKET")
             mock_save.assert_called_once()
             mock_broadcast.assert_awaited_once()
+            self.assertEqual(digest.source, "Upstox")
+            self.assertEqual(digest.data_as_of, timestamp)
+            self.assertEqual(len(digest.macro_cues), 1)
+            self.assertIn("NIFTY 50 -0.40%", digest.macro_cues[0])
 
     def test_run_routine(self):
         import asyncio

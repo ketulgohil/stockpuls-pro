@@ -3,10 +3,21 @@ import logging
 from datetime import datetime, time
 from typing import Dict, List, Optional, Any, Callable
 from core.upstox.client import UpstoxClient
+from core.trader_core import IST
 
 logger = logging.getLogger("upstox_stream")
 
 from core.data_fetcher import ALL_SYMBOLS
+
+
+def quote_trade_time(value):
+    try:
+        if str(value).isdigit():
+            return datetime.fromtimestamp(int(value) / 1000, IST)
+        parsed = datetime.fromisoformat(str(value))
+        return parsed.astimezone(IST) if parsed.utcoffset() is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
 
 NIFTY50_SYMBOLS = [
     "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK",
@@ -34,8 +45,11 @@ class UpstoxMarketEngine:
         self._candles_5m: Dict[str, List[dict]] = {}  # aggregated 5m candles per symbol
         self._opening_ranges: Dict[str, dict] = {}  # high, low, locked status
         self._running = False
+        self.started_at: Optional[datetime] = None
         self._task: Optional[asyncio.Task] = None
         self._subscribers: List[Callable] = []
+        self._polled_volume: Dict[str, tuple] = {}
+        self._recovered_bars: Dict[str, list[dict]] = {}
 
     @property
     def is_running(self) -> bool:
@@ -45,6 +59,7 @@ class UpstoxMarketEngine:
         if self._running:
             return
         self._running = True
+        self.started_at = datetime.now(IST)
         try:
             loop = asyncio.get_running_loop()
             self._task = loop.create_task(self._poll_loop())
@@ -64,7 +79,7 @@ class UpstoxMarketEngine:
             if self.client and hasattr(self.client, "get_quotes"):
                 quotes = await self.client.get_quotes(self.symbols)
                 if quotes:
-                    now = datetime.now()
+                    now = datetime.now(IST)
                     # Keep the full client quote (vwap, change, ohlc...) but
                     # keyed by the clean symbol, so one entry per symbol.
                     merged = {}
@@ -74,9 +89,19 @@ class UpstoxMarketEngine:
                     self._quotes = merged
                     for sym, q in merged.items():
                         ltp = q.get("last_price", 0.0)
-                        vol = q.get("volume", 0)
+                        vol = int(q.get("volume") or 0)
                         if ltp > 0:
-                            self.record_tick(sym, ltp, vol, now)
+                            trade_time = quote_trade_time(q.get("last_trade_time"))
+                            if trade_time is None or trade_time.date() != now.date() or trade_time > now:
+                                continue
+                            previous = self._polled_volume.get(sym)
+                            if previous and trade_time <= previous[0]:
+                                continue
+                            if previous and trade_time.date() != previous[0].date():
+                                self._opening_ranges.pop(sym, None)
+                            delta = max(0, vol - previous[1]) if previous and previous[0].date() == trade_time.date() else 0
+                            self._polled_volume[sym] = (trade_time, vol)
+                            self.record_tick(sym, ltp, delta, trade_time, cumulative_volume=vol)
                     # Push the fresh batch to every WebSocket subscriber.
                     await self.broadcast(self._broadcast_payload())
         except Exception as e:
@@ -153,19 +178,21 @@ class UpstoxMarketEngine:
             except Exception as e:
                 logger.error(f"Error broadcasting to subscriber: {e}")
 
-    def record_tick(self, symbol: str, price: float, volume: int, timestamp: datetime):
+    def record_tick(self, symbol: str, price: float, volume: int, timestamp: datetime, *,
+                    cumulative_volume: Optional[int] = None):
         clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+        quote_volume = volume if cumulative_volume is None else cumulative_volume
 
         # Update quote cache — merge into the existing full quote (vwap,
         # change %, ohlc) instead of replacing it with a minimal dict.
         existing = self._quotes.get(clean_sym)
         if isinstance(existing, dict):
-            existing.update({"last_price": price, "volume": volume, "timestamp": timestamp.isoformat()})
+            existing.update({"last_price": price, "volume": quote_volume, "timestamp": timestamp.isoformat()})
         else:
             self._quotes[clean_sym] = {
                 "symbol": clean_sym,
                 "last_price": price,
-                "volume": volume,
+                "volume": quote_volume,
                 "timestamp": timestamp.isoformat()
             }
 
@@ -237,6 +264,12 @@ class UpstoxMarketEngine:
     def get_5m_candles(self, symbol: str) -> List[dict]:
         clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
         return self._candles_5m.get(clean_sym, [])
+
+    def set_recovered_bars(self, symbol: str, bars: List[dict]):
+        self._recovered_bars[symbol] = bars
+
+    def get_recovered_bars(self, symbol: str) -> List[dict]:
+        return self._recovered_bars.get(symbol, [])
 
     def get_opening_range(self, symbol: str) -> dict:
         clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()

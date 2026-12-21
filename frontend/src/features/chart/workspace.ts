@@ -24,8 +24,13 @@ export interface ChartBar {
   low: number;
   close: number;
   volume?: number;
+  open_interest?: number | null;
 }
-export type IndicatorKind = 'EMA' | 'SMA' | 'VWAP' | 'RSI' | 'MACD' | 'Bands' | 'Volume';
+export const INDICATOR_KINDS = [
+  'VWAP', 'RSI', 'EMA', 'MACD', 'Supertrend', 'Volume', 'Bands', 'ATR', 'ADX',
+  'Pivot Points', 'Fibonacci Retracement', 'Open Interest', 'Volume Profile', 'Stochastic RSI', 'Ichimoku Cloud', 'SMA',
+] as const;
+export type IndicatorKind = typeof INDICATOR_KINDS[number];
 export interface Indicator {
   id: string;
   kind: IndicatorKind;
@@ -72,7 +77,6 @@ export interface Workspace {
   paneSymbols: string[];
 }
 
-export const INDICATOR_KINDS: IndicatorKind[] = ['EMA', 'SMA', 'VWAP', 'RSI', 'MACD', 'Bands', 'Volume'];
 export const MAX_COMPANION_PANES = 3;
 export const WORKSPACE_KEY = 'stockpulse-react-chart-v1';
 export const DEFAULT_WORKSPACE: Workspace = {
@@ -83,6 +87,7 @@ export const DEFAULT_WORKSPACE: Workspace = {
 
 export function normalizeChartSymbol(value: string) {
   const symbol = value.trim().toUpperCase();
+  if (/^(NSE|BSE|MCX)_FO\|[0-9]+$/.test(symbol)) return symbol;
   return /^[A-Z0-9^][A-Z0-9&. ^-]{0,39}$/.test(symbol) ? symbol : '';
 }
 

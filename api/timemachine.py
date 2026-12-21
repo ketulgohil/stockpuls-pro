@@ -26,6 +26,8 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 
 from core import upstox_data
+from core.data_fetcher import NIFTY50_SYMBOLS
+from core.intraday.replay import build_market_data, run_replay
 from core.trader_core import (
     IST,
     calculate_intraday_costs,
@@ -34,6 +36,8 @@ from core.trader_core import (
     parse_ist_timestamp,
 )
 from core.auth import verify_api_key
+from core.trader_core.providers.base import ProviderError
+from core.trader_core.service import MarketDataService
 
 router = APIRouter(prefix="/api/timemachine", tags=["timemachine"])
 
@@ -55,6 +59,19 @@ SLIPPAGE_RATE = Decimal("0.0005")
 
 class TMError(Exception):
     pass
+
+
+class StrategyReplayRequest(BaseModel):
+    symbols: list[str] = []
+    from_date: Optional[str] = None  # YYYY-MM-DD
+    to_date: Optional[str] = None  # YYYY-MM-DD
+    strategies: Optional[list[str]] = None
+    starting_capital: float = 50_000.0
+    slippage: float = 0.0005
+    min_price: float = 50.0
+    min_volume: int = 100_000
+    split_ratio: float = 0.70
+    embargo_sessions: int = 1
 
 
 class TimeMachineRequest(BaseModel):
@@ -578,6 +595,87 @@ def timemachine_run(req: TimeMachineRequest, auth: bool = Depends(verify_api_key
         return doc
     except TMError as te:
         raise HTTPException(status_code=400, detail=str(te))
+
+
+# ---------------------------------------------------------------------------
+# Strategy replay: compare the paper-trial rules with the ORB/confluence baseline
+# ---------------------------------------------------------------------------
+
+MAX_REPLAY_SYMBOLS = 50
+
+
+@router.post("/replay")
+def timemachine_replay(req: StrategyReplayRequest, auth: bool = Depends(verify_api_key)):
+    """Chronological walk-forward of the paper-trial strategies against the baseline."""
+    try:
+        if not 0 <= req.slippage <= 0.05:
+            raise TMError("slippage must be between 0 and 0.05")
+        if req.starting_capital <= 0:
+            raise TMError("starting_capital must be positive")
+        if not 0 < req.split_ratio < 1 or req.embargo_sessions < 0:
+            raise TMError("split_ratio must be between 0 and 1 and embargo_sessions must be nonnegative")
+        for value, name in ((req.from_date, "from_date"), (req.to_date, "to_date")):
+            if value:
+                try:
+                    datetime.date.fromisoformat(value)
+                except ValueError:
+                    raise TMError("%s wants YYYY-MM-DD, not %r" % (name, value))
+        if req.from_date and req.to_date and req.from_date > req.to_date:
+            raise TMError("from_date must be on or before to_date")
+
+        symbols = list(dict.fromkeys(req.symbols or NIFTY50_SYMBOLS))[:MAX_REPLAY_SYMBOLS]
+        provider = MarketDataService()
+        sessions, daily = build_market_data(
+            symbols,
+            provider.get_intraday_bars,
+            provider.get_intraday_bars,
+            from_date=req.from_date,
+            to_date=req.to_date,
+        )
+        if not sessions:
+            raise TMError("no 5-minute data for the requested symbols")
+
+        result = run_replay(
+            sessions,
+            daily,
+            strategies=req.strategies,
+            starting_capital=req.starting_capital,
+            slippage=req.slippage,
+            min_price=req.min_price,
+            min_volume=req.min_volume,
+            split_ratio=req.split_ratio,
+            embargo_sessions=req.embargo_sessions,
+        )
+        covered = set(result["instruments"])
+        result["symbols_without_intraday_data"] = [
+            symbol for symbol in symbols if symbol.upper().removesuffix(".NS").removesuffix(".BO") not in covered
+        ]
+        _save_tm({
+            "created_by": "paper-trial-replay",
+            "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "source": "upstox",
+            "currency": "INR",
+            "disclaimer": "Notice: Historical simulations do not guarantee future returns.",
+            "data": {
+                "symbols": len(result["instruments"]),
+                "interval": "5m",
+                "from_date": req.from_date,
+                "to_date": req.to_date,
+                "session_count": result["session_count"],
+            },
+            "comparison": result["comparison"],
+            "sessions_by_symbol": result.get("sessions_by_symbol", {}),
+            "symbols_without_intraday_data": result["symbols_without_intraday_data"],
+            "walk_forward": result.get("walk_forward"),
+            "notes": result["notes"],
+        })
+        return result
+    except TMError as te:
+        raise HTTPException(status_code=400, detail=str(te))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except ProviderError as pe:
+        raise HTTPException(status_code=503, detail="Replay market data unavailable") from pe
 
 
 # ---------------------------------------------------------------------------

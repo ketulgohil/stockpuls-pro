@@ -1,9 +1,11 @@
 import asyncio
+from math import isfinite
 from typing import List, Optional
 from datetime import datetime
-from core.data_fetcher import get_stock_data, get_stock_info, ALL_SYMBOLS
+from core import upstox_data
+from core.data_fetcher import get_stock_data
 from core.indicators import add_all_indicators
-from core.sentinel.types import SentinelAlert, DeskFinding, MarketDigest
+from core.sentinel.types import SentinelAlert
 from core.sentinel.desks.activity_desk import ActivityDesk
 from core.sentinel.desks.technical_desk import TechnicalDesk
 from core.sentinel.desks.news_desk import NewsDesk
@@ -11,6 +13,9 @@ from core.sentinel.desks.fundamentals_desk import FundamentalsDesk
 from core.sentinel.synthesizer import GeminiSynthesizer
 from core.sentinel.dispatcher import dispatcher
 from core.sentinel.scheduler import ISTScheduler
+from core.trader_core import IST, get_default_calendar
+
+ROUTINE_SCHEDULE = {"PRE_MARKET": "08:30", "MIDDAY_PULSE": "12:30", "POST_MARKET_WRAP": "15:40"}
 
 DEFAULT_TRACKED = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS",
@@ -23,6 +28,7 @@ class SentinelEngine:
         self.is_running: bool = False
         self.tracked_symbols: List[str] = list(DEFAULT_TRACKED)
         self.worker_task: Optional[asyncio.Task] = None
+        self.routine_task: Optional[asyncio.Task] = None
         self.last_routine_check: str = ""
 
     def scan_symbol(self, symbol: str) -> Optional[SentinelAlert]:
@@ -48,18 +54,20 @@ class SentinelEngine:
 
             latest_price = float(df.iloc[-1]['Close']) if (df is not None and not df.empty) else 0.0
             review = GeminiSynthesizer.synthesize_alert(symbol, latest_price, all_findings)
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now = datetime.now(IST)
+            market_session = str(df.index[-1])[:10] if df is not None and not df.empty else None
 
             alert = SentinelAlert(
-                id=f"alert_{symbol}_{int(datetime.now().timestamp())}",
+                id=f"alert_{symbol}_{int(now.timestamp())}",
                 symbol=symbol,
                 title=f"{symbol.replace('.NS', '')}: {high_sig[0].headline}",
-                summary=f"Confluence of {len(all_findings)} desk signals detected: {review.bull_case[:100]}...",
+                summary=f"{len(all_findings)} desk findings. {high_sig[0].headline}",
                 severity="CRITICAL" if any(f.significance == "CRITICAL" for f in all_findings) else "HIGH",
                 findings=all_findings,
                 analysis=review,
-                created_at=now_str,
-                data_as_of=now_str
+                created_at=now.isoformat(),
+                data_as_of=market_session or "",
+                market_data_session=market_session,
             )
             dispatcher.record_alert_time(symbol, primary_category)
             return alert
@@ -67,39 +75,62 @@ class SentinelEngine:
             return None
 
     async def run_routine(self, routine_type: str):
-        cues = ["GIFT Nifty flat to positive", "US indices closed steady", "Crude oil stable at $78"]
-        leaders = ["NIFTY IT (+1.2%)", "NIFTY AUTO (+0.8%)"]
+        quotes = await asyncio.to_thread(upstox_data.get_market_indices)
+        now = datetime.now(IST)
+        observations = []
+        for quote in quotes.values():
+            try:
+                stamp = datetime.fromisoformat(quote["tradeTimestamp"])
+                change = float(quote["changePercent"])
+                price = float(quote["price"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if stamp.tzinfo is None or stamp > now or not isfinite(change) or not isfinite(price) or price <= 0:
+                continue
+            name = quote.get("name")
+            if name:
+                observations.append((stamp.astimezone(IST), name, change))
+        if not observations:
+            return None
+        latest = max(stamp for stamp, _, _ in observations)
+        cues = [f"{name} {change:+.2f}% ({stamp:%H:%M} IST)" for stamp, name, change in observations
+                if stamp.date() == latest.date()]
         digest = GeminiSynthesizer.synthesize_market_digest(
             routine_type=routine_type,
             macro_cues=cues,
-            stocks_in_focus=self.tracked_symbols[:5],
-            sector_leaders=leaders
+            stocks_in_focus=[],
+            sector_leaders=[],
         )
+        digest.summary = f"{len(cues)} index observations from the {latest:%Y-%m-%d} session."
+        digest.timestamp = now.isoformat()
+        digest.source = "Upstox"
+        digest.data_as_of = latest.isoformat()
         dispatcher.save_digest(digest)
         await dispatcher.broadcast_ws({"type": "SENTINEL_DIGEST", "digest": digest.model_dump()})
+        return digest
 
-    async def _loop(self):
+    async def _routine_loop(self):
         while self.is_running:
             try:
                 ist_now = ISTScheduler.get_ist_now()
                 time_str = ist_now.strftime("%H:%M")
+                for routine, scheduled_time in ROUTINE_SCHEDULE.items():
+                    run_key = f"{routine}_{ist_now.date()}"
+                    if (time_str == scheduled_time and self.last_routine_check != run_key
+                            and get_default_calendar().is_trading_day(ist_now.date())):
+                        self.last_routine_check = run_key
+                        await self.run_routine(routine)
+            except Exception:
+                pass
+            await asyncio.sleep(15)
 
-                # Routine triggers
-                if time_str == "08:30" and self.last_routine_check != f"PRE_{ist_now.date()}":
-                    self.last_routine_check = f"PRE_{ist_now.date()}"
-                    await self.run_routine("PRE_MARKET")
-                elif time_str == "12:30" and self.last_routine_check != f"MID_{ist_now.date()}":
-                    self.last_routine_check = f"MID_{ist_now.date()}"
-                    await self.run_routine("MIDDAY_PULSE")
-                elif time_str == "15:40" and self.last_routine_check != f"POST_{ist_now.date()}":
-                    self.last_routine_check = f"POST_{ist_now.date()}"
-                    await self.run_routine("POST_MARKET_WRAP")
-
-                # Scanning loop
+    async def _loop(self):
+        while self.is_running:
+            try:
                 for symbol in self.tracked_symbols:
                     if not self.is_running:
                         break
-                    alert = self.scan_symbol(symbol)
+                    alert = await asyncio.to_thread(self.scan_symbol, symbol)
                     if alert:
                         await dispatcher.dispatch_alert(alert)
                     await asyncio.sleep(1)
@@ -112,10 +143,13 @@ class SentinelEngine:
         if not self.is_running:
             self.is_running = True
             self.worker_task = asyncio.create_task(self._loop())
+            self.routine_task = asyncio.create_task(self._routine_loop())
 
     def stop(self):
         self.is_running = False
         if self.worker_task:
             self.worker_task.cancel()
+        if self.routine_task:
+            self.routine_task.cancel()
 
 sentinel_engine = SentinelEngine()

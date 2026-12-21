@@ -6,7 +6,7 @@ import { useOrdersStore } from './useOrdersStore';
 import { usePositionsStore } from './usePositionsStore';
 import { useTradesStore } from './useTradesStore';
 
-const INITIAL_CAPITAL = 1_000_000;
+const INITIAL_CAPITAL = 50_000;
 
 function resetPaperTradingStores() {
   localStorage.clear();
@@ -66,7 +66,7 @@ describe('paper trading stores', () => {
   });
 
   it('credits proceeds and records the trade when closing a position', () => {
-    useCapitalStore.setState({ cash: 500_000, initialCapital: INITIAL_CAPITAL });
+    useCapitalStore.setState({ cash: 500_000, initialCapital: 1_000_000 });
     usePositionsStore.setState({
       positions: [
         {

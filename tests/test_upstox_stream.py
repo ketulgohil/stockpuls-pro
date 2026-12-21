@@ -123,3 +123,31 @@ async def test_engine_subscribers_and_broadcast():
     engine.unsubscribe(listener)
     await engine.broadcast({"type": "TICK", "symbol": "RELIANCE", "price": 1260.0})
     assert len(received) == 1
+
+
+@pytest.mark.asyncio
+async def test_poll_counts_only_incremental_volume_from_distinct_trades():
+    from datetime import timedelta
+
+    from core.trader_core import IST
+
+    anchor = datetime.now(IST).replace(second=0, microsecond=0) - timedelta(minutes=1)
+    first = anchor.replace(minute=(anchor.minute // 5) * 5) + timedelta(seconds=1)
+    second = first + timedelta(seconds=1)
+    if second.date() != datetime.now(IST).date():
+        pytest.skip("No distinct trade examples before the current local midnight")
+
+    def snapshot(when, volume):
+        return {"TEST": {"last_trade_time": when.isoformat(), "last_price": 100, "volume": volume}}
+
+    client = MagicMock()
+    client.get_quotes = AsyncMock(side_effect=[
+        snapshot(first, 1000), snapshot(first, 1000), snapshot(second, 1030),
+    ])
+    engine = UpstoxMarketEngine(client=client, symbols=["TEST"])
+    for _ in range(3):
+        await engine.poll_once()
+
+    assert engine.get_latest_quotes()["TEST"]["volume"] == 1030
+    assert len(engine.get_5m_candles("TEST")) == 1
+    assert engine.get_5m_candles("TEST")[0]["volume"] == 30

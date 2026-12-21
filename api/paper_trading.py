@@ -2,11 +2,14 @@
 from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel, Field
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timedelta
 import csv
 import io
 
-from core.intraday.paper_trading import PaperTradingDesk
+from core.intraday.paper_trial import PaperTrialDesk
+from core.trader_core.calendar import IST
+from core.trader_core.service import MarketDataService
+from api.market import market_sessions
 from core.paper_trading_repo import PaperTradingRepo
 from core.paper_trading_analytics import calculate_performance_metrics
 from core.paper_backtest_compare import compare_paper_vs_backtest
@@ -271,3 +274,148 @@ async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
         raise HTTPException(400, "Auto-trade not enabled")
     executed = await paper_desk.auto_trade_scan(upstox_engine)
     return {"status": "success", "data": {"executed": executed}}
+
+# The review trial has its own ledger and never submits broker orders.
+trial_desk = PaperTrialDesk("data/paper_auto_trial.json")
+
+
+class TrialControl(BaseModel):
+    enabled: bool
+
+
+class StrategyModesRequest(BaseModel):
+    modes: dict[str, str]
+
+
+@router.get("/auto-trial")
+async def get_auto_trial(auth: bool = Depends(verify_api_key)):
+    return trial_desk.review()
+
+
+@router.get("/auto-trial/discovery")
+async def get_auto_trial_discovery(session: Optional[str] = None, auth: bool = Depends(verify_api_key)):
+    """Shadow-mode daily setup discovery for a completed session."""
+    if session and session not in trial_desk.discovery.state.get("runs", {}):
+        raise HTTPException(404, "No discovery run stored for %s" % session)
+    return trial_desk.discovery.review(session)
+
+
+@router.get("/auto-trial/review")
+async def get_auto_trial_review(
+    session: Optional[str] = None,
+    strategy: Optional[str] = None,
+    auth: bool = Depends(verify_api_key),
+):
+    """Persisted candidate decisions, fills, exits, and costs by session."""
+    if session:
+        try:
+            datetime.strptime(session, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(400, "session wants YYYY-MM-DD, not %r" % session)
+    return trial_desk.review_history.review(session, strategy)
+
+
+@router.put("/auto-trial")
+async def set_auto_trial(req: TrialControl, auth: bool = Depends(verify_api_key)):
+    trial_desk.set_enabled(req.enabled)
+    return trial_desk.review()
+
+
+@router.put("/auto-trial/strategies")
+async def set_auto_trial_strategies(req: StrategyModesRequest, auth: bool = Depends(verify_api_key)):
+    """Move individual strategies between shadow and live paper execution."""
+    try:
+        trial_desk.set_strategy_modes(req.modes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return trial_desk.review()
+
+
+async def paper_discovery_loop():
+    """Shadow daily discovery on its own task so it never delays intraday scans."""
+    import asyncio
+    import logging
+
+    logger = logging.getLogger(__name__)
+    while True:
+        try:
+            await asyncio.to_thread(trial_desk.run_discovery, datetime.now(IST))
+        except Exception:
+            logger.exception("Daily setup discovery failed")
+        await asyncio.sleep(60)
+
+
+async def paper_trial_loop():
+    import asyncio
+    import logging
+
+    logger = logging.getLogger(__name__)
+    next_schedule_attempt = None
+    schedule_day = None
+    windows = []
+    while True:
+        now = datetime.now(IST)
+        if trial_desk.auto_trade_enabled or any(p["status"] == "OPEN" for p in trial_desk.positions):
+            try:
+                if next_schedule_attempt is None or now >= next_schedule_attempt:
+                    next_schedule_attempt = now + timedelta(minutes=5)
+                    payload = await asyncio.to_thread(market_sessions, now.date())
+                    windows = [
+                        (datetime.fromisoformat(row["start"]), datetime.fromisoformat(row["end"]))
+                        for row in payload["exchanges"].get("NSE", [])
+                    ]
+                    schedule_day = now.date()
+                    trial_desk.schedule_available = True
+                if trial_desk.schedule_available:
+                    trial_desk.scan(upstox_engine, datetime.now(IST), windows)
+                else:
+                    trial_desk.scan(upstox_engine, now, [])
+                    trial_desk.status = "schedule_unavailable"
+            except HTTPException:
+                trial_desk.schedule_available = schedule_day == now.date()
+                trial_desk.scan(upstox_engine, now, windows if trial_desk.schedule_available else [])
+                if not trial_desk.schedule_available:
+                    trial_desk.status = "schedule_unavailable"
+            except Exception:
+                trial_desk.status = "scan_error"
+                logger.exception("Paper trial scan failed")
+        await asyncio.sleep(15)
+
+
+async def paper_trial_backfill_loop():
+    """Recover completed candles independently of quote and exit monitoring."""
+    import asyncio
+    import logging
+
+    logger = logging.getLogger(__name__)
+    tape_start = None
+    attempted = {}
+    while True:
+        tape = trial_desk.tape
+        now = datetime.now(IST)
+        if tape and tape.start != tape_start:
+            tape_start = tape.start
+            attempted.clear()
+        if (trial_desk.auto_trade_enabled and trial_desk.status in {"scanning", "warming_up"}
+                and tape and tape.end and tape.start + timedelta(minutes=15) <= now < tape.end):
+            symbols = [symbol for symbol in tape.quotes if tape.has_candle_gap(symbol, now)
+                       and now - attempted.get(symbol, tape.start) >= timedelta(minutes=2)]
+            symbols.sort(key=lambda symbol: (attempted.get(symbol, tape.start), symbol))
+            if symbols:
+                provider = MarketDataService()
+                batch = symbols[:4]
+                attempted.update(dict.fromkeys(batch, now))
+                results = await asyncio.gather(*(
+                    asyncio.to_thread(provider.get_intraday_bars, symbol, start=tape.start, end=now)
+                    for symbol in batch
+                ), return_exceptions=True)
+                if trial_desk.tape is tape:
+                    for symbol, result in zip(batch, results):
+                        if isinstance(result, Exception):
+                            logger.warning("Paper trial candle recovery failed for %s: %s", symbol, result)
+                        else:
+                            tape.restore_bars(symbol, result, now)
+                            upstox_engine.set_recovered_bars(symbol, [
+                                row for row in tape.get_5m_candles(symbol) if row.get("verified")
+                            ])
+        await asyncio.sleep(5)

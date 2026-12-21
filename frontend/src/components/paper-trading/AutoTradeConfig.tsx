@@ -1,570 +1,366 @@
-import { formatStockSymbol } from '@/lib/stockSymbol';
-
-import * as React from 'react';
-import { useForm, Controller } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
-import { Card, CardHeader, CardTitle, CardBody, CardFooter } from '@/components/ui/card';
+import { useState } from 'react';
+import { Activity, Bell, ChevronRight, Settings2, Zap } from 'lucide-react';
+import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions, TRIAL_KEY, TRIAL_PATH, type Trial } from '@/features/trading/paperAutoTrial';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, ApiError } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select, type SelectOption } from '@/components/ui/select';
-import { Switch } from '@/components/ui/switch';
-import { Badge } from '@/components/ui/badge';
-import { Separator } from '@/components/ui/separator';
-import { usePaperTradingStore } from '@/stores/usePaperTradingStore';
-import { Bot, Play, Pause, Shield, Clock, Filter, Zap, TrendingUp, Save, Loader2 } from 'lucide-react';
-import { cn, formatCurrency, formatNumber } from '@/components/ui/cn';
+import { formatQuotePrice } from '@/api/liveQuotes';
+import { formatResearchPriceChange } from '@/features/research/format';
+import { formatStockSymbol } from '@/lib/stockSymbol';
+import { PaperTelegramSettings } from './PaperTelegramSettings';
 
-const autoTradeSchema = z.object({
-  strategy: z.string().min(1),
-  capitalAllocation: z.number().min(1000),
-  maxOrdersPerDay: z.number().min(1).max(100),
-  stopLossPct: z.number().min(0.1).max(20),
-  takeProfitPct: z.number().min(0.1).max(50),
-  trailingStopPct: z.number().min(0.1).max(20),
-  startTime: z.string().regex(/^([01]?[0-9]|2[0-3]):[0-5][0-9]$/),
-  endTime: z.string().regex(/^([01]?[0-9]|2[0-3]):[0-5][0-9]$/),
-  timezone: z.string().min(1),
-  minVolume: z.number().min(0),
-  maxSpreadPct: z.number().min(0).max(5),
-  requireOrbBreakout: z.boolean(),
-  requireVwapAbove: z.boolean(),
-});
+interface ReviewBucket {
+  candidates: number;
+  fills: number;
+  skips: number;
+  gross_pnl: number;
+  estimated_costs: number;
+  net_pnl: number;
+}
 
-type AutoTradeFormData = z.infer<typeof autoTradeSchema>;
+interface ReviewSummary extends ReviewBucket {
+  exits: number;
+  by_strategy: Record<string, ReviewBucket>;
+}
 
-const STRATEGIES: SelectOption[] = [
-  { value: 'ORB_Momentum', label: 'ORB Momentum — Opening Range Breakout with volume confirmation' },
-  { value: 'VWAP_Reversion', label: 'VWAP Mean Reversion — Trade pullbacks to VWAP with RSI confirmation' },
-  { value: 'EMA_Trend', label: 'EMA Trend Following — EMA 20/50 crossover with Supertrend filter' },
-  { value: 'Supertrend_Scalp', label: 'Supertrend Scalping — Quick scalps using Supertrend indicator' },
-  { value: 'Gap_Play', label: 'Gap & Go — Pre-market gap continuation strategy' },
-];
+interface ReviewCandidate {
+  symbol: string;
+  strategy: string;
+  source: string;
+  mode: 'shadow' | 'live';
+  result: string;
+  proposed_quantity: number;
+  approved_quantity: number;
+  rejection_reason: string | null;
+  signal_bar: string | null;
+  recorded_at: string;
+}
 
-const SYMBOLS = [
-  'RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK',
-  'SBIN', 'BHARTIARTL', 'ITC', 'LT', 'AXISBANK',
-  'KOTAKBANK', 'BAJFINANCE', 'ASIANPAINT', 'MARUTI', 'SUNPHARMA',
-  'TITAN', 'ULTRACEMCO', 'NESTLEIND', 'POWERGRID', 'NTPC',
-];
+interface ReviewFill {
+  id: string;
+  symbol: string;
+  strategy: string;
+  proposed_quantity: number;
+  approved_quantity: number;
+  entry_time: string;
+  entry_price: number;
+  stop_loss: number;
+  target: number;
+}
+
+interface ReviewExit {
+  id: string;
+  symbol: string;
+  strategy: string;
+  exit_time: string;
+  exit_price: number;
+  exit_reason: string;
+  gross_pnl: number;
+  estimated_costs: number;
+  net_pnl: number;
+}
+
+interface ReviewSession {
+  session_date: string;
+  candidates: ReviewCandidate[];
+  fills: ReviewFill[];
+  exits: ReviewExit[];
+  summary: ReviewSummary;
+}
+
+interface Review {
+  available_sessions: string[];
+  available_strategies: string[];
+  sessions: ReviewSession[];
+  totals: ReviewSummary;
+}
+
 
 export function AutoTradeConfig() {
-  const { autoTradeConfig, setAutoTradeConfig, toggleAutoTrade, capitalConfig } = usePaperTradingStore();
-  const [isEditing, setIsEditing] = React.useState(false);
-  const [isToggling, setIsToggling] = React.useState(false);
-  const [testMode, setTestMode] = React.useState(false);
-  const [selectedSymbols, setSelectedSymbols] = React.useState<string[]>(autoTradeConfig.symbols);
-
-  const form = useForm<AutoTradeFormData>({
-    resolver: zodResolver(autoTradeSchema),
-    defaultValues: {
-      strategy: autoTradeConfig.strategy,
-      capitalAllocation: autoTradeConfig.capitalAllocation,
-      maxOrdersPerDay: autoTradeConfig.maxOrdersPerDay,
-      stopLossPct: autoTradeConfig.riskParams.stopLossPct,
-      takeProfitPct: autoTradeConfig.riskParams.takeProfitPct,
-      trailingStopPct: autoTradeConfig.riskParams.trailingStopPct,
-      startTime: autoTradeConfig.schedule.startTime,
-      endTime: autoTradeConfig.schedule.endTime,
-      timezone: autoTradeConfig.schedule.timezone,
-      minVolume: autoTradeConfig.filters.minVolume,
-      maxSpreadPct: autoTradeConfig.filters.maxSpreadPct,
-      requireOrbBreakout: autoTradeConfig.filters.requireOrbBreakout,
-      requireVwapAbove: autoTradeConfig.filters.requireVwapAbove,
-    },
-    mode: 'onChange',
+  const client = useQueryClient();
+  const [key, setKey] = useState('');
+  const [view, setView] = useState<'overview' | 'setup' | 'review' | 'notifications'>('overview');
+  const [draft, setDraft] = useState<Record<string, 'shadow' | 'live'>>({});
+  const [feedback, setFeedback] = useState('');
+  const [sessionFilter, setSessionFilter] = useState('');
+  const [strategyFilter, setStrategyFilter] = useState('');
+  const trial = useQuery({
+    ...paperAutoTrialOptions,
+    refetchInterval: query => query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 5000,
   });
-
-  const handleSubmit = (data: AutoTradeFormData) => {
-    setAutoTradeConfig({
-      strategy: data.strategy,
-      symbols: selectedSymbols,
-      capitalAllocation: data.capitalAllocation,
-      maxOrdersPerDay: data.maxOrdersPerDay,
-      riskParams: {
-        stopLossPct: data.stopLossPct,
-        takeProfitPct: data.takeProfitPct,
-        trailingStopPct: data.trailingStopPct,
-      },
-      schedule: {
-        startTime: data.startTime,
-        endTime: data.endTime,
-        timezone: data.timezone,
-      },
-      filters: {
-        minVolume: data.minVolume,
-        maxSpreadPct: data.maxSpreadPct,
-        requireOrbBreakout: data.requireOrbBreakout,
-        requireVwapAbove: data.requireVwapAbove,
-      },
-    });
-    setIsEditing(false);
-  };
-
-  const handleToggle = async () => {
-    setIsToggling(true);
-    try {
-      toggleAutoTrade();
-    } finally {
-      setIsToggling(false);
-    }
-  };
-
-  const handleSymbolToggle = (sym: string) => {
-    setSelectedSymbols(prev =>
-      prev.includes(sym)
-        ? prev.filter(s => s !== sym)
-        : [...prev, sym]
-    );
-  };
-
-  const maxAllocatable = capitalConfig.initialCapital * 0.5;
+  const review = useQuery({
+    queryKey: ['paper-auto-trial-review', sessionFilter, strategyFilter],
+    queryFn: ({ signal }) => api.get<Review>(`${TRIAL_PATH}/review`, {
+      signal,
+      params: { session: sessionFilter || undefined, strategy: strategyFilter || undefined },
+    }),
+    enabled: view === 'review' && Boolean(trial.data),
+    refetchInterval: 15000,
+    retry: false,
+  });
+  const connect = useMutation({
+    mutationFn: () => api.get<Trial>(TRIAL_PATH, {
+      skipAuth: true, headers: { Authorization: `Bearer ${key.trim()}` },
+    }),
+    onSuccess: data => {
+      localStorage.setItem('auth_token', key.trim());
+      setKey('');
+      client.setQueryData(TRIAL_KEY, data);
+    },
+  });
+  const change = useMutation({
+    onMutate: async () => {
+      setFeedback('');
+      await client.cancelQueries({ queryKey: TRIAL_KEY });
+    },
+    mutationFn: (enabled: boolean) => api.put<Trial>(TRIAL_PATH, { enabled }),
+    onSuccess: data => {
+      client.setQueryData(TRIAL_KEY, data);
+      void client.invalidateQueries({ queryKey: TRIAL_KEY });
+      setFeedback(!data.enabled ? 'New paper entries paused. Open positions still have exit protection.'
+        : data.strategies?.every(strategy => strategy.mode === 'shadow') ? 'Shadow scanning enabled.' : 'Paper entries enabled.');
+    },
+  });
+  const setMode = useMutation({
+    onMutate: async () => {
+      setFeedback('');
+      await client.cancelQueries({ queryKey: TRIAL_KEY });
+    },
+    mutationFn: (modes: Record<string, 'shadow' | 'live'>) =>
+      api.put<Trial>(`${TRIAL_PATH}/strategies`, { modes }),
+    onSuccess: data => {
+      client.setQueryData(TRIAL_KEY, data);
+      void client.invalidateQueries({ queryKey: TRIAL_KEY });
+      setDraft({});
+      setFeedback('Strategy settings saved.');
+    },
+  });
+  const data = trial.data;
+  const changes = Object.fromEntries((data?.strategies ?? [])
+    .filter(strategy => draft[strategy.key] && draft[strategy.key] !== strategy.mode)
+    .map(strategy => [strategy.key, draft[strategy.key]]));
+  const hasChanges = Object.keys(changes).length > 0;
+  const shadowOnly = Boolean(data?.strategies?.length && data.strategies.every(strategy => strategy.mode === 'shadow'));
+  const busy = change.isPending || setMode.isPending;
+  const needsKey = trial.error instanceof ApiError && trial.error.status === 401;
 
   return (
-    <Card className="h-full flex flex-col">
-      <CardHeader className="p-4 pb-2">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            <CardTitle className="text-base font-semibold flex items-center gap-2">
-              <Bot className="h-5 w-5 text-primary" />
-              <span>Auto Trade Config</span>
-            </CardTitle>
-            <Badge variant={autoTradeConfig.enabled ? 'success' : 'default'} size="sm" dot>
-              {autoTradeConfig.enabled ? 'ACTIVE' : 'INACTIVE'}
-            </Badge>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant={isEditing ? 'primary' : 'outline'}
-              size="sm"
-              onClick={() => setIsEditing(!isEditing)}
-              disabled={autoTradeConfig.enabled}
-            >
-              {isEditing ? 'Save' : 'Edit'}
-            </Button>
-            <Button
-              variant={autoTradeConfig.enabled ? 'destructive' : 'primary'}
-              size="sm"
-              onClick={handleToggle}
-              disabled={isToggling}
-              className="flex items-center gap-1.5"
-            >
-              {isToggling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : autoTradeConfig.enabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              {autoTradeConfig.enabled ? 'Stop' : 'Start'}
-            </Button>
+    <section className="space-y-4" aria-labelledby="paper-trial-title">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-card p-4 sm:p-5">
+        <div className="flex items-center gap-3">
+          <span className="rounded-lg bg-primary/10 p-2.5 text-primary"><Zap className="h-5 w-5" aria-hidden="true" /></span>
+          <div>
+            <h2 id="paper-trial-title" className="text-lg font-semibold">Paper Auto Trade</h2>
+            {data && <p className="text-sm text-muted-foreground">{!data.enabled ? 'New entries paused' : shadowOnly ? 'Shadow scanning enabled' : 'New entries enabled'} · NSE · Long only</p>}
           </div>
         </div>
-      </CardHeader>
-      <CardBody className="p-4 pt-0 space-y-6 flex-1 overflow-y-auto">
-        {/* Status Banner */}
-        <div className={cn(
-          'p-3 rounded-lg border text-sm flex items-center justify-between',
-          autoTradeConfig.enabled
-            ? 'bg-bullish/10 border-bullish/30 text-bullish'
-            : 'bg-muted/50 border-border text-muted-foreground'
-        )}>
-          <div className="flex items-center gap-2">
-            <Bot className={cn('h-4 w-4', autoTradeConfig.enabled ? 'text-bullish' : 'text-muted-foreground')} />
-            <span>
-              {autoTradeConfig.enabled
-                ? `Running: ${autoTradeConfig.strategy} | ${autoTradeConfig.symbols.length} symbols | ₹${formatNumber(autoTradeConfig.capitalAllocation)} allocated`
-                : 'Auto-trading is disabled. Configure settings and click Start to enable.'}
-            </span>
-          </div>
-          {autoTradeConfig.enabled && (
-            <div className="flex items-center gap-3 text-xs">
-              <span className="flex items-center gap-1">
-                <Zap className="h-3 w-3" />
-                Next: {autoTradeConfig.schedule.startTime}
-              </span>
-              <span className="flex items-center gap-1">
-                <Clock className="h-3 w-3" />
-                Ends: {autoTradeConfig.schedule.endTime}
-              </span>
-            </div>
-          )}
-        </div>
-
-        <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
-          {/* Strategy Selection */}
-          <div>
-            <label className="text-xs font-medium text-muted-foreground mb-2 block flex items-center gap-2">
-              <Filter className="h-3.5 w-3.5" />
-              Strategy
-            </label>
-            <Controller
-              name="strategy"
-              control={form.control}
-              render={({ field }) => (
-                <Select
-                  options={STRATEGIES}
-                  placeholder="Select strategy"
-                  disabled={!isEditing || autoTradeConfig.enabled}
-                  value={field.value}
-                  onChange={(e) => field.onChange(e.target.value)}
-                />
-              )}
-            />
-          </div>
-
-          {/* Symbol Selection */}
-          <div>
-            <label className="text-xs font-medium text-muted-foreground mb-2 block flex items-center gap-2">
-              <Zap className="h-3.5 w-3.5" />
-              Trading Universe
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {SYMBOLS.map(sym => (
-                <button
-                  key={sym}
-                  type="button"
-                  onClick={() => handleSymbolToggle(sym)}
-                  disabled={!isEditing || autoTradeConfig.enabled}
-                  className={cn(
-                    'px-2.5 py-1.5 text-xs font-mono rounded border transition-colors',
-                    selectedSymbols.includes(sym)
-                      ? 'bg-primary text-on-primary border-primary'
-                      : 'bg-muted border-border hover:bg-accent'
-                  )}
-                >
-                  {formatStockSymbol(sym)}
-                </button>
-              ))}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {selectedSymbols.length} symbols selected
-            </p>
-          </div>
-
-          <Separator />
-
-          {/* Capital Allocation */}
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Capital Allocation</label>
-              <Controller
-                name="capitalAllocation"
-                control={form.control}
-                render={({ field }) => (
-                  <Input
-                    type="number"
-                    disabled={!isEditing || autoTradeConfig.enabled}
-                    value={field.value?.toString() || ''}
-                    onChange={e => field.onChange(e.target.value ? parseFloat(e.target.value) : undefined)}
-                    className="text-sm font-mono"
-                    min="1000"
-                    max={maxAllocatable}
-                    step="1000"
-                  />
-                )}
-              />
-              <p className="text-xs text-muted-foreground mt-1">Max: {formatCurrency(maxAllocatable)} (50% of capital)</p>
-            </div>
-            <div>
-              <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Max Orders / Day</label>
-              <Controller
-                name="maxOrdersPerDay"
-                control={form.control}
-                render={({ field }) => (
-                  <Input
-                    type="number"
-                    disabled={!isEditing || autoTradeConfig.enabled}
-                    value={field.value?.toString() || ''}
-                    onChange={e => field.onChange(e.target.value ? parseInt(e.target.value, 10) : undefined)}
-                    className="text-sm font-mono"
-                    min="1"
-                    max="100"
-                  />
-                )}
-              />
-              <p className="text-xs text-muted-foreground mt-1">Daily order limit</p>
-            </div>
-          </div>
-
-          {/* Risk Parameters */}
-          <div>
-            <label className="text-xs font-medium text-muted-foreground mb-3 block flex items-center gap-2">
-              <Shield className="h-3.5 w-3.5" />
-              Risk Parameters
-            </label>
-            <div className="grid grid-cols-3 gap-4">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Stop Loss %</label>
-                <Controller
-                  name="stopLossPct"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      type="number"
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value?.toString() || ''}
-                      onChange={e => field.onChange(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      className="text-sm font-mono"
-                      min="0.1"
-                      max="20"
-                      step="0.1"
-                    />
-                  )}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Take Profit %</label>
-                <Controller
-                  name="takeProfitPct"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      type="number"
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value?.toString() || ''}
-                      onChange={e => field.onChange(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      className="text-sm font-mono"
-                      min="0.1"
-                      max="50"
-                      step="0.1"
-                    />
-                  )}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Trailing Stop %</label>
-                <Controller
-                  name="trailingStopPct"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      type="number"
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value?.toString() || ''}
-                      onChange={e => field.onChange(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      className="text-sm font-mono"
-                      min="0.1"
-                      max="20"
-                      step="0.1"
-                    />
-                  )}
-                />
-              </div>
-            </div>
-            <div className="mt-3 p-3 bg-muted/50 rounded-lg text-xs">
-              <p className="font-medium text-foreground mb-1">Risk:Reward Ratio</p>
-              <p className="font-mono text-primary">
-                1 : {(form.watch('takeProfitPct') || autoTradeConfig.riskParams.takeProfitPct) / (form.watch('stopLossPct') || autoTradeConfig.riskParams.stopLossPct)}
-              </p>
-            </div>
-          </div>
-
-          <Separator />
-
-          {/* Schedule */}
-          <div>
-            <label className="text-xs font-medium text-muted-foreground mb-3 block flex items-center gap-2">
-              <Clock className="h-3.5 w-3.5" />
-              Trading Schedule
-            </label>
-            <div className="grid grid-cols-3 gap-4">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Start Time</label>
-                <Controller
-                  name="startTime"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      type="time"
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value || ''}
-                      onChange={e => field.onChange(e.target.value)}
-                      className="text-sm font-mono"
-                    />
-                  )}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">End Time</label>
-                <Controller
-                  name="endTime"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      type="time"
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value || ''}
-                      onChange={e => field.onChange(e.target.value)}
-                      className="text-sm font-mono"
-                    />
-                  )}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Timezone</label>
-                <Controller
-                  name="timezone"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value || ''}
-                      onChange={e => field.onChange(e.target.value)}
-                      className="text-sm font-mono"
-                      placeholder="Asia/Kolkata"
-                    />
-                  )}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Filters */}
-          <div>
-            <label className="text-xs font-medium text-muted-foreground mb-3 block flex items-center gap-2">
-              <Filter className="h-3.5 w-3.5" />
-              Entry Filters
-            </label>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Min Volume</label>
-                <Controller
-                  name="minVolume"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      type="number"
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value?.toString() || ''}
-                      onChange={e => field.onChange(e.target.value ? parseInt(e.target.value, 10) : undefined)}
-                      className="text-sm font-mono"
-                      min="0"
-                      step="10000"
-                    />
-                  )}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Max Spread %</label>
-                <Controller
-                  name="maxSpreadPct"
-                  control={form.control}
-                  render={({ field }) => (
-                    <Input
-                      type="number"
-                      disabled={!isEditing || autoTradeConfig.enabled}
-                      value={field.value?.toString() || ''}
-                      onChange={e => field.onChange(e.target.value ? parseFloat(e.target.value) : undefined)}
-                      className="text-sm font-mono"
-                      min="0"
-                      max="5"
-                      step="0.01"
-                    />
-                  )}
-                />
-              </div>
-              <div className="flex items-end">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <Controller
-                    name="requireOrbBreakout"
-                    control={form.control}
-                    render={({ field }) => (
-                      <Switch
-                        disabled={!isEditing || autoTradeConfig.enabled}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    )}
-                  />
-                  <span className="text-sm text-foreground">Require ORB Breakout</span>
-                </label>
-              </div>
-              <div className="flex items-end">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <Controller
-                    name="requireVwapAbove"
-                    control={form.control}
-                    render={({ field }) => (
-                      <Switch
-                        disabled={!isEditing || autoTradeConfig.enabled}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    )}
-                  />
-                  <span className="text-sm text-foreground">Price {">"} VWAP</span>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          {/* Action Buttons */}
-          {isEditing && (
-            <CardFooter className="p-4 pt-0 border-t border-border">
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={() => { form.reset(autoTradeConfig); setSelectedSymbols(autoTradeConfig.symbols); setIsEditing(false); }}>
-                  Cancel
-                </Button>
-                <Button type="submit" size="sm" className="flex items-center gap-2">
-                  <Save className="h-3.5 w-3.5" />
-                  Save Configuration
-                </Button>
-              </div>
-            </CardFooter>
-          )}
-        </form>
-
-        {/* Test Mode */}
-        {!autoTradeConfig.enabled && (
-          <div className="p-4 bg-muted/50 border border-border rounded-lg">
-            <div className="flex items-center justify-between mb-3">
-              <p className="text-sm font-semibold text-foreground flex items-center gap-2">
-                <Bot className="h-4 w-4 text-info" />
-                Test Mode
-              </p>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <Switch
-                  checked={testMode}
-                  onCheckedChange={setTestMode}
-                />
-                <span className="text-sm text-muted-foreground">Enable Simulation</span>
-              </label>
-            </div>
-            <p className="text-xs text-muted-foreground mb-3">
-              Test mode simulates auto-trading without placing real orders. View hypothetical trades in the Orders tab.
-            </p>
-            {testMode && (
-              <Button variant="outline" size="sm" className="w-full">
-                <Play className="h-3.5 w-3.5 mr-1" />
-                Run Simulation (Next 100 Bars)
-              </Button>
-            )}
-          </div>
-        )}
-
-        {/* Performance Preview */}
-        <div className="p-4 bg-muted/50 border border-border rounded-lg">
-          <p className="text-sm font-semibold text-foreground mb-3 flex items-center gap-2">
-            <TrendingUp className="h-4 w-4 text-primary" />
-            Strategy Performance Preview
+        {data && <Button variant={data.enabled ? 'outline' : 'primary'}
+          onClick={() => change.mutate(!data.enabled)}
+          disabled={busy || needsKey || (!data.enabled && hasChanges)}>
+          {change.isPending ? 'Updating…' : data.enabled ? (shadowOnly ? 'Pause scanning' : 'Pause entries')
+            : shadowOnly ? 'Start shadow scan' : 'Enable paper entries'}
+        </Button>}
+      </div>
+      {needsKey && <form aria-label="Connect paper trial" className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        if (key.trim()) connect.mutate();
+      }}>
+        <div className="w-full max-w-xs"><Input label="StockPulse API key" type="password" value={key}
+          onChange={event => setKey(event.target.value)} required /></div>
+        <Button type="submit" disabled={!key.trim() || connect.isPending}>Connect paper trial</Button>
+      </form>}
+      {(connect.isError || change.isError) && <p role="alert" className="text-sm text-warning">
+        {connect.isError ? 'Could not connect with this API key.' : 'Could not change the trial status.'}
+      </p>}
+      {trial.isPending && <p role="status">Loading paper trial…</p>}
+      {trial.isError && !needsKey && <p role="status" className="text-sm text-warning">Could not refresh the trial. The server may still be running it.</p>}
+      {data && <>
+        <nav className="flex flex-wrap gap-2" aria-label="Auto trade views">
+          {([
+            ['overview', 'Overview', Activity], ['setup', 'Strategy setup', Settings2], ['review', 'Session review', ChevronRight],
+            ['notifications', 'Notifications', Bell],
+          ] as const).map(([id, label, Icon]) => <Button key={id} size="sm" variant={view === id ? 'primary' : 'outline'}
+            aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}>
+            <Icon className="h-4 w-4" aria-hidden="true" />{label}
+          </Button>)}
+        </nav>
+        <p className={feedback ? "text-sm text-muted-foreground" : "sr-only"} role="status">{feedback}</p>
+        {shadowOnly && <p className="text-sm text-muted-foreground">
+          All strategies are in Shadow mode. Scans record signals without opening paper positions.
+        </p>}
+        {view === 'overview' && <>
+        <div className="rounded-lg border border-border bg-card p-4">
+          <p role="status" className="font-medium">{PAPER_TRIAL_STATUS[data.status] ?? data.status}</p>
+          <p className="text-sm text-muted-foreground">
+            {data.max_entries} entries per day · {formatQuotePrice(data.position_cap)} maximum per position · Long-only
           </p>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
-            <div className="p-3 bg-card border border-border rounded-lg">
-              <p className="text-xs text-muted-foreground">Est. Trades/Day</p>
-              <p className="font-mono text-foreground">{Math.min(autoTradeConfig.maxOrdersPerDay, selectedSymbols.length * 2)}</p>
+          {data.last_scan && <p className="text-sm text-muted-foreground">Last scan {formatTrialTime(data.last_scan)} IST</p>}
+          <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {[
+              ['Starting cash', formatQuotePrice(data.initial_capital)], ['Available cash', formatQuotePrice(data.cash)],
+              ['Equity', formatQuotePrice(data.total_portfolio_value)], ['Realized gross P&L', formatResearchPriceChange(data.realized_pnl)],
+              ['Open gross P&L', formatResearchPriceChange(data.unrealized_pnl)],
+            ].map(([label, value]) => <div key={label}>
+              <dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-mono">{value}</dd>
+            </div>)}
+          </dl>
+        </div>
+        <div className="rounded-lg border border-border bg-card p-4">
+          <h3 className="font-semibold">Latest scan candidates</h3>
+          {!data.candidates.length && <p className="mt-2 text-sm text-muted-foreground">No new candidates in the latest scan.</p>}
+          {!!data.candidates.length && <ul className="mt-2 space-y-2 text-sm">
+            {data.candidates.map(candidate => <li key={`${candidate.symbol}-${candidate.strategy}-${candidate.source}`}>
+              <strong>{formatStockSymbol(candidate.symbol)}</strong> · {candidate.source}{candidate.score === null ? '' : ` (${candidate.score}/100)`} · {candidate.result}
+              <span className="block text-xs text-muted-foreground">
+                {candidate.mode} · proposed {candidate.proposed_quantity} · approved {candidate.approved_quantity}
+                {candidate.rejection_reason ? ` · ${candidate.rejection_reason.replaceAll('_', ' ')}` : ''}
+              </span>
+            </li>)}
+          </ul>}
+        </div>
+        <div className="rounded-lg border border-border bg-card p-4">
+          <h3 className="font-semibold">Trade review</h3>
+          <p className="text-sm text-muted-foreground">Fills use observed quotes. P&L excludes fees and slippage.</p>
+          {!data.positions.length ? <p className="mt-2 text-sm text-muted-foreground">No simulated trades yet.</p> :
+            <div className="trading-table mt-2" role="region" aria-label="Paper trial positions" tabIndex={0}>
+              <table className="w-full text-left text-sm">
+                <thead><tr>{['Stock', 'Strategy', 'Proposed', 'Approved', 'Entry', 'Stop', 'Target', 'Exit or last mark', 'Gross P&L', 'Status'].map(label =>
+                  <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
+                <tbody>{[...data.positions].reverse().map(position => <tr key={position.id} className="border-t border-border">
+                  <th scope="row" className="p-2">{formatStockSymbol(position.symbol)}</th>
+                  <td className="p-2">{position.signal_source}</td>
+                  <td className="p-2">{position.proposed_quantity ?? position.quantity}</td>
+                  <td className="p-2">{position.approved_quantity ?? position.quantity}</td>
+                  {[position.entry_price, position.stop_loss, position.target, position.exit_price ?? position.current_price].map((price, index) =>
+                    <td key={index} className="p-2">{formatQuotePrice(price)}</td>)}
+                  <td className="p-2">{formatResearchPriceChange(position.status === 'OPEN' ? position.unrealized_pnl : position.realized_pnl)}</td>
+                  <td className="p-2">{position.exit_reason?.toLowerCase().replaceAll('_', ' ') ?? 'Open'}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>}
+        </div>
+        </>}
+        {view === 'setup' && <div className="rounded-lg border border-border bg-card p-4 sm:p-5">
+          <h3 className="font-semibold">Strategy execution</h3>
+          <p className="text-sm text-muted-foreground">Shadow records signals. Paper execution can open simulated positions when entries are enabled.</p>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {data.max_entries} entries per session · {formatQuotePrice(data.position_cap)} maximum per position. Pausing entries keeps stop-loss, target, and session exits active.
+          </p>
+          {!data.strategies?.length ? <p className="mt-3 text-sm text-muted-foreground">Strategy settings are unavailable.</p> :
+            <form className="mt-4 space-y-3" onSubmit={event => {
+              event.preventDefault();
+              if (hasChanges && !busy && !needsKey) setMode.mutate(changes);
+            }}>
+              <div className="grid gap-3 md:grid-cols-3">
+                {data.strategies.map(strategy => <label key={strategy.key} className="min-w-0 rounded-lg border border-border bg-muted/20 p-3 text-sm">
+                  <span className="block font-medium">{strategy.label}</span>
+                  <span className="block text-xs text-muted-foreground">Saved: {strategy.mode === 'live' ? 'Paper execution' : 'Shadow'}</span>
+                  <select className="mt-3 w-full rounded border bg-card p-2 text-sm" value={draft[strategy.key] ?? strategy.mode}
+                    aria-label={strategy.label + ' execution mode'} disabled={busy || needsKey}
+                    onChange={event => {
+                      const mode = event.target.value === 'live' ? 'live' : 'shadow';
+                      setDraft(previous => ({ ...previous, [strategy.key]: mode }));
+                      setMode.reset();
+                      setFeedback('');
+                    }}>
+                    <option value="shadow">Shadow</option>
+                    <option value="live">Paper execution</option>
+                  </select>
+                </label>)}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" disabled={!hasChanges || busy || needsKey}>
+                  {setMode.isPending ? 'Saving…' : 'Save strategy settings'}
+                </Button>
+                {hasChanges && <Button type="button" variant="ghost" disabled={busy} onClick={() => {
+                  setDraft({});
+                  setMode.reset();
+                }}>Discard changes</Button>}
+                {hasChanges && data.enabled && <p className="text-xs text-warning">Saved modes apply to the next scan.</p>}
+              </div>
+              {setMode.isError && <p role="alert" className="text-sm text-warning">Could not save strategy settings. Your changes are still here.</p>}
+            </form>}
+        </div>}
+        {view === 'notifications' && <PaperTelegramSettings />}
+        {view === 'review' &&         <div className="rounded-lg border border-border bg-card p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="font-semibold">Session review</h3>
+              <p className="text-sm text-muted-foreground">Candidate decisions, fills, exits, and after-cost results stored by session.</p>
             </div>
-            <div className="p-3 bg-card border border-border rounded-lg">
-              <p className="text-xs text-muted-foreground">Max Daily Risk</p>
-              <p className="font-mono text-warning">{formatCurrency(autoTradeConfig.capitalAllocation * (autoTradeConfig.riskParams.stopLossPct / 100))}</p>
-            </div>
-            <div className="p-3 bg-card border border-border rounded-lg">
-              <p className="text-xs text-muted-foreground">Max Position Size</p>
-              <p className="font-mono text-foreground">{formatCurrency(autoTradeConfig.capitalAllocation / Math.max(selectedSymbols.length, 1))}</p>
-            </div>
-            <div className="p-3 bg-card border border-border rounded-lg">
-              <p className="text-xs text-muted-foreground">Session Hours</p>
-              <p className="font-mono text-foreground">
-                {Math.abs(new Date(`1970-01-01T${autoTradeConfig.schedule.endTime}`).getTime() - new Date(`1970-01-01T${autoTradeConfig.schedule.startTime}`).getTime()) / 3600000}h
-              </p>
+            <div className="flex flex-wrap gap-2">
+              <select aria-label="Filter review by session" className="rounded border bg-card px-2 py-1 text-sm"
+                value={sessionFilter} onChange={event => setSessionFilter(event.target.value)}>
+                <option value="">All sessions</option>
+                {(review.data?.available_sessions ?? data.review_sessions ?? []).map(session =>
+                  <option key={session} value={session}>{session}</option>)}
+              </select>
+              <select aria-label="Filter review by strategy" className="rounded border bg-card px-2 py-1 text-sm"
+                value={strategyFilter} onChange={event => setStrategyFilter(event.target.value)}>
+                <option value="">All strategies</option>
+                {(review.data?.available_strategies ?? []).map(strategy =>
+                  <option key={strategy} value={strategy}>{strategy.replaceAll('_', ' ')}</option>)}
+              </select>
             </div>
           </div>
-        </div>
-      </CardBody>
-    </Card>
+          {review.isPending && <p role="status" className="mt-2 text-sm text-muted-foreground">Loading review…</p>}
+          {review.isError && <p role="status" className="mt-2 text-sm text-warning">Could not load the review history.</p>}
+          {review.data && <>
+            {!Object.keys(review.data.totals.by_strategy).length ?
+              <p className="mt-3 text-sm text-muted-foreground">No review history for this filter yet.</p> :
+              <div className="trading-table mt-3" role="region" aria-label="Review totals by strategy" tabIndex={0}>
+                <table className="w-full text-left text-sm">
+                  <thead><tr>{['Strategy', 'Candidates', 'Fills', 'Skips', 'Gross P&L', 'Est. costs', 'Net P&L'].map(label =>
+                    <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
+                  <tbody>{Object.entries(review.data.totals.by_strategy).map(([strategy, bucket]) =>
+                    <tr key={strategy} className="border-t border-border">
+                      <th scope="row" className="p-2">{strategy.replaceAll('_', ' ')}</th>
+                      <td className="p-2">{bucket.candidates}</td><td className="p-2">{bucket.fills}</td><td className="p-2">{bucket.skips}</td>
+                      <td className="p-2">{formatResearchPriceChange(bucket.gross_pnl)}</td>
+                      <td className="p-2">{formatQuotePrice(bucket.estimated_costs)}</td>
+                      <td className="p-2">{formatResearchPriceChange(bucket.net_pnl)}</td>
+                    </tr>)}</tbody>
+                </table>
+              </div>}
+            {review.data.sessions.map(session => <div key={session.session_date} className="mt-4 border-t border-border pt-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h4 className="font-medium">{session.session_date}</h4>
+                <p className="text-sm text-muted-foreground">
+                  {session.summary.candidates} candidates · {session.summary.fills} fills · {session.summary.skips} skips · net {formatResearchPriceChange(session.summary.net_pnl)}
+                </p>
+              </div>
+              {!!session.exits.length && <div className="trading-table mt-2" role="region" aria-label={`Exits for ${session.session_date}`} tabIndex={0}>
+                <table className="w-full text-left text-sm">
+                  <thead><tr>{['Stock', 'Strategy', 'Exit time', 'Reason', 'Gross P&L', 'Est. costs', 'Net P&L'].map(label =>
+                    <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
+                  <tbody>{session.exits.map(exit => <tr key={exit.id} className="border-t border-border">
+                    <th scope="row" className="p-2">{formatStockSymbol(exit.symbol)}</th>
+                    <td className="p-2">{exit.strategy.replaceAll('_', ' ')}</td>
+                    <td className="p-2">{exit.exit_time?.replace('T', ' ').slice(0, 19) ?? '—'}</td>
+                    <td className="p-2">{exit.exit_reason?.toLowerCase().replaceAll('_', ' ') ?? '—'}</td>
+                    <td className="p-2">{formatResearchPriceChange(exit.gross_pnl)}</td>
+                    <td className="p-2">{formatQuotePrice(exit.estimated_costs)}</td>
+                    <td className="p-2">{formatResearchPriceChange(exit.net_pnl)}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div>}
+              {!!session.candidates.length && <details className="mt-2 text-sm">
+                <summary className="cursor-pointer text-muted-foreground">Candidate decisions ({session.candidates.length})</summary>
+                <ul className="mt-2 space-y-1">
+                  {session.candidates.map((candidate, index) => <li key={`${candidate.symbol}-${candidate.strategy}-${candidate.signal_bar ?? index}`}>
+                    <strong>{formatStockSymbol(candidate.symbol)}</strong> · {candidate.strategy.replaceAll('_', ' ')} · {candidate.result}
+                    <span className="block text-xs text-muted-foreground">
+                      {candidate.mode} · proposed {candidate.proposed_quantity} · approved {candidate.approved_quantity}
+                      {candidate.rejection_reason ? ` · ${candidate.rejection_reason.replaceAll('_', ' ')}` : ''}
+                    </span>
+                  </li>)}
+                </ul>
+              </details>}
+            </div>)}
+          </>}
+        </div>}
+      </>}
+    </section>
   );
 }

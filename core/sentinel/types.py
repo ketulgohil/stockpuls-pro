@@ -32,6 +32,7 @@ class SentinelAlert(BaseModel):
     analysis: BullBearReview
     created_at: str
     data_as_of: str
+    market_data_session: Optional[str] = None
 
 class MarketDigest(BaseModel):
     id: str
@@ -43,6 +44,8 @@ class MarketDigest(BaseModel):
     sector_leaders: List[str] = Field(default_factory=list)
     sector_laggards: List[str] = Field(default_factory=list)
     timestamp: str
+    source: Optional[str] = None
+    data_as_of: Optional[str] = None
 
 class SentinelConfig(BaseModel):
     enabled: bool = True

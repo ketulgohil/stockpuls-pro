@@ -35,7 +35,7 @@ export function quoteBucket(
   lastCandleTime: Time,
   now: number,
 ): Time | undefined {
-  if (!timestamp || !schedule || resolution === '1wk' || resolution === '1mo') return;
+  if (!timestamp || !schedule) return;
   const milliseconds = Date.parse(timestamp);
   if (!Number.isFinite(milliseconds) || milliseconds > now ||
       schedule.date !== exchangeDate(now) || schedule.date !== exchangeDate(milliseconds)) return;
@@ -45,12 +45,34 @@ export function quoteBucket(
     const end = Date.parse(window.end);
     if (!(start <= milliseconds && milliseconds < end)) continue;
     const interval = RESOLUTIONS[resolution].minutes * 60_000;
-    if (!interval) return schedule.date;
+    if (!interval) {
+      if (resolution === '1mo') return schedule.date.slice(0, 7) + '-01';
+      if (resolution === '1wk') {
+        const monday = new Date(schedule.date + 'T00:00:00Z');
+        monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+        return monday.toISOString().slice(0, 10);
+      }
+      return schedule.date;
+    }
     // Continue the provider's candle grid when it already has bars in this window.
     const latest = typeof lastCandleTime === 'number' ? lastCandleTime * 1000 : NaN;
     const origin = latest >= start && latest <= milliseconds ? latest : start;
     return ((origin + Math.floor((milliseconds - origin) / interval) * interval) / 1000) as UTCTimestamp;
   }
+}
+
+/** An unplaceable trade can request authoritative candles without creating a synthetic bar. */
+export function shouldRefreshCandlesForQuote(
+  quote: LiveQuote, exchange: string, schedule: ExchangeSchedule | undefined, now: number,
+) {
+  if (quote.receivedAt === undefined || now - quote.receivedAt > 20_000) return false;
+  const trade = Date.parse(quote.tradeTimestamp ?? '');
+  if (Number.isFinite(trade)) {
+    if (trade > now || exchangeDate(trade) !== exchangeDate(now)) return false;
+    if (!schedule || schedule.date !== exchangeDate(now)) return true;
+    return (schedule.exchanges[exchange] ?? []).some(window => trade >= Date.parse(window.start));
+  }
+  return exchangeSessionState(schedule, exchange, now) === 'Market open';
 }
 
 const TIMED_EXCHANGES = new Set(['NSE', 'BSE', 'NFO', 'BFO', 'CDS', 'BCD', 'MCX', 'NSCOM']);

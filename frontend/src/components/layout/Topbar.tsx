@@ -1,3 +1,9 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { ApiError } from '@/api/client';
+import { formatResearchPriceChange } from '@/features/research/format';
+import { formatTrialTime, paperAutoTrialOptions, paperTradeActivity } from '@/features/trading/paperAutoTrial';
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Menu,
@@ -27,7 +33,7 @@ import {
 import { useAppStore } from '@/stores/useAppStore';
 import { NAV_ITEMS } from '@/config/navigation';
 import type { MarketIndex } from '@/api/endpoints';
-import { MARKET_INDEX_LABELS, useLiveQuotes } from '@/api/liveQuotes';
+import { formatQuotePrice, MARKET_INDEX_LABELS, useLiveQuotes } from '@/api/liveQuotes';
 
 interface TopbarProps {
   sidebarCollapsed: boolean;
@@ -80,6 +86,70 @@ function MarketIndexTickerSkeleton() {
         </div>
       ))}
     </div>
+  );
+}
+
+const PAPER_ACTIVITY_SEEN = 'paper-auto-trade-seen';
+
+function PaperTradeNotifications() {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [seen, setSeen] = useState(() => Number(localStorage.getItem(PAPER_ACTIVITY_SEEN)) || 0);
+  const trial = useQuery({
+    ...paperAutoTrialOptions,
+    refetchInterval: query => query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 15000,
+  });
+  const events = useMemo(() => paperTradeActivity(trial.data).slice(0, 6), [trial.data]);
+  const newest = events[0]?.timestamp ?? 0;
+  const unread = events.filter(event => event.timestamp > seen).length;
+  const needsKey = trial.error instanceof ApiError && trial.error.status === 401;
+
+  useEffect(() => {
+    if (!open || newest <= seen) return;
+    localStorage.setItem(PAPER_ACTIVITY_SEEN, String(newest));
+    setSeen(newest);
+  }, [open, newest, seen]);
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <Tooltip content="Paper trade activity" side="bottom">
+        <DropdownMenuTrigger
+          aria-label={unread ? `Notifications, ${unread} unread paper trade events` : 'Notifications'}
+          className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          <Bell className="h-4 w-4" aria-hidden="true" />
+          {unread > 0 && <span aria-hidden="true" className="absolute right-0 top-0 rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground">{unread}</span>}
+        </DropdownMenuTrigger>
+      </Tooltip>
+      <span className="sr-only" role="status">{unread > 0 ? `${unread} unread paper trade events` : ''}</span>
+      <DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-1rem)]">
+        <DropdownMenuLabel>Paper trade activity</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <div className="max-h-[50vh] overflow-y-auto px-3 py-1 text-xs">
+          {trial.isPending && <p className="py-2 text-muted-foreground">Loading paper trade activity…</p>}
+          {trial.isError && <p className="py-2 text-warning">
+            {needsKey ? 'Connect the paper trial to see trade notifications.' : 'Could not refresh paper trade activity.'}
+          </p>}
+          {!trial.isPending && !trial.isError && !events.length &&
+            <p className="py-2 text-muted-foreground">Paper fills and exits will appear here.</p>}
+          <ul className="divide-y divide-border">
+            {events.map(event => <li key={event.id} className="space-y-1 py-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-semibold">{formatStockSymbol(event.symbol)}</span>
+                <time dateTime={event.time} className="text-right text-[11px] text-muted-foreground">{formatTrialTime(event.time)} IST</time>
+              </div>
+              <p>{event.kind} · {event.quantity} shares{event.price === null ? '' : ` at ${formatQuotePrice(event.price)}`}</p>
+              {event.reason && <p className="text-muted-foreground">
+                {event.reason.toLowerCase().replaceAll('_', ' ')} · gross P&L {formatResearchPriceChange(event.pnl)}
+              </p>}
+            </li>)}
+          </ul>
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => navigate('/paper-trading/auto-trade')}>Open Paper Auto Trade</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => navigate('/sentinel')}>Open Sentinel alerts</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -186,38 +256,7 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
           </Button>
         </Tooltip>
 
-        {/* Notifications Dropdown */}
-        <DropdownMenu>
-          <Tooltip content="Notifications & Alerts" side="bottom">
-            <DropdownMenuTrigger
-              aria-label="Notifications"
-              className="relative inline-flex items-center justify-center h-8 w-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-            >
-              <Bell className="h-4 w-4" />
-            </DropdownMenuTrigger>
-          </Tooltip>
-          <DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-1rem)]">
-            <DropdownMenuLabel>Sample market alerts</DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <div className="p-2 space-y-2 text-xs">
-              <div className="p-2 rounded bg-muted/50 border border-border/40">
-                <p className="font-semibold text-bullish">RELIANCE — Breakout Signal</p>
-                <p className="text-muted-foreground text-[11px]">RSI 68.4 with 2.8x volume surge (15m)</p>
-              </div>
-              <div className="p-2 rounded bg-muted/50 border border-border/40">
-                <p className="font-semibold text-warning">HDFCBANK — ORB Range Tested</p>
-                <p className="text-muted-foreground text-[11px]">Approaching 15m high resistance ₹1,745.00</p>
-              </div>
-            </div>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onClick={() => navigate('/sentinel')}
-              className="text-center justify-center text-xs text-primary"
-            >
-              View All Sentinel Alerts
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <PaperTradeNotifications />
 
         {/* User Profile Menu */}
         <DropdownMenu>

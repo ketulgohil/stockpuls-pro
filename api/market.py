@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from math import isfinite
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
@@ -174,3 +175,35 @@ def market_pulse():
         "color": color,
         "avgChange": round(avg_change, 2)
     }
+
+
+@router.get("/breadth")
+@cached(Cache(ttl_seconds=30, namespace="market-breadth"))
+def market_breadth():
+    symbols = [symbol for symbol in ALL_SYMBOLS if symbol.endswith(".NS")]
+    quotes = upstox_data.get_quotes(symbols)
+    now = datetime.now(IST)
+    observations = []
+    for symbol in symbols:
+        quote = quotes.get(symbol, {})
+        try:
+            stamp = datetime.fromisoformat(quote["tradeTimestamp"])
+            price = float(quote["price"])
+            previous = float(quote["previousClose"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if stamp.tzinfo is None or stamp > now or not all(isfinite(value) and value > 0 for value in (price, previous)):
+            continue
+        observations.append((stamp.astimezone(IST), price - previous))
+
+    if not observations:
+        return {"session_date": None, "as_of": None, "covered": 0, "total": len(symbols),
+                "advances": None, "declines": None, "unchanged": None}
+
+    latest = max(stamp for stamp, _ in observations)
+    changes = [change for stamp, change in observations if stamp.date() == latest.date()]
+    return {"session_date": latest.date().isoformat(), "as_of": latest.isoformat(),
+            "covered": len(changes), "total": len(symbols),
+            "advances": sum(change > 0 for change in changes),
+            "declines": sum(change < 0 for change in changes),
+            "unchanged": sum(change == 0 for change in changes)}

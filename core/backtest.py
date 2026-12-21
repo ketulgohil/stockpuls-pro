@@ -1,8 +1,45 @@
+from datetime import datetime
+
 import pandas as pd
-import numpy as np
-from typing import Optional
+
 from core.data_fetcher import get_stock_data
-from core.indicators import add_all_indicators, rsi, macd, sma, ema
+from core.indicators import rsi, macd, sma
+from core.intraday.daily_discovery import last_completed_session
+from core.trader_core import IST
+
+
+LOOKBACK_MONTHS = {"1mo": 1, "3mo": 3, "6mo": 6, "1y": 12, "2y": 24, "5y": 60, "10y": 120}
+
+
+def _completed_prices(symbol, period):
+    frame = get_stock_data(symbol, period=period)
+    if frame is None or frame.empty or "Close" not in frame:
+        return pd.DataFrame()
+    completed = last_completed_session(datetime.now(IST))
+    if completed is None:
+        return pd.DataFrame()
+    timestamps = pd.to_datetime(frame.index, format="mixed", errors="coerce", utc=True).tz_convert(IST)
+    prices = frame[["Close"]].set_axis(timestamps).sort_index()
+    prices = prices.loc[prices.index.date <= completed].copy()
+    prices["Close"] = pd.to_numeric(prices["Close"], errors="coerce").astype(float)
+    prices = prices.loc[(prices["Close"] > 0) & (prices["Close"] < float("inf"))]
+    prices.index = prices.index.strftime("%Y-%m-%d")
+    return prices.loc[~prices.index.duplicated(keep="last")]
+
+
+def _evaluation_start(prices, period, warmup):
+    months = LOOKBACK_MONTHS.get(period)
+    if months is None:
+        return warmup
+    cutoff = (pd.Timestamp(datetime.now(IST).date()) - pd.DateOffset(months=months)).strftime("%Y-%m-%d")
+    return max(warmup, int(prices.index.searchsorted(cutoff)))
+
+
+def _coverage(prices, evaluated_from, open_shares):
+    return {
+        "from_date": prices.index[0], "to_date": prices.index[-1], "candles": len(prices),
+        "evaluated_from": prices.index[evaluated_from], "open_shares": open_shares,
+    }
 
 
 def backtest_rsi(
@@ -12,9 +49,10 @@ def backtest_rsi(
     rsi_sell: float = 70,
     initial_capital: float = 100000
 ) -> dict:
-    df = get_stock_data(symbol, period=period)
-    if df is None or df.empty:
-        return {"error": "No data found"}
+    df = _completed_prices(symbol, period)
+    start = _evaluation_start(df, period, 14)
+    if len(df) <= start:
+        return {"error": "Not enough completed daily candles for RSI"}
     
     df["RSI"] = rsi(df["Close"])
     
@@ -24,7 +62,7 @@ def backtest_rsi(
     equity_curve = []
     entry_price = 0
     
-    for i in range(14, len(df)):
+    for i in range(start, len(df)):
         rsi_val = df["RSI"].iloc[i]
         price = df["Close"].iloc[i]
         date = df.index[i]
@@ -35,6 +73,9 @@ def backtest_rsi(
         
         if rsi_val < rsi_buy and shares == 0:
             shares = int(capital / price)
+            if shares == 0:
+                equity_curve.append({"date": date, "equity": round(capital, 2)})
+                continue
             entry_price = price
             capital -= shares * price
             trades.append({
@@ -72,6 +113,7 @@ def backtest_rsi(
         "symbol": symbol,
         "strategy": f"RSI ({rsi_buy}/{rsi_sell})",
         "period": period,
+        "coverage": _coverage(df, start, shares),
         "initial_capital": initial_capital,
         "final_equity": round(final_equity, 2),
         "total_return": round(total_return, 2),
@@ -89,9 +131,10 @@ def backtest_macd(
     period: str = "1y",
     initial_capital: float = 100000
 ) -> dict:
-    df = get_stock_data(symbol, period=period)
-    if df is None or df.empty:
-        return {"error": "No data found"}
+    df = _completed_prices(symbol, period)
+    start = _evaluation_start(df, period, 26)
+    if len(df) <= start:
+        return {"error": "Not enough completed daily candles for MACD"}
     
     macd_line, signal_line, _ = macd(df["Close"])
     df["MACD"] = macd_line
@@ -103,7 +146,7 @@ def backtest_macd(
     equity_curve = []
     entry_price = 0
     
-    for i in range(26, len(df)):
+    for i in range(start, len(df)):
         macd_val = df["MACD"].iloc[i]
         signal_val = df["MACD_Signal"].iloc[i]
         prev_macd = df["MACD"].iloc[i-1]
@@ -117,6 +160,9 @@ def backtest_macd(
         
         if prev_macd < prev_signal and macd_val > signal_val and shares == 0:
             shares = int(capital / price)
+            if shares == 0:
+                equity_curve.append({"date": date, "equity": round(capital, 2)})
+                continue
             entry_price = price
             capital -= shares * price
             trades.append({
@@ -154,6 +200,7 @@ def backtest_macd(
         "symbol": symbol,
         "strategy": "MACD Crossover",
         "period": period,
+        "coverage": _coverage(df, start, shares),
         "initial_capital": initial_capital,
         "final_equity": round(final_equity, 2),
         "total_return": round(total_return, 2),
@@ -173,9 +220,10 @@ def backtest_sma_crossover(
     slow_period: int = 50,
     initial_capital: float = 100000
 ) -> dict:
-    df = get_stock_data(symbol, period=period)
-    if df is None or df.empty:
-        return {"error": "No data found"}
+    df = _completed_prices(symbol, period)
+    start = _evaluation_start(df, period, slow_period + 1)
+    if len(df) <= start:
+        return {"error": "Not enough completed daily candles for the selected SMA windows"}
     
     df["SMA_Fast"] = sma(df["Close"], fast_period)
     df["SMA_Slow"] = sma(df["Close"], slow_period)
@@ -186,7 +234,7 @@ def backtest_sma_crossover(
     equity_curve = []
     entry_price = 0
     
-    for i in range(slow_period + 1, len(df)):
+    for i in range(start, len(df)):
         fast_now = df["SMA_Fast"].iloc[i]
         slow_now = df["SMA_Slow"].iloc[i]
         fast_prev = df["SMA_Fast"].iloc[i-1]
@@ -200,6 +248,9 @@ def backtest_sma_crossover(
         
         if fast_prev < slow_prev and fast_now > slow_now and shares == 0:
             shares = int(capital / price)
+            if shares == 0:
+                equity_curve.append({"date": date, "equity": round(capital, 2)})
+                continue
             entry_price = price
             capital -= shares * price
             trades.append({
@@ -235,6 +286,7 @@ def backtest_sma_crossover(
         "symbol": symbol,
         "strategy": f"SMA Crossover ({fast_period}/{slow_period})",
         "period": period,
+        "coverage": _coverage(df, start, shares),
         "initial_capital": initial_capital,
         "final_equity": round(final_equity, 2),
         "total_return": round(total_return, 2),

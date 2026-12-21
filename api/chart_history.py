@@ -85,6 +85,7 @@ def chart_history(symbol, resolution, start, end, limit, *, refresh_session=Fals
     if not instrument:
         raise HTTPException(404, "Instrument not found")
     candles = {}
+    segment = instrument.split("|")[0]
 
     def collect(rows):
         for row in rows:
@@ -92,6 +93,8 @@ def chart_history(symbol, resolution, start, end, limit, *, refresh_session=Fals
             if start <= time < end:
                 candles[time] = dict(time=time.isoformat(), open=row[1], high=row[2],
                                      low=row[3], close=row[4], volume=row[5])
+                if len(row) > 6 and segment in {"NSE_FO", "BSE_FO", "MCX_FO"}:
+                    candles[time]["open_interest"] = row[6]
 
     today = now.date()
     session_error = None
@@ -110,7 +113,8 @@ def chart_history(symbol, resolution, start, end, limit, *, refresh_session=Fals
         if last < first_day or len(candles) > limit:
             break
         first = max(first_day, last - timedelta(days=days - 1))
-        collect(_chunk(client, instrument, unit, interval, first, last))
+        refresh_current_period = refresh_session and unit in ("weeks", "months") and last == today
+        collect(_chunk(client, instrument, unit, interval, first, last, refresh=refresh_current_period))
         last = first - timedelta(days=1)
 
     if session_error and not candles:
@@ -125,7 +129,7 @@ def chart_history(symbol, resolution, start, end, limit, *, refresh_session=Fals
         next_to = datetime.combine(last + timedelta(days=1), datetime.min.time(), IST).isoformat()
     return {
         "symbol": symbol,
-        "exchange": instrument.split("|")[0].split("_")[0],
+        "exchange": segment.split("_")[0],
         "resolution": resolution,
         "timezone": IST.key,
         "data_as_of": page[-1].isoformat() if page else None,

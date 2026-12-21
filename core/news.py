@@ -36,20 +36,17 @@ def get_stock_news(symbol: str, limit: int = 10) -> list[dict]:
         return []
 
 
+def fetch_market_news(limit: int = 20) -> list[dict] | None:
+    news = upstox_data.fetch_market_news(limit=limit)
+    if news is None:
+        return None
+    return [
+        {**_map_news_item(item), "id": item.get("id"), "relatedSymbol": "",
+         "symbols": item.get("symbols") or [], "category": item.get("category"),
+         "sentiment": item.get("sentiment")}
+        for item in news
+    ]
+
+
 def get_market_news(limit: int = 20) -> list[dict]:
-    try:
-        news = upstox_data.get_market_news(limit=limit) or []
-        results = []
-        for item in news[:limit]:
-            results.append({
-                "title": item.get("title") or "No title",
-                "summary": item.get("summary") or "No summary",
-                "link": item.get("link") or "#",
-                "source": item.get("publisher") or "Unknown",
-                "published": item.get("publishedAt") or "",
-                "relatedSymbol": "",
-            })
-        return results
-    except Exception as e:
-        print(f"Error fetching market news: {e}")
-        return []
+    return fetch_market_news(limit) or []

@@ -6,7 +6,7 @@
 import type { CapitalConfig, AutoTradeConfig } from '@/api/endpoints';
 
 export const DEFAULT_CAPITAL_CONFIG: CapitalConfig = {
-  initialCapital: 1000000,
+  initialCapital: 50_000,
   maxPositions: 10,
   maxPositionSizePct: 10,
   maxDailyLossPct: 5,
@@ -18,7 +18,7 @@ export const DEFAULT_AUTO_TRADE_CONFIG: AutoTradeConfig = {
   enabled: false,
   strategy: 'ORB_Momentum',
   symbols: ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK'],
-  capitalAllocation: 500000,
+  capitalAllocation: 50_000,
   maxOrdersPerDay: 20,
   riskParams: {
     stopLossPct: 1.5,

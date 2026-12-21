@@ -18,15 +18,6 @@ def _fetch(endpoint: str) -> Optional[dict]:
         return None
 
 
-@cached(stock_cache)
-def get_announcements() -> list:
-    """Recent NSE corporate announcements (dividends, splits, bonus, ...)."""
-    data = _fetch("/announcements/")
-    if data and data.get("success"):
-        return data.get("announcements", [])
-    return []
-
-
 def get_fii_dii() -> dict:
     data = _fetch("/fiidii/daily")
     if data and data.get("success"):
@@ -107,11 +98,18 @@ def get_weekly_outlook() -> dict:
     return {"error": "Could not fetch weekly outlook"}
 
 
-def get_announcements() -> list:
+@cached(stock_cache)
+def fetch_announcements() -> Optional[list]:
     data = _fetch("/announcements/")
-    if data:
-        return data.get("announcements", data.get("data", []))
-    return []
+    if isinstance(data, dict):
+        rows = data.get("announcements", data.get("data"))
+        if isinstance(rows, list):
+            return rows
+    return None
+
+
+def get_announcements() -> list:
+    return fetch_announcements() or []
 
 
 # ===== NEW ENDPOINTS =====

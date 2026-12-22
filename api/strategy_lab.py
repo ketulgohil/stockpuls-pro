@@ -7,7 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from core.auth import verify_api_key
 from core.strategy_lab import LabError, Store, media
-from core.strategy_lab.desktop_extract import get_extraction_status, trigger_desktop_extraction
+from core.strategy_lab.desktop_extract import (
+    approve_extraction,
+    get_extraction_status,
+    reject_extraction,
+    trigger_desktop_extraction,
+)
 
 router = APIRouter(
     prefix="/api/strategy-lab",
@@ -111,6 +116,28 @@ def trigger_source_extraction(id: str):
     if not extraction:
         raise HTTPException(503, "desktop_extractor_unavailable")
     return extraction
+
+
+@router.post("/sources/{id}/approve")
+def approve_source_extraction(id: str):
+    _call(Store.get, id)
+    try:
+        return approve_extraction(id, Store().path.parent)
+    except FileNotFoundError:
+        raise HTTPException(404, "extraction_summary_not_found") from None
+    except ValueError:
+        raise HTTPException(400, "invalid_id") from None
+
+
+@router.post("/sources/{id}/reject")
+def reject_source_extraction(id: str):
+    _call(Store.get, id)
+    try:
+        return reject_extraction(id, Store().path.parent)
+    except FileNotFoundError:
+        raise HTTPException(404, "extraction_summary_not_found") from None
+    except ValueError:
+        raise HTTPException(400, "invalid_id") from None
 
 
 @router.post("/sources/{id}/retry")

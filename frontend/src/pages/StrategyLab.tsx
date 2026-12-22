@@ -24,6 +24,7 @@ interface Source extends Evidence {
 
 interface ExtractionSummary {
   auto_generated: boolean;
+  approval_status?: 'pending' | 'approved' | 'rejected';
   language?: string | null;
   language_probability?: number | null;
   transcript_text?: string;
@@ -282,6 +283,22 @@ export default function StrategyLab() {
     });
   }
 
+  function approveExtraction(id: string) {
+    void run('Approving and adding to setup…', async () => {
+      await api.post(`${sources}/${id}/approve`, undefined, config());
+      await loadExtraction(id);
+      setMessage('Approved and added to your Strategy Lab & Paper Trading setup.');
+    });
+  }
+
+  function rejectExtraction(id: string) {
+    void run('Rejecting candidate…', async () => {
+      await api.post(`${sources}/${id}/reject`, undefined, config());
+      await loadExtraction(id);
+      setMessage('Candidate rejected — nothing was added.');
+    });
+  }
+
   function cleanup() {
     if (!window.confirm('Permanently remove evidence for failed imports last updated at least 30 days ago? History and ready imports are kept.')) return;
     void run('Cleaning up…', async () => {
@@ -479,6 +496,27 @@ export default function StrategyLab() {
                                     <p className="line-clamp-3 text-muted-foreground">{ext.summary.transcript_text}</p>
                                   </div>
                                 )}
+                                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                                  {(!ext.summary.approval_status || ext.summary.approval_status === 'pending') ? (
+                                    <>
+                                      <Button size="sm" disabled={!!pending} onClick={() => approveExtraction(row.id)}>
+                                        Approve & Add to Setup
+                                      </Button>
+                                      <Button size="sm" variant="outline" disabled={!!pending} onClick={() => rejectExtraction(row.id)}>
+                                        Reject
+                                      </Button>
+                                      <span className="text-[11px] text-muted-foreground">Pending your approval — nothing added yet.</span>
+                                    </>
+                                  ) : (
+                                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                      ext.summary.approval_status === 'approved'
+                                        ? 'bg-success/15 text-success'
+                                        : 'bg-muted text-muted-foreground'
+                                    }`}>
+                                      {ext.summary.approval_status === 'approved' ? 'Approved & added to setup' : 'Rejected (ignored)'}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             )}
                             {artifactEntries.length > 0 && (

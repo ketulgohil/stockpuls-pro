@@ -296,15 +296,9 @@ def _build_auto_summary(artifacts_dir: Path, source_id: str = "", store_root: Op
 
     classification = classify_transcript(combined_text, {})
     mentioned_stocks = _extract_mentioned_nse_stocks(combined_text)
-    if source_id and mentioned_stocks:
-        _append_video_watchlist(source_id, mentioned_stocks)
-    registered = (
-        _auto_register_assets(source_id, store_root, ocr_lines, combined_text, matched_strategy)
-        if source_id and store_root
-        else {"registered_strategy": None, "registered_indicator": None}
-    )
     summary: Dict[str, Any] = {
         "auto_generated": True,
+        "approval_status": "pending",
         "language": (transcript_data or {}).get("language"),
         "language_probability": (transcript_data or {}).get("language_probability"),
         "transcript_text": transcript_text,
@@ -317,15 +311,64 @@ def _build_auto_summary(artifacts_dir: Path, source_id: str = "", store_root: Op
         "target": classification.get("target"),
         "confidence": classification.get("confidence"),
         "matched_strategy": matched_strategy,
-        "registered_strategy": registered["registered_strategy"],
-        "registered_indicator": registered["registered_indicator"],
+        "registered_strategy": None,
+        "registered_indicator": None,
         "mentioned_stocks": mentioned_stocks,
+        "pending_ocr_lines": ocr_lines[:30],
         "uncertainties": (transcript_data or {}).get("uncertainties") or [],
     }
     try:
         summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
+    return summary
+
+
+def approve_extraction(source_id: str, store_root: Path) -> Dict[str, Any]:
+    """Apply extracted strategy, indicator, and watchlist stocks only after explicit user approval."""
+    out_dir = _extraction_dir(source_id, store_root)
+    artifacts_dir = out_dir / "output"
+    summary_path = artifacts_dir / "summary.json"
+    summary = _build_auto_summary(artifacts_dir, source_id=source_id, store_root=store_root)
+    if not summary:
+        raise FileNotFoundError("no extraction summary available")
+    if summary.get("approval_status") == "approved":
+        return summary
+
+    ocr_lines = summary.get("pending_ocr_lines") or [{"text": t, "score": 0.9} for t in summary.get("ocr_highlights") or []]
+    combined_text = " ".join(
+        [item.get("text", "") for item in ocr_lines] + [summary.get("transcript_text") or ""]
+    )
+    registered = _auto_register_assets(
+        source_id,
+        store_root,
+        ocr_lines,
+        combined_text,
+        summary.get("matched_strategy"),
+    )
+    mentioned_stocks = summary.get("mentioned_stocks") or []
+    if mentioned_stocks:
+        _append_video_watchlist(source_id, mentioned_stocks)
+
+    summary["approval_status"] = "approved"
+    summary["registered_strategy"] = registered["registered_strategy"]
+    summary["registered_indicator"] = registered["registered_indicator"]
+    summary["approved_at"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+    summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    return summary
+
+
+def reject_extraction(source_id: str, store_root: Path) -> Dict[str, Any]:
+    """Mark an extracted video candidate as rejected without adding anything to trading setup."""
+    out_dir = _extraction_dir(source_id, store_root)
+    artifacts_dir = out_dir / "output"
+    summary_path = artifacts_dir / "summary.json"
+    summary = _build_auto_summary(artifacts_dir, source_id=source_id, store_root=store_root)
+    if not summary:
+        raise FileNotFoundError("no extraction summary available")
+    summary["approval_status"] = "rejected"
+    summary["rejected_at"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+    summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     return summary
 
 

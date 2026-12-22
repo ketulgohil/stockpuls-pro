@@ -287,6 +287,118 @@ class StrategyModesRequest(BaseModel):
     modes: dict[str, str]
 
 
+@router.get("/eligible-stocks")
+async def get_eligible_stocks(indicator: Optional[str] = None):
+    """Return stocks currently eligible for each configured indicator/strategy."""
+    from pathlib import Path
+    import json
+    from core.intraday.paper_trial import STRATEGY_LABELS, _load_video_watchlist
+
+    runs = trial_desk.discovery.state.get("runs", {})
+    latest_complete = next(
+        (day for day in sorted(runs.keys(), reverse=True) if runs[day].get("complete")),
+        None,
+    )
+    video_watch = _load_video_watchlist()
+    quotes = upstox_engine.get_latest_quotes() or {}
+
+    def _quote_for(sym: str) -> dict:
+        clean = sym.upper().removesuffix(".NS")
+        return quotes.get(clean) or quotes.get(f"{clean}.NS") or {}
+
+    items_by_symbol: dict[str, dict] = {}
+
+    def _ensure(sym: str) -> dict:
+        clean = sym.upper().removesuffix(".NS")
+        if clean not in items_by_symbol:
+            q = _quote_for(clean)
+            ltp = q.get("last_price") or q.get("ltp") or q.get("close")
+            chg_pct = q.get("change_percent")
+            items_by_symbol[clean] = {
+                "symbol": clean,
+                "ltp": float(ltp) if ltp else None,
+                "change_percent": float(chg_pct) if chg_pct is not None else None,
+                "indicators": [],
+                "video_watch": clean in video_watch,
+                "session_date": latest_complete,
+                "reference_levels": {},
+                "signals": [],
+            }
+        return items_by_symbol[clean]
+
+    # 1. Latest completed daily discovery setups
+    if latest_complete:
+        for sym, rec in (runs[latest_complete].get("candidates") or {}).items():
+            if rec.get("status") != "setup":
+                continue
+            tags = rec.get("setup_tags") or []
+            if not tags:
+                continue
+            item = _ensure(sym)
+            item["reference_levels"] = rec.get("reference_levels") or {}
+            if item["ltp"] is None and item["reference_levels"].get("close"):
+                item["ltp"] = float(item["reference_levels"]["close"])
+            for tag in tags:
+                if tag not in item["indicators"]:
+                    item["indicators"].append(tag)
+
+    # 2. Video watchlist stocks
+    for sym in sorted(video_watch):
+        item = _ensure(sym)
+        if "video_watch" not in item["indicators"]:
+            item["indicators"].append("video_watch")
+
+    # 3. Current/live trial candidates (agp123r, confluence, orb, etc.)
+    for cand in (trial_desk.candidates or []):
+        sym = cand.get("symbol")
+        strat = cand.get("strategy")
+        if not sym or not strat:
+            continue
+        item = _ensure(sym)
+        if strat not in item["indicators"]:
+            item["indicators"].append(strat)
+        item["signals"].append({
+            "strategy": strat,
+            "mode": cand.get("mode", "shadow"),
+            "entry_price": cand.get("entry_price"),
+            "stop_loss": cand.get("stop_loss"),
+            "target": cand.get("target"),
+            "result": cand.get("result"),
+        })
+
+    rows = list(items_by_symbol.values())
+    if indicator and indicator != "all":
+        rows = [r for r in rows if indicator in r["indicators"]]
+
+    # Sort: video watchlist first, then most matching indicators, then RSI descending
+    rows.sort(
+        key=lambda r: (
+            -int(r["video_watch"]),
+            -len(r["indicators"]),
+            -(float(r["reference_levels"].get("rsi") or 0.0)),
+            r["symbol"],
+        )
+    )
+
+    counts: dict[str, int] = {}
+    for r in items_by_symbol.values():
+        for tag in r["indicators"]:
+            counts[tag] = counts.get(tag, 0) + 1
+
+    return {
+        "session_date": latest_complete,
+        "total": len(rows),
+        "all_count": len(items_by_symbol),
+        "counts": counts,
+        "labels": {
+            **STRATEGY_LABELS,
+            "video_watch": "Video Watchlist",
+        },
+        "modes": trial_desk.strategy_modes,
+        "stocks": rows,
+    }
+
+
 @router.get("/auto-trial")
 async def get_auto_trial(auth: bool = Depends(verify_api_key)):
     return trial_desk.review()

@@ -13,11 +13,13 @@ import { EquityCurve } from '@/components/paper-trading/EquityCurve';
 import { CapitalManagement } from '@/components/paper-trading/CapitalManagement';
 import { AutoTradeConfig } from '@/components/paper-trading/AutoTradeConfig';
 import { Experiment } from '@/components/paper-trading/Experiment';
-import { BookOpen, TrendingUp, Activity, PieChart, Settings, Zap } from 'lucide-react';
+import { EligibleStocks } from '@/components/paper-trading/EligibleStocks';
+import { BookOpen, TrendingUp, Activity, PieChart, Settings, Zap, Target } from 'lucide-react';
 
 const PAPER_TRADING_TABS = [
   { id: 'orders', label: 'Orders', icon: Activity },
   { id: 'positions', label: 'Positions', icon: TrendingUp },
+  { id: 'eligible', label: 'Eligible Stocks', icon: Target },
   { id: 'analytics', label: 'Analytics', icon: PieChart },
   { id: 'journal', label: 'Journal', icon: BookOpen },
   { id: 'equity', label: 'Equity Curve', icon: TrendingUp },
@@ -93,6 +95,9 @@ export function PaperTrading() {
           </TabContent>
           <TabContent value="positions" className="h-full" role="tabpanel">
             <PositionsTable />
+          </TabContent>
+          <TabContent value="eligible" className="h-full overflow-y-auto" role="tabpanel">
+            <EligibleStocks />
           </TabContent>
           <TabContent value="analytics" className="h-full" role="tabpanel">
             <AnalyticsDashboard />

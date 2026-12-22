@@ -35,6 +35,9 @@ class PaperTradingDesk:
                     self.initial_capital = data.get("initial_capital", self.initial_capital)
                     self.cash = data.get("cash", self.cash)
                     self.positions = data.get("positions", [])
+                    self.auto_trade_enabled = bool(data.get("auto_trade_enabled", self.auto_trade_enabled))
+                    if isinstance(data.get("auto_trade_config"), dict):
+                        self.auto_trade_config = {**self.auto_trade_config, **data["auto_trade_config"]}
             except Exception as e:
                 logger.error(f"Failed to load paper trading state from {self.storage_file}: {e}")
 
@@ -45,6 +48,8 @@ class PaperTradingDesk:
                 "initial_capital": self.initial_capital,
                 "cash": self.cash,
                 "positions": self.positions,
+                "auto_trade_enabled": self.auto_trade_enabled,
+                "auto_trade_config": self.auto_trade_config,
                 "updated_at": datetime.now().isoformat()
             }
             with open(self.storage_file, "w") as f:
@@ -285,7 +290,7 @@ class PaperTradingDesk:
             for b in breakouts:
                 if len([p for p in self.positions if p["status"] == "OPEN"]) >= config["max_positions"]:
                     break
-                if b["direction"] == "UP":
+                if b.get("direction") == "UP" or b.get("status") == "BULLISH_ORB_BREAKOUT":
                     result = await self._execute_auto_buy(b["symbol"], b, config, quotes)
                     if result:
                         executed.append(result)

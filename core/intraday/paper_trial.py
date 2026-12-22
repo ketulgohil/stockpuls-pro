@@ -11,6 +11,7 @@ from core.intraday.orb import ORBScanner
 from core.intraday.paper_trading import PaperTradingDesk
 from core.intraday.review_history import ReviewHistory
 from core.intraday.signals import ConfluenceSignalEngine
+from core.strategy_lab.indicators import compute_agp123r_approx
 from core.trader_core.calendar import IST
 from core.upstox.stream import quote_trade_time
 
@@ -26,6 +27,7 @@ STRATEGY_LABELS = {
     "reclaim_ma20": "MA20 reclaim",
     "bull_flag": "Bull flag",
     "oversold_bounce": "Oversold bounce",
+    "agp123r": "AGP123R 1-2-3 Reversal Map (Approx)",
 }
 # The baseline rules have a live track record. New daily-confirmation rules stay
 # on the watchlist until their replay and review are signed off.
@@ -36,8 +38,79 @@ DEFAULT_STRATEGY_MODES = {
     "reclaim_ma20": "shadow",
     "bull_flag": "shadow",
     "oversold_bounce": "shadow",
+    "agp123r": "shadow",
 }
 STRATEGY_MODES = ("shadow", "live")
+
+
+def _volume_ratio(bars):
+    """Latest completed bar volume divided by recent average (up to 20 bars)."""
+    if not bars:
+        return 0.0
+    recent = bars[-20:]
+    volumes = [max(0.0, float(b.get("volume") or 0.0)) for b in recent]
+    avg = sum(volumes) / len(volumes) if volumes else 0.0
+    if avg <= 0:
+        return 0.0
+    return volumes[-1] / avg
+
+
+def _evaluate_agp123r_bullish_retest(bars):
+    """Run approximate AGP123R on completed 5m bars and return a bullish retest on the latest bar."""
+    if not bars or len(bars) < 15:
+        return None
+    formatted = [
+        {
+            "time": b["timestamp"],
+            "open": float(b["open"]),
+            "high": float(b["high"]),
+            "low": float(b["low"]),
+            "close": float(b["close"]),
+            "volume": max(0.0, float(b.get("volume") or 0.0)),
+        }
+        for b in bars
+    ]
+    latest_time = formatted[-1]["time"]
+    try:
+        result = compute_agp123r_approx(formatted)
+    except Exception:
+        return None
+    retests = [
+        sig for sig in result.get("signals", [])
+        if sig.get("signal_kind") == "retest"
+        and sig.get("direction") == "bullish"
+        and sig.get("confirmed_at") == latest_time
+    ]
+    if not retests:
+        return None
+    sig = retests[-1]
+    meta = sig.get("metadata") or {}
+    structure_id = meta.get("structure_id")
+    structure = next((s for s in result.get("structures", []) if s.get("id") == structure_id), None)
+    entry = float(sig["price"])
+    stop = None
+    if structure:
+        p3 = (structure.get("p3") or {}).get("price")
+        p1 = (structure.get("p1") or {}).get("price")
+        candidate_stop = p3 if p3 and p3 < entry else p1
+        if candidate_stop and 0 < float(candidate_stop) < entry:
+            stop = float(candidate_stop)
+    if stop is None:
+        stop = entry * 0.985
+    target = entry + REWARD_RISK * (entry - stop)
+    return {
+        "strategy": "agp123r",
+        "strategy_version": "agp123r-approx-v1",
+        "bar_time": latest_time,
+        "entry_price": entry,
+        "stop_loss": stop,
+        "target_1": target,
+        "evidence": {
+            "structure_id": structure_id,
+            "break_time": meta.get("break_time"),
+            "fidelity": "approximate",
+        },
+    }
 
 
 def _fresh_quotes(quotes, now, start):
@@ -300,14 +373,18 @@ class PaperTrialDesk(PaperTradingDesk):
                 continue
             if len(bars) >= 20 or tape.get_opening_range(symbol):
                 available = True
+            vol_ratio = _volume_ratio(bars)
             breakout = orb.scan(symbol, engine=tape)
             signal = confluence.evaluate(symbol, engine=tape)
+            agp_signal = _evaluate_agp123r_bullish_retest(bars)
             if signal and signal["qualified"]:
                 signal["bar_time"] = bars[-1]["timestamp"]
-                candidates.append((signal["confluence_score"], symbol, "confluence", "Confluence", signal))
+                candidates.append((signal["confluence_score"], vol_ratio, symbol, "confluence", "Confluence", signal))
             if breakout:
                 breakout["bar_time"] = bars[-1]["timestamp"]
-                candidates.append((0, symbol, "orb", "Opening range breakout", breakout))
+                candidates.append((0, vol_ratio, symbol, "orb", "Opening range breakout", breakout))
+            if agp_signal:
+                candidates.append((0, vol_ratio, symbol, "agp123r", STRATEGY_LABELS["agp123r"], agp_signal))
 
             record = watchlist.get(symbol)
             if record is None:
@@ -326,13 +403,15 @@ class PaperTrialDesk(PaperTradingDesk):
                 self.last_confirmation_bar[key] = bar["timestamp"]
                 confirmation = adapter.confirm(record, bar)
                 if confirmation:
-                    candidates.append((0, symbol, adapter.tag, adapter.label, confirmation))
+                    candidates.append((0, vol_ratio, symbol, adapter.tag, adapter.label, confirmation))
 
         self.status = "scanning" if available else "warming_up"
         entries = [p for p in self.positions if (p.get("session_day") or p["created_at"][:10]) == today]
         seen = {p["symbol"] for p in self.positions if p["status"] == "OPEN"} | {p["symbol"] for p in entries}
         open_count = sum(p["status"] == "OPEN" for p in self.positions)
-        for score, symbol, strategy, source, signal in sorted(candidates, key=lambda row: (-row[0], row[1])):
+        for score, vol_ratio, symbol, strategy, source, signal in sorted(
+            candidates, key=lambda row: (-row[0], -row[1], row[2])
+        ):
             price = tape.quotes[symbol]["last_price"]
             stop = signal.get("stop_loss") or signal.get("invalidation_sl") or price * 0.98
             target = signal.get("target_1") or price * 1.03

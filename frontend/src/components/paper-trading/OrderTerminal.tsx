@@ -3,6 +3,8 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { OrderStateBadge, TradeModeBadge } from '@/features/trading/tradeLabels';
 import { useOrdersStore } from '@/stores/paper-trading/useOrdersStore';
 import { useCapitalStore } from '@/stores/paper-trading/useCapitalStore';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/api/client';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 
 import * as React from 'react';
@@ -17,7 +19,7 @@ import { Separator } from '@/components/ui/separator';
 import { Search, TrendingDown } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 
-const ORDER_SYMBOLS = [
+const FALLBACK_ORDER_SYMBOLS = [
   { symbol: 'RELIANCE', name: 'Reliance Industries' },
   { symbol: 'TCS', name: 'Tata Consultancy' },
   { symbol: 'HDFCBANK', name: 'HDFC Bank' },
@@ -36,7 +38,7 @@ const ORDER_SYMBOLS = [
 ];
 
 const orderSchema = z.object({
-  symbol: z.string().refine(symbol => ORDER_SYMBOLS.some(item => item.symbol === symbol.toUpperCase()), 'Select a supported symbol'),
+  symbol: z.string().trim().min(1, 'Select a supported symbol'),
   side: z.enum(['BUY', 'SELL']),
   type: z.enum(['MARKET', 'LIMIT', 'SL', 'SL-M']),
   quantity: z.number().int().min(1, 'Quantity must be at least 1'),
@@ -68,8 +70,23 @@ const TYPE_OPTIONS: SelectOption[] = [
 ];
 
 export function OrderTerminal() {
+  const { data: apiStocks } = useQuery({
+    queryKey: ['order-terminal-symbols'],
+    queryFn: async () => {
+      const rows = await api.get<Array<{ symbol: string; name?: string }>>('/api/stocks');
+      return (Array.isArray(rows) ? rows : []).map(item => {
+        const clean = formatStockSymbol(item.symbol);
+        return { symbol: clean, name: item.name || clean };
+      });
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+  const ORDER_SYMBOLS = React.useMemo(
+    () => (apiStocks && apiStocks.length > 0 ? apiStocks : FALLBACK_ORDER_SYMBOLS),
+    [apiStocks],
+  );
   const [searchQuery, setSearchQuery] = React.useState('');
-  const [selectedSymbol, setSelectedSymbol] = React.useState(ORDER_SYMBOLS[0]);
+  const [selectedSymbol, setSelectedSymbol] = React.useState(FALLBACK_ORDER_SYMBOLS[0]);
   const [showDropdown, setShowDropdown] = React.useState(false);
   const [reviewedOrder, setReviewedOrder] = React.useState<ReviewedOrder | null>(null);
   const [pendingCancel, setPendingCancel] = React.useState<string | null>(null);

@@ -85,6 +85,14 @@ export function UpstoxIntraday() {
     queryFn: ({ signal }) => api.get<DailyScan>('/paper/auto-trial/discovery', { signal }),
     enabled: currentSubTab === 'scanner', refetchInterval: 60_000, retry: false,
   });
+  const eligibleMeta = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{ stocks: Array<{ symbol: string; video_watch: boolean }> }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+  });
+  const videoSymbols = new Set(
+    (eligibleMeta.data?.stocks ?? []).filter(s => s.video_watch).map(s => formatStockSymbol(s.symbol).toUpperCase()),
+  );
   const orb = useQuery({
     queryKey: ['upstox', 'orb'],
     queryFn: ({ signal }) => api.get<OrbScan>('/upstox/scanner/orb', { signal }),
@@ -129,21 +137,30 @@ export function UpstoxIntraday() {
   const tabContent = {
     scanner: (
       <div className="space-y-3">
-        <PanelStatus text={daily.isPending ? 'Loading daily setups…'
-          : daily.isError ? (daily.error instanceof ApiError && daily.error.status === 401
-            ? 'Connect your API key in Paper Trading → Auto Trade to view daily setups.'
-            : 'Could not refresh daily setups.')
-          : daily.data?.last_session_date
-            ? `Completed session ${daily.data.last_session_date} · Candles received for ${daily.data.counts.fetched ?? 0} of ${daily.data.counts.requested ?? 0} stocks`
-            : 'Waiting for the first completed-session scan.'} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <PanelStatus text={daily.isPending ? 'Loading daily setups…'
+            : daily.isError ? (daily.error instanceof ApiError && daily.error.status === 401
+              ? 'Connect your API key in Paper Trading → Auto Trade to view daily setups.'
+              : 'Could not refresh daily setups.')
+            : daily.data?.last_session_date
+              ? `Completed session ${daily.data.last_session_date} · Candles received for ${daily.data.counts.fetched ?? 0} of ${daily.data.counts.requested ?? 0} stocks`
+              : 'Waiting for the first completed-session scan.'} />
+          <Button size="sm" variant="outline" onClick={() => navigate('/paper-trading/eligible')}>
+            View all Eligible Stocks (incl. AGP123R)
+          </Button>
+        </div>
         {daily.data?.reason && <PanelStatus text={daily.data.reason} />}
         {daily.data?.last_session_date && !daily.data.setups.length && <PanelStatus text="No qualifying daily setups." />}
         <ul className="divide-y divide-border">
           {daily.data?.setups.map(row => (
             <li key={row.symbol} className="flex flex-wrap items-center gap-3 py-3 text-sm">
               <strong>{formatStockSymbol(row.symbol)}</strong>
+              {videoSymbols.has(formatStockSymbol(row.symbol).toUpperCase()) && <Badge variant="default" size="sm">Video</Badge>}
               <span>Close {formatQuotePrice(row.liquidity.price)}</span>
               {row.setup_tags.map(tag => <Badge key={tag} size="sm">{SETUP_LABELS[tag] ?? tag}</Badge>)}
+              <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(row.symbol))}`)}>
+                Chart
+              </Button>
             </li>
           ))}
         </ul>
@@ -161,10 +178,14 @@ export function UpstoxIntraday() {
           {orb.data?.breakouts.map(row => (
             <li key={row.symbol} className="flex flex-wrap items-center gap-3 py-3 text-sm">
               <strong>{formatStockSymbol(row.symbol)}</strong>
+              {videoSymbols.has(formatStockSymbol(row.symbol).toUpperCase()) && <Badge variant="default" size="sm">Video</Badge>}
               <span>Range {formatQuotePrice(row.orb_low)}–{formatQuotePrice(row.orb_high)}</span>
               <span>Signal close {formatQuotePrice(row.entry_price)}</span>
               <span>Targets {formatQuotePrice(row.target_1)} / {formatQuotePrice(row.target_2)}</span>
               <FeedTime value={row.timestamp} />
+              <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(row.symbol))}`)}>
+                Chart
+              </Button>
             </li>
           ))}
         </ul>
@@ -182,11 +203,15 @@ export function UpstoxIntraday() {
           {confluence.data?.signals.map(row => (
             <li key={row.symbol} className="flex flex-wrap items-center gap-3 py-3 text-sm">
               <strong>{formatStockSymbol(row.symbol)}</strong>
+              {videoSymbols.has(formatStockSymbol(row.symbol).toUpperCase()) && <Badge variant="default" size="sm">Video</Badge>}
               <Badge variant="success" size="sm">{row.confluence_score} / 100</Badge>
               <span>Signal close {formatQuotePrice(row.ltp)}</span>
               <span>Invalidation {formatQuotePrice(row.invalidation_sl)}</span>
               <span>RSI {row.rsi.toFixed(1)}</span>
               <FeedTime value={row.signal_bar} />
+              <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(row.symbol))}`)}>
+                Chart
+              </Button>
             </li>
           ))}
         </ul>

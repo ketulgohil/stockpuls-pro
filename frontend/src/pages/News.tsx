@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/components/ui/cn';
 import { useQuery } from '@tanstack/react-query';
-import { request } from '@/api/client';
+import { request, api } from '@/api/client';
 
 type NewsCategory = 'market' | 'earnings' | 'ipo' | 'macro' | 'sector' | 'regulatory' | 'all';
 type NewsSentiment = 'bullish' | 'bearish' | 'neutral';
@@ -160,8 +160,18 @@ type NewsFeed = {
 
 export function News() {
   const [category, setCategory] = useState<NewsCategory>('all');
+  const [mySetupsOnly, setMySetupsOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'latest' | 'sentiment'>('latest');
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{ stocks: Array<{ symbol: string }> }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+  });
+  const setupSymbols = useMemo(
+    () => new Set((eligible.data?.stocks ?? []).map(s => s.symbol.toUpperCase())),
+    [eligible.data],
+  );
 
   const [visibleFeed, setVisibleFeed] = useState<NewsFeed>();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -197,6 +207,17 @@ export function News() {
       result = result.filter(n => n.category === category);
     }
 
+    if (mySetupsOnly && setupSymbols.size > 0) {
+      result = result.filter(n => {
+        if (n.symbols.some(s => setupSymbols.has(formatStockSymbol(s).toUpperCase()))) return true;
+        const hay = `${n.headline} ${n.summary}`.toUpperCase();
+        for (const sym of setupSymbols) {
+          if (sym.length >= 3 && hay.includes(sym)) return true;
+        }
+        return false;
+      });
+    }
+
     if (searchQuery) {
       const query = searchQuery.toLowerCase();
       result = result.filter(n =>
@@ -218,7 +239,7 @@ export function News() {
     }
 
     return result;
-  }, [newsData, category, searchQuery, sortBy]);
+  }, [newsData, category, mySetupsOnly, setupSymbols, searchQuery, sortBy]);
 
   const sentimentCounts = useMemo(() => ({
     bullish: newsData.filter(n => n.sentiment === 'bullish').length,
@@ -303,6 +324,15 @@ export function News() {
               />
             </div>
             <div className="flex flex-wrap gap-sm">
+              <Button
+                variant={mySetupsOnly ? 'primary' : 'outline'}
+                size="sm"
+                onClick={() => setMySetupsOnly(v => !v)}
+                aria-pressed={mySetupsOnly}
+                className="transition-colors flex items-center gap-1"
+              >
+                My Setups ({setupSymbols.size})
+              </Button>
               {CATEGORIES.map((cat) => (
                 <Button
                   key={cat.value}

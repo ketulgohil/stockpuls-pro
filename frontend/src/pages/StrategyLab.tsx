@@ -22,6 +22,22 @@ interface Source extends Evidence {
   duplicate?: boolean;
 }
 
+interface ExtractionStatus {
+  status: 'not_started' | 'running' | 'complete' | 'failed' | 'unavailable';
+  desktop_available: boolean;
+  artifacts: Record<string, number>;
+  frame_count?: number;
+  device?: string;
+}
+
+const extractionLabels: Record<ExtractionStatus['status'], string> = {
+  not_started: 'Not started',
+  running: 'Running in background…',
+  complete: 'Complete',
+  failed: 'Failed',
+  unavailable: 'Desktop extractor unavailable',
+};
+
 const sources = '/strategy-lab/sources';
 const errors: Record<string, string> = {
   invalid_url: 'Use a direct Instagram reel or post permalink without redirects or tracking parameters.',
@@ -97,6 +113,7 @@ export default function StrategyLab() {
   const [history, setHistory] = useState<Source[] | null>(null);
   const [locked, setLocked] = useState(false);
   const [selected, setSelected] = useState('');
+  const [extractions, setExtractions] = useState<Record<string, ExtractionStatus>>({});
   const [pending, setPending] = useState('Loading history…');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -198,6 +215,19 @@ export default function StrategyLab() {
     });
   }
 
+  async function loadExtraction(id: string) {
+    const data = await api.get<ExtractionStatus>(`${sources}/${id}/extraction`, config());
+    setExtractions(current => ({ ...current, [id]: data }));
+  }
+
+  function startExtraction(id: string) {
+    void run('Starting extraction…', async () => {
+      await api.post(`${sources}/${id}/extract`, undefined, config());
+      await loadExtraction(id);
+      setMessage('Desktop extraction started in the background.');
+    });
+  }
+
   function cleanup() {
     if (!window.confirm('Permanently remove evidence for failed imports last updated at least 30 days ago? History and ready imports are kept.')) return;
     void run('Cleaning up…', async () => {
@@ -279,7 +309,11 @@ export default function StrategyLab() {
                       aria-label={`Details for ${row.label}`} onClick={() => {
                         if (selected === row.id) setSelected('');
                         else void run('Loading details…', async () => {
-                          update(await api.get<Source>(`${sources}/${row.id}`, config()));
+                          const detail = await api.get<Source>(`${sources}/${row.id}`, config());
+                          update(detail);
+                          if (detail.kind === 'upload' && detail.status === 'ready') {
+                            await loadExtraction(row.id).catch(() => {});
+                          }
                           setSelected(row.id);
                         });
                       }}>Details</Button>
@@ -296,6 +330,43 @@ export default function StrategyLab() {
                       ))}
                       {row.error && <p>{errors[row.error] ?? 'Validation failed.'}</p>}
                       {row.retryable && <Button size="sm" disabled={!!pending} onClick={() => retry(row.id)}>Retry validation</Button>}
+                      {row.kind === 'upload' && row.status === 'ready' && (() => {
+                        const ext = extractions[row.id];
+                        const artifactEntries = ext ? Object.entries(ext.artifacts) : [];
+                        return (
+                          <div className="space-y-2 border-t border-border pt-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h4 className="font-semibold">Desktop extraction</h4>
+                              {ext && (
+                                <span className="rounded-full bg-background px-2.5 py-0.5 text-xs font-medium">
+                                  {extractionLabels[ext.status]}
+                                </span>
+                              )}
+                            </div>
+                            {ext?.frame_count !== undefined && (
+                              <p className="text-xs text-muted-foreground">
+                                Frames extracted: {ext.frame_count}{ext.device ? ` · Device: ${ext.device}` : ''}
+                              </p>
+                            )}
+                            {artifactEntries.length > 0 && (
+                              <p className="text-xs text-muted-foreground">
+                                Artifacts: {artifactEntries.map(([name, size]) => `${name} (${size.toLocaleString()} B)`).join(', ')}
+                              </p>
+                            )}
+                            <div className="flex flex-wrap gap-2">
+                              {ext?.desktop_available !== false && ext?.status !== 'running' && (
+                                <Button size="sm" disabled={!!pending} onClick={() => startExtraction(row.id)}>
+                                  {ext?.status === 'complete' ? 'Re-run extraction' : 'Run extraction'}
+                                </Button>
+                              )}
+                              <Button size="sm" variant="outline" disabled={!!pending}
+                                onClick={() => void run('Refreshing extraction…', () => loadExtraction(row.id))}>
+                                Refresh status
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>}
                   </div>
                 </li>

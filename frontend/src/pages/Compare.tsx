@@ -1,6 +1,7 @@
 import { formatStockSymbol } from '@/lib/stockSymbol';
 import { comparisonTrend } from '@/features/research/comparisonTrend';
-import { useQueries } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
 import { formatResearchMarketCap, formatResearchPriceChange } from '@/features/research/format';
@@ -73,6 +74,16 @@ export function Compare() {
     { symbol: 'RELIANCE', exchange: 'NSE' },
     { symbol: 'TCS', exchange: 'NSE' },
   ]);
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{
+      stocks: Array<{ symbol: string; video_watch: boolean }>;
+    }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+  });
+  const quickPicks = (eligible.data?.stocks ?? [])
+    .filter(item => !selectedStocks.some(s => s.symbol === item.symbol))
+    .slice(0, 6);
   const stockQueries = useQueries({
     queries: selectedStocks.map(({ symbol, exchange }) => ({
       queryKey: ['research-comparison', symbol, exchange],
@@ -180,7 +191,9 @@ export function Compare() {
           <div className="mb-3 flex flex-wrap items-center gap-2">
             {selectedStocks.map(({ symbol, exchange }) => (
               <div key={symbol} className="flex h-11 max-w-full items-center gap-2 rounded-md border border-border/50 bg-muted/50 pl-3 pr-1">
-                <span className="font-semibold font-mono text-sm">{formatStockSymbol(symbol)}</span>
+                <Link to={`/chart?symbol=${encodeURIComponent(formatStockSymbol(symbol))}`} className="font-semibold font-mono text-sm hover:text-primary transition-colors">
+                  {formatStockSymbol(symbol)}
+                </Link>
                 <Badge variant="default" size="sm" className="text-[10px]">{exchange}</Badge>
                 <Button
                   variant="ghost"
@@ -201,6 +214,21 @@ export function Compare() {
           <p className="text-xs text-muted-foreground">
             {selectedStocks.length}/5 stocks selected. Type a symbol (e.g., RELIANCE, TCS) and press Enter to add.
           </p>
+          {selectedStocks.length < 5 && quickPicks.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground mr-1">Quick add:</span>
+              {quickPicks.map(item => (
+                <button
+                  key={item.symbol}
+                  type="button"
+                  onClick={() => addStock(item.symbol, 'NSE')}
+                  className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-mono font-medium text-foreground hover:bg-primary/15 hover:text-primary transition-colors"
+                >
+                  + {item.video_watch ? '★ ' : ''}{item.symbol}
+                </button>
+              ))}
+            </div>
+          )}
         </CardBody>
       </Card>
 

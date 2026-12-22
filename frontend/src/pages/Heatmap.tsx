@@ -4,13 +4,14 @@ import { formatResearchMarketCap, formatResearchPriceChange, formatResearchVolum
 import '@/features/research/research.css';
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Grid, Loader2, Search, RefreshCw, ChevronDown, TrendingUp, TrendingDown, AlertTriangle } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/cn';
 import { useQuery } from '@tanstack/react-query';
-import { request } from '@/api/client';
+import { api, request } from '@/api/client';
 
 type HeatmapFilter = 'nifty50' | 'banknifty' | 'all';
 
@@ -145,6 +146,21 @@ export function Heatmap() {
   });
 
   const quotes = useLiveQuotes((data?.length ? data : STOCK_METADATA).map(row => row.symbol));
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{
+      stocks: Array<{ symbol: string; indicators: string[]; video_watch: boolean }>;
+    }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+  });
+  const eligibleSet = useMemo(
+    () => new Set((eligible.data?.stocks ?? []).map(s => s.symbol.toUpperCase())),
+    [eligible.data],
+  );
+  const videoSet = useMemo(
+    () => new Set((eligible.data?.stocks ?? []).filter(s => s.video_watch).map(s => s.symbol.toUpperCase())),
+    [eligible.data],
+  );
   const heatmapData = useMemo(() => {
     return (data?.length ? data : STOCK_METADATA).flatMap(row => {
       const quote = quotes.data?.[row.symbol];
@@ -311,9 +327,15 @@ export function Heatmap() {
                     const maxCap = filteredData[0]?.marketCap || 1;
                     const ratio = Math.log(stock.marketCap + 1) / Math.log(maxCap + 1);
                     const width = Math.round(112 + 116 * ratio);
+                    const symKey = formatStockSymbol(stock.symbol).toUpperCase();
+                    const isVideo = videoSet.has(symKey);
+                    const isEligible = eligibleSet.has(symKey);
                     return (
                       <button key={stock.symbol} type="button"
-                        className="flex min-h-24 min-w-0 flex-auto flex-col items-start gap-1 rounded-md border border-border p-2.5 text-left"
+                        className={cn(
+                          'flex min-h-24 min-w-0 flex-auto flex-col items-start gap-1 rounded-md border p-2.5 text-left',
+                          isEligible ? 'border-primary ring-1 ring-primary/50' : 'border-border',
+                        )}
                         style={{ flexBasis: `${width}px`, background: bandBackground(changeBand(stock.changePercent)) }}
                         aria-haspopup="dialog"
                         aria-label={`${formatStockSymbol(stock.symbol)}, ${formatQuoteChange(stock.changePercent)}, ${formatQuotePrice(stock.price)}`}
@@ -321,7 +343,9 @@ export function Heatmap() {
                           selectedTile.current = event.currentTarget;
                           setSelectedSymbol(stock.symbol);
                         }}>
-                        <span className="w-full truncate font-mono text-sm font-semibold">{formatStockSymbol(stock.symbol)}</span>
+                        <span className="w-full truncate font-mono text-sm font-semibold">
+                          {isVideo ? '★ ' : ''}{formatStockSymbol(stock.symbol)}
+                        </span>
                         <span className="text-xs">{stock.sector}</span>
                         <span className="mt-auto flex w-full flex-wrap items-baseline justify-between gap-x-2">
                           <span className="text-sm font-semibold">{formatQuoteChange(stock.changePercent)}</span>
@@ -378,6 +402,14 @@ export function Heatmap() {
                               {selectedStock.isNifty50 ? 'N50 ' : ''}{selectedStock.isBankNifty ? 'BN' : ''}
                             </p>
                           </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2 border-t border-border pt-2">
+                          <Button asChild size="sm" variant="outline">
+                            <Link to={`/chart?symbol=${encodeURIComponent(formatStockSymbol(selectedStock.symbol))}`}>View chart</Link>
+                          </Button>
+                          <Button asChild size="sm" variant="ghost">
+                            <Link to={`/ai-analysis?symbol=${encodeURIComponent(formatStockSymbol(selectedStock.symbol))}`}>AI Research</Link>
+                          </Button>
                         </div>
                       </CardBody>
                     </Card>

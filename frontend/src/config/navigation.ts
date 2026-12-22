@@ -102,13 +102,6 @@ export const NAV_ITEMS: NavItem[] = [
     category: 'intelligence',
   },
   {
-    id: 'signals',
-    label: 'AI Signals',
-    path: '/signals',
-    icon: Zap,
-    category: 'intelligence',
-  },
-  {
     id: 'sentinel',
     label: 'Sentinel AI Desk',
     path: '/sentinel',

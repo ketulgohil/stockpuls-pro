@@ -36,7 +36,6 @@ const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
   portfolio: () => import('@/pages/Portfolio'),
   market: () => import('@/pages/Market'),
   screener: () => import('@/pages/Screener'),
-  signals: () => import('@/pages/Signals'),
   sentinel: () => import('@/pages/Sentinel'),
   'paper-trading': () => import('@/pages/PaperTrading'),
   watchlist: () => import('@/pages/Watchlist'),

@@ -11,7 +11,7 @@ from core.intraday.orb import ORBScanner
 from core.intraday.paper_trading import PaperTradingDesk
 from core.intraday.review_history import ReviewHistory
 from core.intraday.signals import ConfluenceSignalEngine
-from core.strategy_lab.indicators import compute_agp123r_approx
+from core.strategy_lab.indicators import compute_agp123r_approx, compute_atr
 from core.trader_core.calendar import IST
 from core.upstox.stream import quote_trade_time
 
@@ -67,6 +67,10 @@ def _volume_ratio(bars):
     return volumes[-1] / avg
 
 
+AGP123R_REWARD_RISK = 3.0
+AGP123R_INVALIDATION_BUFFER_ATR = 0.15
+
+
 def _evaluate_agp123r_bullish_retest(bars):
     """Run approximate AGP123R on completed 5m bars and return a bullish retest on the latest bar."""
     if not bars or len(bars) < 15:
@@ -100,16 +104,19 @@ def _evaluate_agp123r_bullish_retest(bars):
     structure_id = meta.get("structure_id")
     structure = next((s for s in result.get("structures", []) if s.get("id") == structure_id), None)
     entry = float(sig["price"])
+    atrs = compute_atr(formatted, length=14, smoothing="wilder")
+    latest_atr = float(atrs[-1]) if atrs and atrs[-1] is not None and math.isfinite(atrs[-1]) else 0.0
+    inv_buffer = AGP123R_INVALIDATION_BUFFER_ATR * latest_atr
     stop = None
     if structure:
         p3 = (structure.get("p3") or {}).get("price")
         p1 = (structure.get("p1") or {}).get("price")
         candidate_stop = p3 if p3 and p3 < entry else p1
-        if candidate_stop and 0 < float(candidate_stop) < entry:
-            stop = float(candidate_stop)
+        if candidate_stop and 0 < float(candidate_stop) - inv_buffer < entry:
+            stop = float(candidate_stop) - inv_buffer
     if stop is None:
         stop = entry * 0.985
-    target = entry + REWARD_RISK * (entry - stop)
+    target = entry + AGP123R_REWARD_RISK * (entry - stop)
     return {
         "strategy": "agp123r",
         "strategy_version": "agp123r-approx-v1",
@@ -117,9 +124,12 @@ def _evaluate_agp123r_bullish_retest(bars):
         "entry_price": entry,
         "stop_loss": stop,
         "target_1": target,
+        "reward_risk": AGP123R_REWARD_RISK,
         "evidence": {
             "structure_id": structure_id,
             "break_time": meta.get("break_time"),
+            "reward_risk": AGP123R_REWARD_RISK,
+            "invalidation_buffer_atr": AGP123R_INVALIDATION_BUFFER_ATR,
             "fidelity": "approximate",
         },
     }
@@ -430,8 +440,9 @@ class PaperTrialDesk(PaperTradingDesk):
             stop = signal.get("stop_loss") or signal.get("invalidation_sl") or price * 0.98
             target = signal.get("target_1") or price * 1.03
             if signal.get("strategy") and signal.get("stop_loss"):
-                # A confirmation's 2R target is re-based on the observed fill.
-                target = price + REWARD_RISK * (price - stop)
+                # Re-base target on the observed fill using the strategy's reward:risk ratio.
+                rr = float(signal.get("reward_risk") or REWARD_RISK)
+                target = price + rr * (price - stop)
             proposed = int(min(self.cash, POSITION_CAP) / price) if price > 0 else 0
             mode = self.strategy_mode(strategy)
             result, reason, approved = "Opened", None, proposed

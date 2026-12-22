@@ -88,6 +88,20 @@ export function Watchlist() {
     }>('/signals/daily', { signal, timeout: 45_000 }),
     enabled: rows.length > 0, staleTime: 60_000, refetchInterval: 300_000, retry: false,
   });
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{
+      labels: Record<string, string>;
+      stocks: Array<{ symbol: string; ltp: number | null; change_percent: number | null; indicators: string[]; video_watch: boolean }>;
+    }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const eligibleByKey = new Map(
+    (eligible.data?.stocks ?? []).map(item => [nseKey(item.symbol), item]),
+  );
+  const videoStocks = (eligible.data?.stocks ?? []).filter(item => item.video_watch);
+  const eligibleLabels = eligible.data?.labels ?? {};
 
   const add = useMutation({
     mutationFn: (stock: Stock) => api.post('/watchlist', stock),
@@ -123,13 +137,26 @@ export function Watchlist() {
   const matching = (symbol: string) => active && nseKey(symbol) === nseKey(active.symbol);
   const filtered = rows.filter(row => `${row.symbol} ${row.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
   const protectedFeed = saved.error instanceof ApiError && saved.error.status === 401;
+  const gainersCount = rows.filter(row => (quotes.data?.[row.symbol.toUpperCase()]?.changePercent ?? 0) > 0).length;
+  const losersCount = rows.filter(row => (quotes.data?.[row.symbol.toUpperCase()]?.changePercent ?? 0) < 0).length;
+  const setupCount = rows.filter(row => (eligibleByKey.get(nseKey(row.symbol))?.indicators.length ?? 0) > 0).length;
 
   return (
     <div className="research-workspace space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
-          <Bookmark className="h-6 w-6 text-primary" aria-hidden="true" /> Watchlist
-        </h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="flex items-center gap-2 text-2xl font-bold">
+            <Bookmark className="h-6 w-6 text-primary" aria-hidden="true" /> Watchlist
+          </h1>
+          {rows.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="rounded-full bg-muted px-2.5 py-0.5 font-medium text-foreground">Saved {rows.length}</span>
+              <span className="rounded-full bg-success/10 px-2.5 py-0.5 font-medium text-bullish">Gainers {gainersCount}</span>
+              <span className="rounded-full bg-destructive/10 px-2.5 py-0.5 font-medium text-bearish">Losers {losersCount}</span>
+              <span className="rounded-full bg-primary/10 px-2.5 py-0.5 font-medium text-primary">With Setups {setupCount}</span>
+            </div>
+          )}
+        </div>
         <Button variant="outline" size="sm" disabled={saved.isFetching} onClick={() => {
           void saved.refetch();
           if (rows.length) {
@@ -153,6 +180,37 @@ export function Watchlist() {
         {rows.length > 0 && signals.isError && <p>Daily signals unavailable.</p>}
         {signals.data && <p>Daily technical signals · Session {signals.data.session_date}</p>}
       </div>
+      {videoStocks.length > 0 && (
+        <Card className="card-dashboard">
+          <CardBody className="space-y-2 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-foreground">From Strategy Lab Videos</h2>
+              <span className="text-xs text-muted-foreground">Auto-watched by Paper Auto-Trade</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {videoStocks.map(item => {
+                const alreadySaved = rows.some(row => nseKey(row.symbol) === nseKey(item.symbol));
+                return (
+                  <div key={item.symbol} className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-1.5 text-xs">
+                    <span className="font-mono font-semibold text-foreground">{formatStockSymbol(item.symbol)}</span>
+                    {item.ltp !== null && <span className="font-mono text-muted-foreground">{formatQuotePrice(item.ltp)}</span>}
+                    <Button size="sm" variant="ghost" asChild>
+                      <Link to={`/chart?symbol=${encodeURIComponent(item.symbol)}`}>Chart</Link>
+                    </Button>
+                    {!protectedFeed && saved.data && !alreadySaved && (
+                      <Button size="sm" variant="outline" disabled={add.isPending}
+                        onClick={() => add.mutate({ symbol: `${item.symbol}.NS`, name: item.symbol })}>
+                        + Save
+                      </Button>
+                    )}
+                    {alreadySaved && <span className="text-[11px] text-success">Saved</span>}
+                  </div>
+                );
+              })}
+            </div>
+          </CardBody>
+        </Card>
+      )}
       {saved.data && !protectedFeed && <Card className="card-dashboard">
         <CardBody className="space-y-4 p-4">
           <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
@@ -187,7 +245,7 @@ export function Watchlist() {
               : <ResearchTableRegion label="Saved watchlist">
                 <table className="w-full text-sm">
                   <thead><tr className="border-b border-border bg-muted/30">
-                    {['Stock', 'Last price', 'Change', 'Last trade', 'Daily signals', 'Actions'].map(name =>
+                    {['Stock', 'Last price', 'Change', 'Setups', 'Last trade', 'Daily signals', 'Actions'].map(name =>
                       <th key={name} scope="col" className="px-3 py-2 text-left">{name}</th>)}
                   </tr></thead>
                   <tbody className="divide-y divide-border">
@@ -195,10 +253,23 @@ export function Watchlist() {
                       const quote = quotes.data?.[row.symbol.toUpperCase()];
                       const labels = signals.data?.signals.filter(signal => nseKey(signal.symbol) === nseKey(row.symbol))
                         .map(signal => `${signal.type} · ${signal.indicator}`) ?? [];
+                      const setupInfo = eligibleByKey.get(nseKey(row.symbol));
+                      const chg = quote?.changePercent;
                       return <tr key={row.symbol}>
                         <td className="px-3 py-2"><strong>{formatStockSymbol(row.symbol)}</strong><p>{row.name}</p></td>
                         <td className="px-3 py-2 tabular-nums">{formatQuotePrice(quote?.price)}</td>
-                        <td className="px-3 py-2 tabular-nums">{formatQuoteChange(quote?.changePercent)}</td>
+                        <td className={`px-3 py-2 tabular-nums font-medium ${chg !== undefined ? (chg >= 0 ? 'text-bullish' : 'text-bearish') : ''}`}>{formatQuoteChange(chg)}</td>
+                        <td className="px-3 py-2">
+                          {setupInfo && setupInfo.indicators.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {setupInfo.indicators.slice(0, 3).map(tag => (
+                                <span key={tag} className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                  {eligibleLabels[tag] ?? tag}
+                                </span>
+                              ))}
+                            </div>
+                          ) : '—'}
+                        </td>
                         <td className="px-3 py-2">{quote?.tradeTimestamp ? <FeedTime value={quote.tradeTimestamp} /> : '—'}</td>
                         <td className="px-3 py-2">{labels.join(', ') || '—'}</td>
                         <td className="px-3 py-2">

@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react';
-import { useMutation } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Brain } from 'lucide-react';
 import { api, ApiError } from '@/api/client';
 import { formatQuotePrice } from '@/api/liveQuotes';
@@ -36,13 +36,32 @@ function errorMessage(error: Error) {
 }
 
 export function AIAnalysis() {
-  const [symbol, setSymbol] = useState('');
+  const [params] = useSearchParams();
+  const [symbol, setSymbol] = useState(params.get('symbol') ?? '');
   const [invalid, setInvalid] = useState(false);
   const research = useMutation({
     mutationFn: (ticker: string) => api.post<ResearchReport>(
       `/sentinel/research/${encodeURIComponent(ticker)}`, undefined, { timeout: 60_000 }),
   });
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{
+      stocks: Array<{ symbol: string; indicators: string[]; video_watch: boolean }>;
+    }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+  });
+  const quickPicks = (eligible.data?.stocks ?? []).slice(0, 8);
   const report = research.data;
+
+  useEffect(() => {
+    const initial = params.get('symbol')?.trim().toUpperCase().replace(/\.NS$/, '');
+    if (initial && /^[A-Z0-9][A-Z0-9&-]{0,29}$/.test(initial)) {
+      setSymbol(initial);
+      research.mutate(initial);
+    }
+    // Run only when URL symbol changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.get('symbol')]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -70,6 +89,22 @@ export function AIAnalysis() {
               {research.isPending ? 'Researching…' : 'Analyze stock'}
             </Button>
           </form>
+          {quickPicks.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground mr-1">Quick analyze:</span>
+              {quickPicks.map(item => (
+                <button
+                  key={item.symbol}
+                  type="button"
+                  disabled={research.isPending}
+                  onClick={() => { setSymbol(item.symbol); setInvalid(false); research.mutate(item.symbol); }}
+                  className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-mono font-medium text-foreground hover:bg-primary/15 hover:text-primary transition-colors disabled:opacity-50"
+                >
+                  {item.video_watch ? '★ ' : ''}{item.symbol}
+                </button>
+              ))}
+            </div>
+          )}
           {invalid && <p role="alert" className="text-sm text-warning">Enter a valid NSE stock symbol.</p>}
           {!invalid && research.error instanceof ApiError && research.error.status === 401 ? (
             <p role="alert" className="text-sm text-warning">
@@ -85,6 +120,9 @@ export function AIAnalysis() {
             <span>Generated <FeedTime value={report.generated_at} /></span>
             <span>Reference close {formatQuotePrice(report.reference_close)} · <time dateTime={report.session_date}>{report.session_date}</time></span>
           </>}
+          actions={<Button asChild variant="outline" size="sm">
+            <Link to={`/chart?symbol=${encodeURIComponent(report.symbol)}`}>View chart</Link>
+          </Button>}
           status={report.session_date !== report.expected_session
             ? <FeedStatus variant="warning">Latest completed candle unavailable</FeedStatus> : undefined}>
           {report.session_date !== report.expected_session && <p className="text-sm text-muted-foreground">

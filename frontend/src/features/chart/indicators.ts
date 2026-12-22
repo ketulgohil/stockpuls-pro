@@ -91,6 +91,132 @@ export function volumeProfile(bars: ChartBar[], binCount = 24) {
   return bins;
 }
 
+export interface Agp123rSignal {
+  time: Time;
+  direction: 'bullish' | 'bearish';
+  entry: number;
+  stop: number;
+  target: number;
+}
+
+export function agp123rSignals(bars: ChartBar[]): Agp123rSignal[] {
+  const left = 2;
+  const right = 2;
+  const breakBufAtr = 0.05;
+  const pocketAtr = 0.30;
+  const invBufAtr = 0.15;
+  const minLegAtr = 0.65;
+  const minRet = 0.10;
+  const maxRet = 0.90;
+  const retestWindow = 40;
+  const rr = 3.0;
+
+  const closes = bars.map(bar => bar.close);
+  const trueRange = bars.map((bar, i) => i
+    ? Math.max(bar.high - bar.low, Math.abs(bar.high - closes[i - 1]), Math.abs(bar.low - closes[i - 1]))
+    : bar.high - bar.low);
+  const atr = wilder(trueRange, 14);
+  const pivots: Array<{ kind: 'high' | 'low'; price: number }> = [];
+  interface ActiveStructure {
+    direction: 'bullish' | 'bearish';
+    p1: number;
+    p2: number;
+    p3: number;
+    phase: 'armed' | 'broken';
+    breakIndex: number;
+    armedIndex: number;
+  }
+  let armed: ActiveStructure[] = [];
+  const signals: Agp123rSignal[] = [];
+
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i];
+    const barAtr = atr[i];
+    const c = i - right;
+    if (c >= left && c + right < bars.length) {
+      const hi = bars[c].high;
+      const lo = bars[c].low;
+      let isHigh = true;
+      let isLow = true;
+      for (let j = c - left; j <= c + right; j++) {
+        if (j === c) continue;
+        if (bars[j].high >= hi) isHigh = false;
+        if (bars[j].low <= lo) isLow = false;
+      }
+      if (isHigh) pivots.push({ kind: 'high', price: hi });
+      if (isLow) pivots.push({ kind: 'low', price: lo });
+      if (pivots.length >= 3 && Number.isFinite(barAtr) && barAtr > 0) {
+        const [a, b, d] = pivots.slice(-3);
+        const leg = Math.abs(b.price - a.price);
+        const bullish = a.kind === 'low' && b.kind === 'high' && d.kind === 'low' && d.price > a.price && d.price < b.price;
+        const bearish = a.kind === 'high' && b.kind === 'low' && d.kind === 'high' && d.price < a.price && d.price > b.price;
+        if ((bullish || bearish) && leg >= minLegAtr * barAtr) {
+          const ret = Math.abs(b.price - d.price) / leg;
+          if (ret >= minRet && ret <= maxRet) {
+            armed.push({
+              direction: bullish ? 'bullish' : 'bearish',
+              p1: a.price,
+              p2: b.price,
+              p3: d.price,
+              phase: 'armed',
+              breakIndex: -1,
+              armedIndex: i,
+            });
+          }
+        }
+      }
+    }
+
+    if (!Number.isFinite(barAtr) || barAtr <= 0) continue;
+    const nextArmed: ActiveStructure[] = [];
+    for (const st of armed) {
+      if (i - st.armedIndex > 160) continue;
+      if (st.phase === 'armed') {
+        if (st.direction === 'bullish') {
+          if (bar.low < st.p1 - invBufAtr * barAtr) continue;
+          if (bar.close > st.p2 + breakBufAtr * barAtr) {
+            st.phase = 'broken';
+            st.breakIndex = i;
+          }
+        } else {
+          if (bar.high > st.p1 + invBufAtr * barAtr) continue;
+          if (bar.close < st.p2 - breakBufAtr * barAtr) {
+            st.phase = 'broken';
+            st.breakIndex = i;
+          }
+        }
+        nextArmed.push(st);
+      } else {
+        if (i - st.breakIndex > retestWindow) continue;
+        if (st.direction === 'bullish') {
+          if (bar.close < st.p3 - invBufAtr * barAtr) continue;
+          if (bar.low <= st.p2 + pocketAtr * barAtr && bar.close > st.p2) {
+            const stop = st.p3 - invBufAtr * barAtr;
+            const risk = bar.close - stop;
+            if (risk > 0) {
+              signals.push({ time: bar.time, direction: 'bullish', entry: bar.close, stop, target: bar.close + rr * risk });
+            }
+            continue;
+          }
+        } else {
+          if (bar.close > st.p3 + invBufAtr * barAtr) continue;
+          if (bar.high >= st.p2 - pocketAtr * barAtr && bar.close < st.p2) {
+            const stop = st.p3 + invBufAtr * barAtr;
+            const risk = stop - bar.close;
+            if (risk > 0) {
+              signals.push({ time: bar.time, direction: 'bearish', entry: bar.close, stop, target: bar.close - rr * risk });
+            }
+            continue;
+          }
+        }
+        nextArmed.push(st);
+      }
+    }
+    armed = nextArmed;
+  }
+  return signals;
+}
+
 export function indicatorData(bars: ChartBar[], indicator: Indicator): Point[][] {
   const { kind } = indicator;
   const period = Math.round(indicator.period);

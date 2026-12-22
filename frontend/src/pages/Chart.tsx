@@ -60,7 +60,7 @@ import { usePositionsStore } from '@/stores/paper-trading/usePositionsStore';
 import { OscillatorPane } from '@/features/chart/OscillatorPane';
 import { drawingTimeMilliseconds, drawingTimeline } from '@/features/chart/drawingTimeline';
 import { drawingPrimitive } from '@/features/chart/drawingPrimitive';
-import { configurableIndicators, indicatorData, indicatorLabels, indicatorName, indicatorPeriod, separatePaneIndicators } from '@/features/chart/indicators';
+import { agp123rSignals, configurableIndicators, indicatorData, indicatorLabels, indicatorName, indicatorPeriod, separatePaneIndicators } from '@/features/chart/indicators';
 import { cloudOverlay, profileOverlay } from '@/features/chart/studyOverlays';
 import {
   applyQuoteToBar, chartInstrumentKey, chartResolution, drawingSymbolKey, DRAWING_POINTS, INDICATOR_KINDS, loadWorkspace, MAX_COMPANION_PANES, normalizeChartSymbol, sanitizePaneSymbols, sanitizeWorkspace,
@@ -928,13 +928,50 @@ export function Chart() {
         }
       }
     }
+    const hasAgp123r = workspace.indicators.some(ind => ind.visible && ind.kind === 'AGP123R 1-2-3');
+    if (hasAgp123r && chartData.length >= 15) {
+      const agpSignals = agp123rSignals(chartData);
+      for (const sig of agpSignals) {
+        markers.push({
+          time: sig.time,
+          position: sig.direction === 'bullish' ? 'belowBar' : 'aboveBar',
+          shape: sig.direction === 'bullish' ? 'arrowUp' : 'arrowDown',
+          color: sig.direction === 'bullish' ? palette.rising : palette.falling,
+          text: sig.direction === 'bullish' ? 'BUY' : 'SELL',
+        });
+      }
+      const latest = agpSignals.at(-1);
+      if (latest) {
+        lines.push(series.createPriceLine({
+          price: latest.entry,
+          color: latest.direction === 'bullish' ? palette.rising : palette.falling,
+          lineWidth: 1,
+          lineStyle: 2,
+          title: `AGP ${latest.direction === 'bullish' ? 'BUY' : 'SELL'}`,
+        }));
+        lines.push(series.createPriceLine({
+          price: latest.stop,
+          color: palette.falling,
+          lineWidth: 1,
+          lineStyle: 2,
+          title: 'SL (0.15×ATR)',
+        }));
+        lines.push(series.createPriceLine({
+          price: latest.target,
+          color: palette.rising,
+          lineWidth: 1,
+          lineStyle: 2,
+          title: 'TP (1:3)',
+        }));
+      }
+    }
     series.setMarkers(markers.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
     return () => {
       if (seriesRef.current !== series) return;
       series.setMarkers([]);
       lines.forEach(line => series.removePriceLine(line));
     };
-  }, [chartData, chartType, chartOptions, symbol, resolution, tradeOverlay, strategyOverlay, orders, positions, replaying, workspace.eventMarkers, eventMarkers, palette]);
+  }, [chartData, chartType, chartOptions, symbol, resolution, tradeOverlay, strategyOverlay, orders, positions, replaying, workspace.eventMarkers, workspace.indicators, eventMarkers, palette]);
 
   const drawingPrimitives = useRef(new Map<string, ReturnType<typeof drawingPrimitive>>());
   const drawingKey = drawingSymbolKey(symbol);

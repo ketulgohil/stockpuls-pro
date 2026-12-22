@@ -1,0 +1,92 @@
+"""Authenticated, offline Strategy Lab imports."""
+
+import json
+from io import BytesIO
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from core.auth import verify_api_key
+from core.strategy_lab import LabError, Store, media
+
+router = APIRouter(
+    prefix="/api/strategy-lab",
+    tags=["Strategy Lab"],
+    dependencies=[Depends(verify_api_key)],
+)
+
+_ERROR_STATUS = {
+    "invalid_url": 422,
+    "invalid_filename": 422,
+    "unsupported_type": 415,
+    "empty_upload": 422,
+    "too_large": 413,
+    "invalid_video": 422,
+    "not_found": 404,
+    "not_retryable": 409,
+    "unsafe_storage": 503,
+    "storage_error": 503,
+    "unsupported_schema": 503,
+}
+
+
+def _call(operation, *args):
+    try:
+        return operation(Store(), *args)
+    except LabError as exc:
+        code = exc.code if exc.code in _ERROR_STATUS else "storage_error"
+        raise HTTPException(_ERROR_STATUS[code], detail=code) from None
+
+
+async def _bounded_body(request: Request, limit: int) -> bytes:
+    body = BytesIO()
+    async for chunk in request.stream():
+        if body.tell() + len(chunk) > limit:
+            raise HTTPException(413, detail="too_large")
+        body.write(chunk)
+    return body.getvalue()
+
+
+async def _reference(request: Request) -> str:
+    raw = await _bounded_body(request, 16 * 1024)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise HTTPException(422, detail="invalid_url") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("url"), str):
+        raise HTTPException(422, detail="invalid_url")
+    return payload["url"]
+
+
+async def _upload(request: Request) -> bytes:
+    return await _bounded_body(request, media.MAX_BYTES)
+
+
+# Only stream reads are async; FastAPI runs the synchronous Store work in workers.
+@router.get("/sources")
+def sources():
+    return _call(Store.list)
+
+
+@router.get("/sources/{id}")
+def source(id: str):
+    return _call(Store.get, id)
+
+
+@router.post("/references")
+def add_reference(url: str = Depends(_reference)):
+    return _call(Store.add_reference, url)
+
+
+@router.post("/uploads")
+def add_upload(filename: str = "", data: bytes = Depends(_upload)):
+    return _call(Store.add_upload, filename, data)
+
+
+@router.post("/sources/{id}/retry")
+def retry(id: str):
+    return _call(Store.retry, id)
+
+
+@router.post("/cleanup")
+def cleanup():
+    return {"count": _call(Store.cleanup)}

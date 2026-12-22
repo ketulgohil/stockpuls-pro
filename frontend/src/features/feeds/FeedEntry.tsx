@@ -7,6 +7,7 @@ const IST_DATE_TIME = new Intl.DateTimeFormat('en-IN', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function formatFeedTime(value: string | number) {
   const timestamp = typeof value === 'number' ? value : Date.parse(value);
   return Number.isFinite(timestamp) ? `${IST_DATE_TIME.format(timestamp)} IST` : 'Time unavailable';

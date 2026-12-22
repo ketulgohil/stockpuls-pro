@@ -11,6 +11,11 @@ router = APIRouter(prefix="/api/gemini", tags=["gemini"])
 CONFIG_FILE = "data/gemini_config.json"
 
 
+def _load_gemini_api_key() -> str | None:
+    """Resolve the Gemini API key: env var takes precedence, JSON config as fallback."""
+    return os.getenv("GEMINI_API_KEY") or load_config().get("api_key")
+
+
 class AnalyzeRequest(BaseModel):
     symbol: str = Field(..., example="RELIANCE.NS", description="Symbol to analyze with Gemini AI")
 
@@ -49,11 +54,11 @@ def set_api_key(request: ConfigRequest, auth: bool = Depends(verify_api_key)):
     description="Returns whether AI features are configured and a masked version of the key."
 )
 def get_config(auth: bool = Depends(verify_api_key)):
-    config = load_config()
-    if config.get("api_key"):
-        key = config["api_key"]
+    api_key = _load_gemini_api_key()
+    if api_key:
+        key = api_key
         masked = key[:8] + "..." + key[-4:] if len(key) > 12 else "***"
-        return {"configured": True, "api_key_masked": masked}
+        return {"configured": True, "api_key_masked": masked, "source": "env" if os.getenv("GEMINI_API_KEY") else "config"}
     return {"configured": False}
 
 
@@ -63,12 +68,12 @@ def get_config(auth: bool = Depends(verify_api_key)):
     description="Generates a deep-dive AI analysis of a stock including technical sentiment and recommendations."
 )
 def analyze_stock(request: AnalyzeRequest):
-    config = load_config()
-    if not config.get("api_key"):
-        return {"error": "Gemini API key not configured. Go to AI tab → Settings."}
+    api_key = _load_gemini_api_key()
+    if not api_key:
+        return {"error": "Gemini API key not configured. Set GEMINI_API_KEY env var or go to AI tab → Settings."}
 
     from core.gemini import configure_gemini, analyze_stock_with_gemini
-    configure_gemini(config["api_key"])
+    configure_gemini(api_key)
 
     result = analyze_stock_with_gemini(request.symbol)
     return result
@@ -80,12 +85,12 @@ def analyze_stock(request: AnalyzeRequest):
     description="Chat with an AI assistant that has access to current market context."
 )
 def chat(request: ChatRequest):
-    config = load_config()
-    if not config.get("api_key"):
-        return {"error": "Gemini API key not configured. Go to AI tab → Settings."}
+    api_key = _load_gemini_api_key()
+    if not api_key:
+        return {"error": "Gemini API key not configured. Set GEMINI_API_KEY env var or go to AI tab → Settings."}
 
     from core.gemini import configure_gemini, ai_chat, get_market_context
-    configure_gemini(config["api_key"])
+    configure_gemini(api_key)
 
     context = get_market_context()
     result = ai_chat(request.message, context)
@@ -98,8 +103,8 @@ def chat(request: ChatRequest):
     summary="AI Service Status"
 )
 def status():
-    config = load_config()
-    if config.get("api_key"):
+    api_key = _load_gemini_api_key()
+    if api_key:
         from core.gemini import get_gemini_model
         model = get_gemini_model()
         if model:

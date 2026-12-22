@@ -35,6 +35,7 @@ from core.trader_core import (
     is_trading_day,
 )
 from core.auth import verify_api_key
+from api.advanced import send_telegram_message
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
@@ -72,6 +73,7 @@ class AlertRule(BaseModel):
     expires: Optional[datetime.date] = None
     session_only: bool = False
     browser_notifications: bool = False
+    telegram_delivery: bool = False
 
 
 class AlertRuleState(BaseModel):
@@ -232,6 +234,7 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
             "expires": rule.expires.isoformat() if rule.expires else None,
             "session_only": rule.session_only,
             "browser_notifications": rule.browser_notifications,
+            "telegram_delivery": rule.telegram_delivery,
             "paused": False,
             "created": datetime.datetime.now(IST).isoformat(),
             "rung": False,
@@ -411,6 +414,23 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 })
                 if key is not None:
                     state[key] = True
+
+        # Deliver fired alerts via Telegram when opted in
+        telegram_rules = {
+            rule.get("id"): rule
+            for rule in rules.get("rules", [])
+            if rule.get("telegram_delivery")
+        }
+        for fired in rang:
+            rule = telegram_rules.get(fired["id"])
+            if rule:
+                message = (
+                    f"<b>🚨 StockPulse Alert</b>\n"
+                    f"{rule.get('symbol')} · {rule.get('type')}\n"
+                    f"{fired['message']}\n"
+                    f"{fired['rung_at']}"
+                )
+                send_telegram_message(message)
 
         # Persist updated rules (rung flags) and state
         _save_json(ALERTS_FILE, rules)

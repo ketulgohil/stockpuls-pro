@@ -113,6 +113,18 @@ def delete_telegram_alert(alert_id: int, auth: bool = Depends(verify_api_key)):
     return {"message": "Alert deleted"}
 
 
+def send_telegram_message(text: str) -> dict:
+    """Send a message via Telegram using shared core.telegram credentials."""
+    credentials = telegram.telegram_credentials(telegram.read_json(telegram.CONFIG_PATH))
+    if credentials is None:
+        return {"ok": False, "error": "Telegram not configured. Set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID env vars or configure via API."}
+    try:
+        telegram.send_telegram(credentials, text)
+        return {"ok": True}
+    except telegram.TelegramError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 @router.post("/telegram/test")
 def test_telegram(auth: bool = Depends(verify_api_key)):
     credentials = telegram.telegram_credentials(telegram.read_json(telegram.CONFIG_PATH))

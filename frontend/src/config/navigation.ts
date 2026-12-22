@@ -13,6 +13,7 @@ import {
   Sparkles,
   ShieldAlert,
   Flame,
+  FlaskConical,
   Compass,
   Grid,
   Rocket,
@@ -93,6 +94,13 @@ export const NAV_ITEMS: NavItem[] = [
   },
 
   // Intelligence & Signals
+  {
+    id: 'strategy-lab',
+    label: 'Strategy Lab',
+    path: '/strategy-lab',
+    icon: FlaskConical,
+    category: 'intelligence',
+  },
   {
     id: 'signals',
     label: 'AI Signals',

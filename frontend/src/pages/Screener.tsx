@@ -8,7 +8,6 @@ import { Search, Filter, Clock, X } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Table, TableHeader, TableRow, TableCell } from '@/components/ui/table';
 import { VirtualizedTable, type Column } from '@/components/ui/virtualized-table';
 import { cn } from '@/components/ui/cn';
@@ -208,127 +207,125 @@ export function Screener() {
       </div>
 
       {/* Preset Filter Chips */}
-      <Card className="card-dashboard">
-        <CardHeader className="p-0 pb-lg px-lg">
-          <CardTitle className="text-base font-semibold flex items-center gap-sm">
-            <Filter className="h-4 w-4" />
-            Preset Strategies
-          </CardTitle>
-        </CardHeader>
-        <CardBody className="p-0 px-lg pb-lg">
-          <div className="flex flex-wrap gap-sm" role="group" aria-label="Preset filter strategies">
-            {PRESET_FILTERS.map((preset) => (
-              <Button
-                key={preset.id}
-                variant={filters.preset === preset.id ? 'primary' : 'outline'}
-                size="sm"
-                onClick={() => handlePresetSelect(preset.id)}
-                className="transition-colors"
-                aria-pressed={filters.preset === preset.id}
-              >
-                {preset.label}
-              </Button>
-            ))}
-          </div>
-        </CardBody>
+      <Card className="card-dashboard p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Filter className="h-4 w-4 text-muted-foreground" />
+          <h2 className="text-sm font-semibold text-foreground">Preset Strategies</h2>
+        </div>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Preset filter strategies">
+          {PRESET_FILTERS.map((preset) => (
+            <Button
+              key={preset.id}
+              variant={filters.preset === preset.id ? 'primary' : 'outline'}
+              size="sm"
+              onClick={() => handlePresetSelect(preset.id)}
+              className="transition-colors"
+              aria-pressed={filters.preset === preset.id}
+            >
+              {preset.label}
+            </Button>
+          ))}
+        </div>
       </Card>
 
       {/* Custom Filter Inputs */}
-      <Card className="card-dashboard">
-        <CardHeader className="p-0 pb-lg px-lg">
-          <CardTitle className="text-base font-semibold flex items-center gap-sm">
-            <Search className="h-4 w-4" />
-            Custom Filters
-          </CardTitle>
-        </CardHeader>
-        <CardBody className="p-0 px-lg pb-lg">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-md">
-            {/* Symbol Search */}
+      <Card className="card-dashboard p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Search className="h-4 w-4 text-muted-foreground" />
+          <h2 className="text-sm font-semibold text-foreground">Custom Filters</h2>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+          {/* Symbol Search */}
+          <div>
+            <label htmlFor="symbol-search" className="block text-xs font-medium text-muted-foreground mb-1.5">
+              Symbol
+            </label>
             <div className="relative">
-              <label htmlFor="symbol-search" className="sr-only">Symbol Search</label>
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              <Input
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+              <input
                 id="symbol-search"
                 type="text"
                 placeholder="Search symbol…"
                 value={filters.symbol}
                 onChange={(e) => handleFilterChange('symbol', e.target.value)}
-                className="pl-10"
+                className="input-base pl-9"
                 aria-label="Search by symbol"
               />
             </div>
-
-            {/* Min Change % */}
-            <div>
-              <label htmlFor="min-change" className="block text-xs font-medium text-muted-foreground mb-xs">
-                Min Change %
-              </label>
-              <input
-                id="min-change"
-                type="number"
-                step="0.1"
-                placeholder="e.g., 2.5"
-                value={filters.minChangePercent}
-                onChange={(e) => handleFilterChange('minChangePercent', e.target.value)}
-                className="input-base"
-                aria-label="Minimum change percentage"
-              />
-            </div>
-
-            {/* Min Volume */}
-            <div>
-              <label htmlFor="min-volume" className="block text-xs font-medium text-muted-foreground mb-xs">
-                Min Volume
-              </label>
-              <input
-                id="min-volume"
-                type="number"
-                step="1000"
-                placeholder="e.g., 100000"
-                value={filters.minVolume}
-                onChange={(e) => handleFilterChange('minVolume', e.target.value)}
-                className="input-base"
-                aria-label="Minimum volume"
-              />
-            </div>
-
-            {/* Sector Select */}
-            <div>
-              <label htmlFor="sector-select" className="block text-xs font-medium text-muted-foreground mb-xs">
-                Sector
-              </label>
-              <select
-                id="sector-select"
-                value={filters.sector}
-                onChange={(e) => handleFilterChange('sector', e.target.value)}
-                className="input-base appearance-none bg-background"
-                aria-label="Filter by sector"
-              >
-                {SECTORS.map((sector) => (
-                  <option key={sector} value={sector}>
-                    {sector}
-                  </option>
-                ))}
-              </select>
-            </div>
           </div>
-        </CardBody>
+
+          {/* Min Change % */}
+          <div>
+            <label htmlFor="min-change" className="block text-xs font-medium text-muted-foreground mb-1.5">
+              Min Change %
+            </label>
+            <input
+              id="min-change"
+              type="number"
+              step="0.1"
+              placeholder="e.g., 2.5"
+              value={filters.minChangePercent}
+              onChange={(e) => handleFilterChange('minChangePercent', e.target.value)}
+              className="input-base"
+              aria-label="Minimum change percentage"
+            />
+          </div>
+
+          {/* Min Volume */}
+          <div>
+            <label htmlFor="min-volume" className="block text-xs font-medium text-muted-foreground mb-1.5">
+              Min Volume
+            </label>
+            <input
+              id="min-volume"
+              type="number"
+              step="1000"
+              placeholder="e.g., 100000"
+              value={filters.minVolume}
+              onChange={(e) => handleFilterChange('minVolume', e.target.value)}
+              className="input-base"
+              aria-label="Minimum volume"
+            />
+          </div>
+
+          {/* Sector Select */}
+          <div>
+            <label htmlFor="sector-select" className="block text-xs font-medium text-muted-foreground mb-1.5">
+              Sector
+            </label>
+            <select
+              id="sector-select"
+              value={filters.sector}
+              onChange={(e) => handleFilterChange('sector', e.target.value)}
+              className="input-base bg-background"
+              aria-label="Filter by sector"
+            >
+              {SECTORS.map((sector) => (
+                <option key={sector} value={sector}>
+                  {sector}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
       </Card>
 
       {/* Results Table */}
-      <Card className="card-dashboard">
-        <CardHeader className="p-0 pb-lg px-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-sm">
-          <CardTitle className="text-base font-semibold flex items-center gap-sm">
-            <Clock className="h-4 w-4" />
-            Results ({filteredData.length} stocks)
-          </CardTitle>
+      <Card className="card-dashboard overflow-hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-3.5 border-b border-border">
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-muted-foreground" />
+            <h2 className="text-sm font-semibold text-foreground">
+              Results ({filteredData.length} stocks)
+            </h2>
+          </div>
           {isLoading && (
             <span className="flex items-center gap-xs text-xs text-muted-foreground">
               <span className="animate-spin h-4 w-4 border-2 border-primary border-t-transparent rounded-full" aria-hidden="true" />
               Loading...
             </span>
           )}
-        </CardHeader>
+        </div>
         <CardBody className="p-0">
           {error ? (
             <div className="flex flex-col items-center justify-center py-12 px-lg text-center">

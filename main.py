@@ -175,6 +175,8 @@ async def startup_event():
     app.state.paper_telegram_task = asyncio.create_task(paper_telegram_loop(paper_trading.trial_desk.storage_file))
     app.state.paper_trial_backfill_task = asyncio.create_task(paper_trading.paper_trial_backfill_loop())
     app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
+    from core.strategy_lab.inbox_watcher import inbox_watcher_loop
+    app.state.strategy_lab_inbox_task = asyncio.create_task(inbox_watcher_loop())
     if upstox_engine.client.is_authenticated:
         upstox_engine.start()
         print(f"📡 Upstox live engine started ({len(upstox_engine.symbols)} symbols)")
@@ -195,7 +197,7 @@ async def shutdown_event():
     sentinel_engine.stop()
     upstox_engine.stop()
     for name in ("portfolio_recommendation_task", "paper_trial_task", "paper_discovery_task",
-                 "paper_trial_backfill_task", "paper_telegram_task"):
+                 "paper_trial_backfill_task", "paper_telegram_task", "strategy_lab_inbox_task"):
         task = getattr(app.state, name, None)
         if task:
             task.cancel()

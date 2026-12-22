@@ -315,7 +315,9 @@ export default function StrategyLab() {
         <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
           <FlaskConical aria-hidden="true" className="text-primary" /> Strategy Lab
         </h1>
-        <p className="text-sm text-muted-foreground">Manual imports for review. Nothing here runs strategies or places trades.</p>
+        <p className="text-sm text-muted-foreground">
+          Manual imports &amp; auto-intake folder (<code>~/.stockpulse/strategy-lab/inbox/</code>). Nothing is added to strategies, indicators, or paper trading until you approve it.
+        </p>
       </header>
       {locked ? (
         <Card className="max-w-lg p-5">

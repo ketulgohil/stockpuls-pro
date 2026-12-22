@@ -18,7 +18,7 @@ export const indicatorPeriod = (kind: IndicatorKind) =>
 export const configurableIndicators = new Set<IndicatorKind>([
   'EMA', 'SMA', 'RSI', 'Bands', 'ATR', 'ADX', 'Supertrend', 'Stochastic RSI', 'Fibonacci Retracement',
 ]);
-export const separatePaneIndicators = new Set<IndicatorKind>(['RSI', 'MACD', 'ATR', 'ADX', 'Open Interest', 'Stochastic RSI']);
+export const separatePaneIndicators = new Set<IndicatorKind>(['RSI', 'MACD', 'ATR', 'ADX', 'Open Interest', 'Stochastic RSI', 'MSFG Bubble V1']);
 
 const fibRatios = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 
@@ -32,6 +32,7 @@ export function indicatorLabels(indicator: Indicator): string[] {
     case 'Stochastic RSI': return ['Stoch RSI %K', 'Stoch RSI %D'];
     case 'Ichimoku Cloud': return ['Conversion', 'Base', 'Span A', 'Span B', 'Lagging'];
     case 'AGP123R 1-2-3': return ['P1 Invalidation', 'P2 Break Level', 'P3 Hold'];
+    case 'MSFG Bubble V1': return ['MSFG State (0–100)', 'Extreme Greed (75)', 'Extreme Fear (25)'];
     default: return [configurableIndicators.has(indicator.kind) ? `${indicator.kind} ${indicator.period}` : indicator.kind];
   }
 }
@@ -321,6 +322,39 @@ export function indicatorData(bars: ChartBar[], indicator: Indicator): Point[][]
       points(bars.map((_, i) => spanA[i - 26])),
       points(bars.map((_, i) => spanB[i - 26])),
       points(bars.map((_, i) => closes[i + 26]))];
+  }
+  if (kind === 'MSFG Bubble V1') {
+    // Approximate Market State Fear & Greed (0-100) from Fast/Slow EMA spread + DMI/ADX momentum
+    const fastEma = exponential(closes, 9);
+    const slowEma = exponential(closes, 21);
+    const diLen = 14;
+    const trueRange = bars.map((bar, i) => i
+      ? Math.max(bar.high - bar.low, Math.abs(bar.high - closes[i - 1]), Math.abs(bar.low - closes[i - 1]))
+      : bar.high - bar.low);
+    trueRange[0] = NaN;
+    const atr = wilder(trueRange, diLen);
+    const moves = bars.map((bar, i) => i ? [bar.high - bars[i - 1].high, bars[i - 1].low - bar.low] : [NaN, NaN]);
+    const directional = (idx: number) => wilder(moves.map(([up, down], i) => {
+      if (!i) return NaN;
+      const move = idx === 0 ? up : down;
+      return move > Math.max(0, idx === 0 ? down : up) ? move : 0;
+    }), diLen).map((v, i) => (atr[i] ? 100 * v / atr[i] : 0));
+    const plus = directional(0);
+    const minus = directional(1);
+    const state = bars.map((_, i) => {
+      if (!Number.isFinite(atr[i]) || atr[i] <= 0 || !Number.isFinite(plus[i]) || !Number.isFinite(minus[i])) return NaN;
+      const diDiff = (plus[i] - minus[i]) / Math.max(1, plus[i] + minus[i]); // -1..1
+      const maSpread = (fastEma[i] - slowEma[i]) / Math.max(atr[i], 1e-6); // normalized by ATR
+      const clampedMa = Math.max(-2, Math.min(2, maSpread)) / 2; // -1..1
+      const raw = 50 + 30 * diDiff + 20 * clampedMa;
+      return Math.max(0, Math.min(100, raw));
+    });
+    const smooth = exponential(state.map(v => Number.isFinite(v) ? v : 50), 5).map((v, i) => Number.isFinite(state[i]) ? v : NaN);
+    return [
+      points(smooth),
+      points(bars.map(() => 75)),
+      points(bars.map(() => 25)),
+    ];
   }
   if (kind === 'AGP123R 1-2-3') {
     const left = 2;

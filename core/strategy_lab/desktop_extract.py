@@ -175,6 +175,25 @@ def _auto_register_assets(
                         "name": "AGP123R 1-2-3 Reversal Strategy (Approx)",
                         "created": False,
                     }
+        elif matched_strategy and matched_strategy["key"] == "msfg_bubble_v1":
+            try:
+                ind = create_indicator(
+                    store,
+                    slug="msfg-bubble-v1",
+                    name="MSFG Bubble V1 (Market State Fear & Greed, Approx)",
+                    fidelity="approximate",
+                    status="draft",
+                    description=f"Auto-registered from video source {source_id}. Uses Fast/Slow EMA + DMI/ADX momentum.",
+                )
+                registered_indicator = {"slug": ind["slug"], "name": ind["name"], "chart_kind": "MSFG Bubble V1", "created": True}
+            except LabError as exc:
+                if exc.code == "duplicate_indicator":
+                    registered_indicator = {
+                        "slug": "msfg-bubble-v1",
+                        "name": "MSFG Bubble V1 (Market State Fear & Greed, Approx)",
+                        "chart_kind": "MSFG Bubble V1",
+                        "created": False,
+                    }
         else:
             # Generic indicator registration when OCR mentions an actual indicator name
             _toolbar_noise = {"indicators", "indicators, metrics, and strategies", "indicator"}
@@ -266,6 +285,12 @@ def _build_auto_summary(artifacts_dir: Path, source_id: str = "", store_root: Op
             "key": "agp123r",
             "label": "AGP123R 1-2-3 Reversal Map (Approx)",
             "paper_trading_status": "Connected in Paper Auto-Trade (shadow mode by default)",
+        }
+    elif "msfg" in lower or "market state fear" in lower or "fear & g" in lower:
+        matched_strategy = {
+            "key": "msfg_bubble_v1",
+            "label": "MSFG Bubble V1 (Market State Fear & Greed, Approx)",
+            "paper_trading_status": "Selectable on Chart as MSFG Bubble V1",
         }
     elif "bullish flag" in lower or "bull flag" in lower:
         matched_strategy = {

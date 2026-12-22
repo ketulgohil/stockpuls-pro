@@ -575,6 +575,7 @@ export function Chart() {
     'Open Interest': palette.info, 'Volume Profile': palette.primary,
     'Stochastic RSI': palette.rising, 'Ichimoku Cloud': palette.info,
     'AGP123R 1-2-3': palette.primary,
+    'MSFG Bubble V1': palette.warning,
   };
   const chartOptions = useMemo<DeepPartial<ChartOptions>>(() => {
     return {

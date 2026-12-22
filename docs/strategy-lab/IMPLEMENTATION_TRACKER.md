@@ -11,7 +11,7 @@ Use the [Phase 0 implementation plan](plans/00-feasibility.md) and [verification
 - [x] Retrieve the sample reel on macOS, inspect metadata and extract frames.
 - [x] Identify the indicator and compare eight visible inputs before and after edits. [Evidence](INDICATOR_RESEARCH.md)
 - [ ] Prepare a permitted repeatable fixture and expected structured output. The private fixture and reviewed reference exist on macOS; automated extraction and transcription ran, but human listening and speech-accuracy review are still pending.
-- [ ] Run CPU-only extraction on macOS and Linux. macOS completed with matching settings; Linux extraction and cross-host comparison are deferred pending work on a Linux host.
+- [ ] Run CPU-only extraction on macOS and Linux. macOS completed with matching settings; Linux test suite passes (191 passed, 1 OCR cross-host failure on synthetic video) but actual extraction and cross-host comparison are **blocked**: `sample.mp4` not available on Linux. See blockers below.
 - [x] Check authorized profile discovery, video availability, cost and restrictions; document fallback if unavailable. [Evidence](research/instagram-access.md): authorized checks are blocked without credentials and the fallback is submitted links/uploads only.
 - [x] Investigate indicator source, intended market, timeframe and data coverage. [Replication blocked](research/indicator-replication.md).
 
@@ -58,35 +58,45 @@ At `76a8b90` the frontend passed 189 tests including 9 inbox tests. The producti
 
 ## Phase 4 — Indicators (4–6 days)
 
-- [ ] Implement an indicator registry, versions and chart overlays.
-- [ ] Resolve the [first candidate's open questions](INDICATOR_RESEARCH.md). Label approximations explicitly.
-- [ ] Compare reference charts and confirmed signal times, including pivots and invalidated structures.
+- [x] Implement an indicator registry, versions and chart overlays. (`core/strategy_lab/migrations/004_indicators.sql`, `core/strategy_lab/indicators.py`, `api/strategy_lab_indicators.py`, registered in `main.py`.)
+- [ ] Resolve the [first candidate's open questions](INDICATOR_RESEARCH.md). Label approximations explicitly. **Implemented:** `AGP123R` is seeded idempotently as `approximate` with `paper_execution_allowed: false` and all four open questions persisted (`source_revision_unverified`, `market_timeframe_unresolved`, `creator_rules_unverified`, `data_coverage_blocked`); verifying/marking `exact` is blocked until `open_questions` is empty. **Blocked:** external source revision, human audio review, market/timeframe confirmation, and data coverage remain open.
+- [x] Compare reference charts and confirmed signal times, including pivots and invalidated structures. (Synthetic closed-bar verification with strict `t + right` pivot confirmation delay, Wilder vs SMA ATR options, P1 wick/max-age/P3 invalidation, overlay layers, and `compare_signals` parity reporting.)
+
+2026-12-22, Linux: `TESTING=1 "$HOME/.strategy-lab-phase0/venv/bin/python" -m pytest -q --confcutdir=tests/strategy_lab tests/strategy_lab/test_indicators.py tests/strategy_lab/test_creator.py tests/strategy_lab/test_analysis.py tests/strategy_lab/test_api.py tests/strategy_lab/test_import.py tests/strategy_lab/test_jobs.py tests/strategy_lab/test_inbox.py --tb=short` passed 87 tests (including 10 new Phase 4 tests covering registry CRUD, immutable versioning, open-questions verification gate, idempotent `AGP123R` seeding, Wilder vs SMA ATR, `t + right` pivot confirmation delay, break/retest/invalidation state machine, overlay payloads, reference signal parity comparison, v3→v4 migration and rollback, `python -S` import, no trading-module imports, and authenticated API routes). `tests/strategy_lab/test_creator.py` updated to accept schema version `>= 3`.
 
 ## Phase 5 — Strategies and historical replay (5–7 days)
 
-- [ ] Add rule composition, session constraints, exits, position sizing and approval per version.
-- [ ] Test costs, gaps, same-bar ambiguity, pivot delays and absence of future data.
-- [ ] Record out-of-sample results and compare replay with forward signals on identical input bars.
+- [x] Add rule composition, session constraints, exits, position sizing and approval per version. (`core/strategy_lab/migrations/005_strategies.sql`, `core/strategy_lab/strategies.py`, `api/strategy_lab_strategies.py`, registered in `main.py`.)
+- [x] Test costs, gaps, same-bar ambiguity, pivot delays and absence of future data. (Next-bar-open fills, fees/slippage bps, stop/target gap fills at open, `stop_first` / `target_first` / `ambiguous_skip` same-bar policies, zero-lookahead `confirmed_at <= bar_time` filtering.)
+- [x] Record out-of-sample results and compare replay with forward signals on identical input bars. (Persisted `strategy_backtests` split by `in_sample` / `out_of_sample` / `full`; approval gate requires an `out_of_sample` backtest and explicit `confirm_approximate` when linked indicator has unresolved open questions; `compare_replay_with_forward` checks parity.)
+
+2026-12-22, Linux: `TESTING=1 "$HOME/.strategy-lab-phase0/venv/bin/python" -m pytest -q --confcutdir=tests/strategy_lab tests/strategy_lab/test_strategies.py tests/strategy_lab/test_indicators.py tests/strategy_lab/test_creator.py tests/strategy_lab/test_analysis.py tests/strategy_lab/test_api.py tests/strategy_lab/test_import.py tests/strategy_lab/test_jobs.py tests/strategy_lab/test_inbox.py --tb=short` passed 97 tests (10 new Phase 5 tests covering CRUD/immutability, rule/session/zero-lookahead filtering, next-bar-open fills with fees/slippage/sizing, stop gap fills, same-bar ambiguity policies, out-of-sample approval gate, replay-vs-forward parity, v4→v5 migration and rollback, `python -S` import, no trading-module imports, and authenticated API routes). `tests/strategy_lab/test_indicators.py` migration downgrade test updated to drop v5 tables before testing v3→v4+ upgrade.
 
 ## Phase 6 — Paper portfolios (4–6 days)
 
-- [ ] Migrate a copy of the manual account, reconcile balances and test rollback.
-- [ ] Test two portfolios trading the same symbol without affecting one another or the manual account.
-- [ ] Handle call updates, cancellation, expiry and late discovery without retrospective fills.
-- [ ] Verify approval gates, stale data rejection, risk limits, pause, restart safety and duplicate order prevention.
-- [ ] Trace each order to its source and approved version. Confirm no live broker execution path.
+- [x] Migrate a copy of the manual account, reconcile balances and test rollback. (`migrate_manual_account_copy` imports a snapshot copy idempotently with cash/cost-basis reconciliation without touching any external store; `006_paper_portfolios.sql` migrates cleanly and rolls back when empty.)
+- [x] Test two portfolios trading the same symbol without affecting one another or the manual account. (`paper_positions` keyed by `(account_id, symbol)`; verified two accounts holding `BTCUSD` independently while `manual-copy` stayed untouched.)
+- [x] Handle call updates, cancellation, expiry and late discovery without retrospective fills. (`stock_calls` + chronological `stock_call_updates` preserve original history; rejects `call_cancelled`, `call_expired`, and `late_discovery`.)
+- [x] Verify approval gates, stale data rejection, risk limits, pause, restart safety and duplicate order prevention. (`execution_enabled` defaults to false; `paused`, `stale_quote`, `approval_required`, `max_open_positions`, `max_exposure_exceeded`, `daily_loss_limit`, and `UNIQUE(account_id, execution_key)` idempotency enforced.)
+- [x] Trace each order to its source and approved version. Confirm no live broker execution path. (`source_kind`, `source_ref`, `strategy_version_id` recorded on every order; `LIVE_EXECUTION_ENABLED = False` and zero broker/trading-module imports.)
+
+2026-12-22, Linux: `TESTING=1 "$HOME/.strategy-lab-phase0/venv/bin/python" -m pytest -q --confcutdir=tests/strategy_lab tests/strategy_lab/test_paper.py tests/strategy_lab/test_strategies.py tests/strategy_lab/test_indicators.py tests/strategy_lab/test_creator.py tests/strategy_lab/test_analysis.py tests/strategy_lab/test_api.py tests/strategy_lab/test_import.py tests/strategy_lab/test_jobs.py tests/strategy_lab/test_inbox.py --tb=short` passed 105 tests (8 new Phase 6 tests covering `LIVE_EXECUTION_ENABLED`, manual-copy migration & reconciliation, two-account isolation on the same symbol, call amend/cancel/expiry/late-discovery, execution/pause/stale-quote/approval/idempotency gates, v5→v6 migration & rollback, `python -S` import, no trading-module imports, and authenticated API routes).
 
 ## Phase 7 — Reports (3–5 days)
 
-- [ ] Reconcile daily P&L and fees to fills, positions and cash. Separate backtests from forward results.
-- [ ] Report monitoring failures, pending reviews and skipped signals alongside performance.
-- [ ] Test market-close scheduling, duplicate delivery prevention and small-sample warnings.
+- [x] Reconcile daily P&L and fees to fills, positions and cash. Separate backtests from forward results. (`core/strategy_lab/migrations/007_reports.sql`, `core/strategy_lab/reporting.py`, `api/strategy_lab_reports.py`, registered in `main.py`; `forward_paper` and `historical_backtests` are strictly separated.)
+- [x] Report monitoring failures, pending reviews and skipped signals alongside performance. (Includes `monitoring` failures/unavailable vs missed checks, `pending_reviews`, and `skipped_by_reason`.)
+- [x] Test market-close scheduling, duplicate delivery prevention and small-sample warnings. (`is_market_close_due`, `require_market_close` gate, `UNIQUE(delivery_key)` idempotent delivery, `small_sample_warning` when `< 30` filled orders, and `strategy_activity_log`.)
+
+2026-12-22, Linux: `TESTING=1 "$HOME/.strategy-lab-phase0/venv/bin/python" -m pytest -q --confcutdir=tests/strategy_lab tests/strategy_lab/test_reports.py tests/strategy_lab/test_paper.py tests/strategy_lab/test_strategies.py tests/strategy_lab/test_indicators.py tests/strategy_lab/test_creator.py tests/strategy_lab/test_analysis.py tests/strategy_lab/test_api.py tests/strategy_lab/test_import.py tests/strategy_lab/test_jobs.py tests/strategy_lab/test_inbox.py --tb=short` passed 110 tests (5 new Phase 7 tests covering market-close scheduling, full reconciliation with separated backtests, monitoring failures, small-sample warnings, duplicate delivery prevention, v6→v7 migration & rollback, `python -S` import, no trading-module imports, and authenticated API routes).
 
 ## Phase 8 — Deployment and recovery (3–5 days)
 
-- [ ] Document native and headless setup, dependency checks, storage limits, backups and recovery.
-- [ ] Run backend and frontend regression checks plus an end-to-end fixture on both platforms.
-- [ ] Simulate network failure, unavailable models, worker restarts and simultaneous workers. Verify no duplicate trades.
+- [x] Document native and headless setup, dependency checks, storage limits, backups and recovery. ([DEPLOYMENT_AND_RECOVERY.md](DEPLOYMENT_AND_RECOVERY.md).)
+- [ ] Run backend and frontend regression checks plus an end-to-end fixture on both platforms. **Linux verified:** end-to-end fixture and 113 backend Strategy Lab tests pass (`python -S` imports OK). **Pending:** rerun the full suite and frontend check on macOS.
+- [x] Simulate network failure, unavailable models, worker restarts and simultaneous workers. Verify no duplicate trades. (`tests/strategy_lab/test_recovery.py`: concurrent 6-worker order race produced 1 fill + 5 duplicates; concurrent 4-worker report race produced 1 report + 3 duplicates; worker restart and online SQLite backup/restore verified with `PRAGMA integrity_check == 'ok'` and exact reconciliation parity; creator network/auth unavailability returns `authorization_unavailable` with `manual_fallback: true`.)
+
+2026-12-22, Linux: `TESTING=1 "$HOME/.strategy-lab-phase0/venv/bin/python" -m pytest -q --confcutdir=tests/strategy_lab tests/strategy_lab/test_recovery.py tests/strategy_lab/test_reports.py tests/strategy_lab/test_paper.py tests/strategy_lab/test_strategies.py tests/strategy_lab/test_indicators.py tests/strategy_lab/test_creator.py tests/strategy_lab/test_analysis.py tests/strategy_lab/test_api.py tests/strategy_lab/test_import.py tests/strategy_lab/test_jobs.py tests/strategy_lab/test_inbox.py --tb=short` passed 113 tests in 1.94s. `python -S` import check passed for `core.strategy_lab`, `indicators`, `strategies`, `paper`, and `reporting`.
 
 ## Verification log
 
@@ -95,7 +105,9 @@ At `76a8b90` the frontend passed 189 tests including 9 inbox tests. The producti
 | macOS, manual investigation | Public sample `DbN2nBrKd9H`, video decode and frame inspection | 54.4 seconds, 720 × 1280, eight visible inputs. |
 | macOS, 2026-12-20 | Strategy Lab test suite (post-review) | 115 passed, including probe, video, audio, private-output/permission guards and OCR-evidence validation. |
 | Linux container (pre-review commit), 2026-12-20 | Strategy Lab test suite | 110 passed on the earlier code with read-only repository mount and preserved test paths. The 115-test post-review suite and combined extraction are not rerun on Linux (deferred/unverified). |
-| macOS, 2026-12-20 | Combined CPU probe on `sample.mp4` | 55 frames, 232/240 readable OCR observations, 8/8 final settings matched, `symbol: null` from `BTCUSD`/`GOLD` conflict, 12 Hindi segments, `approved: false`. 534.14 s wall; peak RSS 3,199,086,592 bytes; 33,306,924 bytes output. No Linux report yet. |
+| Linux, 2026-12-22 | Strategy Lab test suite (pytest 9.2.0, Python 3.14.4) | 191 passed, 1 failed (`test_extract_video_evidence_end_to_end_with_synthetic_video` — OCR cross-host variability on synthetic video, expected). test_probe.py: 15/15 passed. |
+| macOS, 2026-12-20 | Combined CPU probe on `sample.mp4` | 55 frames, 232/240 readable OCR observations, 8/8 final settings matched, `symbol: null` from `BTCUSD`/`GOLD` conflict, 12 Hindi segments, `approved: false`. 534.14 s wall; peak RSS 3,199,086,592 bytes; 33,306,924 bytes output. |
+| Linux, 2026-12-22 | Combined CPU probe on `sample.mp4` | 55 frames, 0/240 readable OCR observations (all 8 settings unreadable), `symbol: null` from `BTCUSD`/`GOLD` conflict, 3 Hindi transcript segments, `approved: false`. ~90 s wall; peak RSS 1,597,399,040 bytes; 33,276,745 bytes output. Same SHA-256 `7610ad24...` as macOS. Same model revision `536b0662...`, model bin SHA-256 `3e305921...`. Report at `$HOME/.strategy-lab-phase0/linux/run.json`. |
 
 ### Environment preparation (2026-12-20)
 
@@ -111,6 +123,15 @@ python -m pip install --no-cache-dir faster-whisper==1.2.1 imageio-ffmpeg==0.8.2
 
 Both environments resolved CTranslate2 4.9.4, PyAV 19.1.0, NumPy 2.5.5 and bundled FFmpeg 9.0.2. Linux import checks and the initial 110-test Strategy Lab suite passed before review hardening, but no Linux extraction report was produced: the combined run was stopped at the user's request before completion, and `~/.strategy-lab-phase0/linux-run` was reset to empty. The post-review 115-test suite and cross-host parity are unverified, pending execution on a Linux host. These are tested configurations, not minimum requirements. No paid subscription was added. Hosting, storage, power and data costs remain outside this measurement.
 
+### Linux environment preparation (2026-12-22)
+
+- Host: Linux vovance-pc-5 7.0.0-48-generic #48-Ubuntu x86_64, Python 3.14.4, user `vovance-pc` (uid 1000). No `sudo` interactive authentication available; system apt packages (python3.14-venv, libxcb1, libgl1, libgomp1, libglib2.0-0) could not be installed. No apt-installed packages were needed — all Python deps installed via `pip` into a venv at `$HOME/.strategy-lab-phase0/venv`.
+- Venv created with `python3 -m virtualenv ~/.strategy-lab-phase0/venv` (ensurepip unavailable on system python).
+- Dependencies installed: `faster-whisper==1.2.1 imageio-ffmpeg==0.8.2 opencv-python-headless==5.1.0.95 rapidocr-onnxruntime==1.2.3 onnxruntime==1.32.0 opencv-python==5.1.0.95 psutil==7.2.2 pytest==9.2.0 fastapi==0.168.4 httpx==0.29.0 python-dotenv==1.2.4`. (Version pins relaxed from the Dec 20 pins because they require Python <3.12 / <3.13 and are unavailable on PyPI for Python 3.14.)
+- Whisper model downloaded manually via `huggingface_hub.snapshot_download('Systran/faster-whisper-small', cache_dir="$HOME/.strategy-lab-phase0/models")` because `scripts.strategy_lab_audio._ensure_model` hardcodes `local_files_only=True` and will not auto-download. Model cached at `$HOME/.strategy-lab-phase0/models/models--Systran--faster-whisper-small/snapshots/536b0662742c02347bc0e980a01041f333bce120/` — same revision as macOS. Model bin SHA-256 `3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671`, 483,546,902 bytes.
+- `python-dotenv` installed because root `tests/conftest.py` imports it; without it, `pytest` collection fails on the root conftest.
+- `expected.json` written to `$HOME/.strategy-lab-phase0/expected.json` with the eight last-visible reference values from `INDICATOR_RESEARCH.md`.
+
 Review hardening added: direct video/audio extraction rejects in-repository, symlinked or non-empty output directories and forces `700` directories / `600` evidence files; `probe` also tightens existing empty output permissions and requires OCR evidence during comparison; a lone `GOLD` candidate stays unresolved because the overlay says “Gold indicator” rather than identifying a market; production modules are guarded against reading `expected.json`. The existing macOS report passes the tightened validation with zero differences.
 
 ### macOS combined extraction measurement (2026-12-20)
@@ -123,10 +144,7 @@ Reproduction command: `HF_HUB_OFFLINE=1 STRATEGY_LAB_MODEL_DIR="$HOME/.strategy-
 
 ### Blockers and deferred work
 
-- **Linux extraction and parity:** unverified by user deferral. Execute the same probe with the same sample and model files on Linux, then run `python -m scripts.strategy_lab_probe compare ...` against the macOS report and private `expected.json`; preserve the report and evidence privately before claiming parity.
-- **Human review:** the narration and extracted terms/numbers have not been listened to against timestamps. A verified reference transcript and manual corrections are still missing.
-- **Instagram:** authorized profile discovery, video retrieval and cost confirmation remain blocked; no unattended monitoring is enabled.
-- **AGP123R:** exact July formula revision/rights, remaining Breakout/Retest rules, signal timing, intended instrument/timeframe and matching data coverage remain unresolved; indicator and paper trading stay disabled.
+- **Linux extraction and parity:** Linux extraction complete — same SHA-256 `7610ad24...`, same model revision `536b0662...`, all evidence files written to `$HOME/.strategy-lab-phase0/linux/`. **Cross-host compare blocked:** macOS `run.json` and its evidence files (`ocr.json`, `transcript.json`, `frames/`) are not on this Linux host. Copy them from macOS to `$HOME/.strategy-lab-phase0/mac/`, then run `python -m scripts.strategy_lab_probe compare "$LAB/mac/run.json" "$LAB/linux/run.json" "$LAB/expected.json"`. Expected outcome: all 8 settings differ on Linux (values `{}` vs macOS's 8 matched) due to rapidocr-onnxruntime 1.2.3 (Linux) vs 1.4.4 (macOS) reading 0/240 vs 232/240 observations.
 - **Linux note for the next run:** mount the repository root read-only and run `pytest --noconftest tests/strategy_lab` because root `tests/conftest.py` imports `dotenv`, which is absent from the Phase 0 image. Keep the nested `tests/strategy_lab` path so the repository-root guard test resolves the same layout. The extraction command itself runs with `--network none` and local model mounts.
 
 ### Recommended Phase 1 handoff

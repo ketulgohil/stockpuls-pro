@@ -79,7 +79,7 @@ type SymbolSearchResult = { symbol: string; name?: string; exchange?: string };
 type AlertRule = { id: string; symbol: string; type: string; price?: number; upper?: number; rung?: boolean; paused?: boolean; expires?: string };
 type AlertDraft = {
   symbol: string; price: number; direction: string; upper?: number; period?: number; slow?: number;
-  expires?: string; sessionOnly?: boolean; rearm?: boolean; browser?: boolean;
+  expires?: string; sessionOnly?: boolean; rearm?: boolean; browser?: boolean; telegram?: boolean;
 };
 
 function subscribeBrowserConnection(listener: () => void) {
@@ -255,6 +255,7 @@ export function Chart() {
   const [showAlerts, setShowAlerts] = React.useState(false);
   const [monitorAlerts, setMonitorAlerts] = React.useState(false);
   const [showAlertAudit, setShowAlertAudit] = React.useState(false);
+  const [fullscreen, setFullscreen] = React.useState(false);
   const [symbolInput, setSymbolInput] = React.useState(formatStockSymbol(symbol));
   const [crosshair, setCrosshair] = React.useState<CrosshairInfo | null>(null);
   const drawingPointerStart = useRef<{ x: number; y: number } | null>(null);
@@ -383,6 +384,7 @@ export function Chart() {
       upper: rule.upper, period: rule.period ?? 14, slow_period: rule.slow ?? 21,
       expires: rule.expires || undefined, session_only: rule.sessionOnly ?? true,
       rearm: rule.rearm ?? false, browser_notifications: rule.browser ?? false,
+      telegram_delivery: rule.telegram ?? false,
     }),
     onSuccess: ({ rule }) => {
       queryClient.setQueryData<{ rules: AlertRule[] }>(['chart-alert-rules'], prior => ({
@@ -420,7 +422,7 @@ export function Chart() {
       }
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [monitorAlerts, replayIndex !== null]);
+  }, [monitorAlerts, replayIndex]);
   const alertAudit = useQuery({
     queryKey: ['chart-alert-audit'], enabled: showAlerts && showAlertAudit,
     queryFn: ({ signal }) => api.get<{ events: { event: string; id: string; symbol: string; time: string }[] }>('/alerts/rules/audit', { signal }),
@@ -850,7 +852,7 @@ export function Chart() {
       chart.removeSeries(comparison);
       chart.priceScale('left').applyOptions({ visible: false });
     };
-  }, [compareHistory.data, chartData, comparisonInstrument, instrument, compareSymbol, chartType, chartOptions, replaying, comparePane]);
+  }, [compareHistory.data, chartData, comparisonInstrument, instrument, compareSymbol, chartType, chartOptions, replaying, comparePane, palette.warning, palette.info]);
 
   React.useEffect(() => {
     const series = seriesRef.current;
@@ -1023,7 +1025,7 @@ export function Chart() {
     const rules = JSON.parse(alertLinesKey) as AlertRule[];
     const lines = rules.map(rule => series.createPriceLine({ price: rule.price!, color: palette.warning, lineWidth: 1, lineStyle: 2, title: `Alert ${rule.type}` }));
     return () => { if (seriesRef.current === series) lines.forEach(line => series.removePriceLine(line)); };
-  }, [alertLinesKey, chartType, chartOptions, replaying]);
+  }, [alertLinesKey, chartType, chartOptions, replaying, palette.warning]);
 
   const openPriceAlert = React.useCallback((price: number, ticker = symbol) => {
     if (replaying || saveAlert.isPending || !Number.isFinite(price) || price < 0) return;
@@ -1036,7 +1038,7 @@ export function Chart() {
     setDraft([]);
     setAlertDraft({ symbol: ticker, price: Number(price.toFixed(2)), direction: 'above' });
     setShowAlerts(true);
-  }, [replaying, saveAlert.isPending, saveAlert.reset, symbol]);
+  }, [replaying, saveAlert, symbol]);
 
   const dismissPriceMenu = React.useCallback(() => {
     setPriceMenu(null);
@@ -1088,7 +1090,7 @@ export function Chart() {
       price: draftPrice, color: palette.primary, lineWidth: 1, lineStyle: 3, title: 'Alert draft',
     });
     return () => { if (seriesRef.current === series) series.removePriceLine(line); };
-  }, [draftPrice, chartType, chartOptions, replaying]);
+  }, [draftPrice, chartType, chartOptions, replaying, palette.primary]);
 
   function openChartPriceMenu(rect: DOMRect, pointer?: { x: number; y: number }) {
     const series = seriesRef.current;
@@ -1379,6 +1381,13 @@ export function Chart() {
   };
 
   React.useEffect(() => {
+    const onChange = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    onChange();
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  React.useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('dialog:modal')) return;
       if (event.key === 'Escape') { setSelectedDrawingId(null); setMovingDrawingPoint(undefined); setActiveTool(null); setDraft([]); setAlertDraft(null); setPriceMenu(null); return; }
@@ -1563,7 +1572,7 @@ export function Chart() {
               setEventPanel({ scope, id: null });
             }}><Newspaper aria-hidden="true" /> Events</Button>
           <Button size="sm" variant="ghost" aria-expanded={showWatchlist} onClick={() => setShowWatchlist(!showWatchlist)}>Watchlist <ChevronDown /></Button>
-          <ChartToolButton label="Fullscreen" icon={<Maximize2 />} shortcut="F" onClick={handleFullscreen} />
+          <ChartToolButton label="Fullscreen" icon={<Maximize2 />} shortcut="F" aria-pressed={fullscreen} onClick={handleFullscreen} />
           <div role="group" aria-label="Workspace actions" className="flex items-center gap-1 border-l pl-1">
             <ChartToolButton label="Workspace tools" icon={<Settings2 />} aria-expanded={showWorkspaceTools}
               aria-controls="chart-workspace-controls" onClick={() => setShowWorkspaceTools(value => !value)} />
@@ -1748,6 +1757,7 @@ export function Chart() {
               if (permission === 'granted') setAlertDraft(previous => previous ? { ...previous, browser: true } : null);
               else setFeedback('Browser notifications were not enabled');
             }} /> Browser notification</label>}
+            <label><input type="checkbox" checked={alertDraft.telegram ?? false} onChange={event => setAlertDraft({ ...alertDraft, telegram: event.target.checked })} /> Telegram</label>
             <Button size="sm" type="submit" disabled={saveAlert.isPending || replaying || alertsNeedKey}>{saveAlert.isPending ? 'Saving alert…' : 'Save alert'}</Button>
             <Button size="sm" variant="ghost" type="button" onClick={() => setAlertDraft(null)}>Cancel</Button>
           </form>}

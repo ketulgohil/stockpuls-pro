@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { TableHeaderCell } from '@/components/ui/table';
 import { cn } from '@/components/ui/cn';
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useResearchSort<Key extends string>(key: Key, direction: 'asc' | 'desc' = 'asc') {
   const [sort, setSort] = useState({ key, direction });
 

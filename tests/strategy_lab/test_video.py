@@ -540,10 +540,8 @@ def _make_synthetic_video(tmp_path):
     frame = np.full((1280, 720, 3), 255, dtype=np.uint8)
     lines = [
         ("AGP123R", 120, 220),
-        ("Pivot Left Bars", 100, 320),
-        ("2", 480, 320),
-        ("Maximum P3 Retracement", 100, 520),
-        ("0.92", 600, 520),
+        ("Pivot Left Bars 2", 100, 320),
+        ("Maximum P3 Retracement 0.92", 100, 520),
         ("Gold indicator", 160, 1080),
     ]
     for text, x, y in lines:

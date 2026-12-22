@@ -7,7 +7,7 @@ Remaining work for the React chart in `frontend/` at `/chart`.
 ### Phase 6: Chart alerts
 
 - [x] Add browser notifications and show the browser permission outcome.
-- [ ] Connect Telegram through the authenticated server path.
+- [x] Connect Telegram through the authenticated server path.
 
 ### Phase 7 · Analysis overlays
 
@@ -20,7 +20,7 @@ Remaining work for the React chart in `frontend/` at `/chart`.
 
 ### Phase 9: Visual polish and accessibility
 
-- [ ] Add accessible labels and `aria-pressed` state updates for tool buttons.
+- [x] Add accessible labels and `aria-pressed` state updates for tool buttons.
 - [ ] Test rotation on a physical device.
 - [ ] Verify drawing and alert workflows on narrow touch screens.
 
@@ -28,7 +28,7 @@ Remaining work for the React chart in `frontend/` at `/chart`.
 
 ### V2: advanced analysis workspace
 
-- [ ] Add Telegram alert delivery.
+- [x] Add Telegram alert delivery.
 
 ### V3: replay and trading workflow
 

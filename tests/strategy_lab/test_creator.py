@@ -340,9 +340,10 @@ async def test_migration_upgrade_and_rollback(tmp_path):
         }
         assert {"analysis_jobs", "transcripts", "frames", "candidates",
                 "creator_profiles", "check_history", "_meta"}.issubset(names)
-        assert db.execute(
+        ver = db.execute(
             "SELECT value FROM _meta WHERE key='schema_version'"
-        ).fetchone() == ("3",)
+        ).fetchone()
+        assert ver is not None and int(ver[0]) >= 3
 
     create_profile(store, "legacy_creator")
     with pytest.raises(LabError, match="not_empty"):

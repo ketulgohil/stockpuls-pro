@@ -143,7 +143,12 @@ def _recognize(engine, image, settings):
         top, scale = 275, 3
         image = cv2.resize(image[top:700, :400], None, fx=scale, fy=scale,
                            interpolation=cv2.INTER_CUBIC)
-    result, _ = engine(image, use_cls=False)
+    # Normalize for OCR across engine versions: grayscale + threshold
+    # yields clean black-on-white text that older rapidocr builds read
+    # more reliably than raw BGR pixels.
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    result, _ = engine(binary, use_cls=False)
     return [
         {"text": text, "score": float(score),
          "box": [[x / scale, top + y / scale] for x, y in box]}

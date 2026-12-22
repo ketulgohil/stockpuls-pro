@@ -30,6 +30,32 @@ SCHEMA = (
 )
 
 BASE_TABLES = {"sources", "jobs", "evidence"}
+V3_TABLES = BASE_TABLES | {
+    "analysis_jobs",
+    "transcripts",
+    "frames",
+    "candidates",
+    "creator_profiles",
+    "check_history",
+    "_meta",
+}
+V4_TABLES = V3_TABLES | {
+    "custom_indicators",
+    "indicator_versions",
+    "indicator_signals",
+}
+V5_TABLES = V4_TABLES | {
+    "trading_strategies",
+    "strategy_versions",
+    "strategy_backtests",
+}
+V6_TABLES = V5_TABLES | {
+    "paper_accounts",
+    "paper_positions",
+    "paper_orders",
+    "stock_calls",
+    "stock_call_updates",
+}
 MIGRATION_TABLES = {
     "analysis_jobs",
     "transcripts",
@@ -37,6 +63,19 @@ MIGRATION_TABLES = {
     "candidates",
     "creator_profiles",
     "check_history",
+    "custom_indicators",
+    "indicator_versions",
+    "indicator_signals",
+    "trading_strategies",
+    "strategy_versions",
+    "strategy_backtests",
+    "paper_accounts",
+    "paper_positions",
+    "paper_orders",
+    "stock_calls",
+    "stock_call_updates",
+    "strategy_reports",
+    "strategy_activity_log",
     "_meta",
 }
 EXPECTED_TABLES = BASE_TABLES | MIGRATION_TABLES
@@ -59,8 +98,15 @@ def _migration_statements(sql_text: str):
 
 
 def _apply_migrations(db) -> None:
-    """Apply the v2 analysis and v3 creator migrations idempotently."""
-    for filename in ("002_analysis.sql", "003_creator.sql"):
+    """Apply the v2 analysis through v7 reporting migrations idempotently."""
+    for filename in (
+        "002_analysis.sql",
+        "003_creator.sql",
+        "004_indicators.sql",
+        "005_strategies.sql",
+        "006_paper_portfolios.sql",
+        "007_reports.sql",
+    ):
         file_path = MIGRATIONS_DIR / filename
         if not file_path.is_file():
             raise LabError("unsupported_schema")
@@ -163,7 +209,7 @@ class Store:
             raise LabError("unsupported_schema")
         if _base_table_sqls(db) != set(SCHEMA):
             raise LabError("unsafe_storage")
-        if tables == BASE_TABLES:
+        if tables in (BASE_TABLES, V3_TABLES, V4_TABLES, V5_TABLES, V6_TABLES):
             if not initialize:
                 raise LabError("unsupported_schema")
             _apply_migrations(db)
@@ -192,10 +238,20 @@ class Store:
             for table in (
                 "sources", "jobs", "evidence", "analysis_jobs", "transcripts",
                 "frames", "candidates", "creator_profiles", "check_history",
+                "custom_indicators", "indicator_versions", "indicator_signals",
+                "trading_strategies", "strategy_versions", "strategy_backtests",
+                "paper_accounts", "paper_positions", "paper_orders",
+                "stock_calls", "stock_call_updates",
+                "strategy_reports", "strategy_activity_log",
             ):
                 if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
                     raise LabError("not_empty")
             for table in (
+                "strategy_activity_log", "strategy_reports",
+                "stock_call_updates", "stock_calls",
+                "paper_orders", "paper_positions", "paper_accounts",
+                "strategy_backtests", "strategy_versions", "trading_strategies",
+                "indicator_signals", "indicator_versions", "custom_indicators",
                 "check_history", "creator_profiles", "candidates", "frames",
                 "transcripts", "analysis_jobs", "_meta", "evidence", "jobs", "sources",
             ):

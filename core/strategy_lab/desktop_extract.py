@@ -176,9 +176,14 @@ def _auto_register_assets(
                         "created": False,
                     }
         else:
-            # Generic indicator registration when OCR mentions an indicator name
+            # Generic indicator registration when OCR mentions an actual indicator name
+            _toolbar_noise = {"indicators", "indicators, metrics, and strategies", "indicator"}
             ind_hint = next(
-                (item["text"] for item in ocr_lines if "indicator" in item["text"].lower() or "macd" in item["text"].lower() or "ema" in item["text"].lower() or "trailing stop" in item["text"].lower()),
+                (
+                    item["text"] for item in ocr_lines
+                    if item["text"].strip().lower() not in _toolbar_noise
+                    and ("indicator" in item["text"].lower() or "macd" in item["text"].lower() or "ema" in item["text"].lower() or "trailing stop" in item["text"].lower())
+                ),
                 None,
             )
             if ind_hint:
@@ -261,6 +266,30 @@ def _build_auto_summary(artifacts_dir: Path, source_id: str = "", store_root: Op
             "key": "agp123r",
             "label": "AGP123R 1-2-3 Reversal Map (Approx)",
             "paper_trading_status": "Connected in Paper Auto-Trade (shadow mode by default)",
+        }
+    elif "bullish flag" in lower or "bull flag" in lower:
+        matched_strategy = {
+            "key": "bull_flag",
+            "label": "Bull flag",
+            "paper_trading_status": "Connected in Paper Auto-Trade",
+        }
+    elif "opening range" in lower or re.search(r"\borb\b", lower):
+        matched_strategy = {
+            "key": "orb",
+            "label": "Opening range breakout",
+            "paper_trading_status": "Connected in Paper Auto-Trade",
+        }
+    elif "20-day breakout" in lower or "20 day breakout" in lower or "20d breakout" in lower:
+        matched_strategy = {
+            "key": "breakout_20d",
+            "label": "20-session breakout",
+            "paper_trading_status": "Connected in Paper Auto-Trade",
+        }
+    elif "oversold" in lower:
+        matched_strategy = {
+            "key": "oversold_bounce",
+            "label": "Oversold bounce",
+            "paper_trading_status": "Connected in Paper Auto-Trade (shadow mode)",
         }
 
     from .analysis import classify_transcript

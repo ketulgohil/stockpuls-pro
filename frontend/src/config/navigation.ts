@@ -4,7 +4,6 @@ import {
   Briefcase,
   Activity,
   Search,
-  Zap,
   Layers,
   ArrowLeftRight,
   RotateCcw,

@@ -8,7 +8,7 @@ import '@/features/research/research.css';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { useState, useCallback, useMemo } from 'react';
 import { Search, Filter, Clock, X, Download, TrendingUp } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
+import { Card, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableRow, TableCell } from '@/components/ui/table';
@@ -225,7 +225,12 @@ export function Screener() {
   }, [filteredData]);
 
   const sorting = useResearchSort<keyof StockData>('symbol');
-  const sortedData = sorting.order(filteredData, (stock, key) => stock[key]);
+  const sortedData = sorting.order(filteredData, (stock, key) => {
+    const val = stock[key];
+    if (Array.isArray(val)) return val.join(',');
+    if (typeof val === 'boolean') return val ? 1 : 0;
+    return val;
+  });
 
   const handleFilterChange = useCallback((key: keyof FilterState, value: string) => {
     setFilters((prev) => ({ ...prev, [key]: value }));

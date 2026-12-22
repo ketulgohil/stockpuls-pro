@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -42,6 +43,9 @@ def trigger_desktop_extraction(
         return None
 
     out_dir = _extraction_dir(source_id, store_root)
+    artifacts_dir = out_dir / "output"
+    if artifacts_dir.exists():
+        shutil.rmtree(artifacts_dir, ignore_errors=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_name = _SAFE_NAME.sub("_", Path(filename or "video.mp4").name).lstrip(".") or "video.mp4"
     input_path = out_dir / safe_name
@@ -49,9 +53,9 @@ def trigger_desktop_extraction(
 
     log_path = out_dir / "extract.log"
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
-    with log_path.open("ab") as log_file:
+    with log_path.open("wb") as log_file:
         proc = subprocess.Popen(
-            [str(python_exe), str(PROBE_SCRIPT), "extract", str(input_path), str(out_dir / "output")],
+            [str(python_exe), str(PROBE_SCRIPT), "extract", str(input_path), str(artifacts_dir)],
             cwd=str(REPO_ROOT),
             env=env,
             stdout=log_file,

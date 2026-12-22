@@ -128,6 +128,7 @@ export function agp123rSignals(bars: ChartBar[]): Agp123rSignal[] {
   }
   let armed: ActiveStructure[] = [];
   const signals: Agp123rSignal[] = [];
+  const emittedKeys = new Set<string>();
 
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
@@ -191,9 +192,11 @@ export function agp123rSignals(bars: ChartBar[]): Agp123rSignal[] {
         if (st.direction === 'bullish') {
           if (bar.close < st.p3 - invBufAtr * barAtr) continue;
           if (bar.low <= st.p2 + pocketAtr * barAtr && bar.close > st.p2) {
+            const key = `${String(bar.time)}:bullish`;
             const stop = st.p3 - invBufAtr * barAtr;
             const risk = bar.close - stop;
-            if (risk > 0) {
+            if (risk > 0 && !emittedKeys.has(key)) {
+              emittedKeys.add(key);
               signals.push({ time: bar.time, direction: 'bullish', entry: bar.close, stop, target: bar.close + rr * risk });
             }
             continue;
@@ -201,9 +204,11 @@ export function agp123rSignals(bars: ChartBar[]): Agp123rSignal[] {
         } else {
           if (bar.close > st.p3 + invBufAtr * barAtr) continue;
           if (bar.high >= st.p2 - pocketAtr * barAtr && bar.close < st.p2) {
+            const key = `${String(bar.time)}:bearish`;
             const stop = st.p3 + invBufAtr * barAtr;
             const risk = stop - bar.close;
-            if (risk > 0) {
+            if (risk > 0 && !emittedKeys.has(key)) {
+              emittedKeys.add(key);
               signals.push({ time: bar.time, direction: 'bearish', entry: bar.close, stop, target: bar.close - rr * risk });
             }
             continue;

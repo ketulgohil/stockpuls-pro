@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { RefreshCw, ShieldAlert } from 'lucide-react';
 import { sentinelQueries, type SentinelAlert } from '@/api/sentinel';
+import { api } from '@/api/client';
+import { formatStockSymbol } from '@/lib/stockSymbol';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -17,7 +19,19 @@ const ROUTINE_NAMES: Record<string, string> = {
   POST_MARKET_WRAP: 'Post-market wrap',
 };
 
-function AlertCard({ alert, expanded = false }: { alert: SentinelAlert; expanded?: boolean }) {
+function AlertCard({
+  alert,
+  expanded = false,
+  setupTags = [],
+  videoWatch = false,
+  labels = {},
+}: {
+  alert: SentinelAlert;
+  expanded?: boolean;
+  setupTags?: string[];
+  videoWatch?: boolean;
+  labels?: Record<string, string>;
+}) {
   const findings = alert.findings ?? [];
   const severity = alert.severity === 'CRITICAL' || alert.severity === 'HIGH' ? 'destructive' : 'info';
   return <FeedEntry
@@ -27,8 +41,16 @@ function AlertCard({ alert, expanded = false }: { alert: SentinelAlert; expanded
       <span>Recorded <SentinelTime value={alert.created_at} /></span>
       {alert.market_data_session && <span>Latest daily candle <time dateTime={alert.market_data_session}>{alert.market_data_session}</time></span>}
     </>}
-    status={<><FeedStatus variant={severity}>{alert.severity}</FeedStatus>
-      <span>{findings.length} findings</span></>}
+    status={<>
+      <FeedStatus variant={severity}>{alert.severity}</FeedStatus>
+      <span>{findings.length} findings</span>
+      {videoWatch && <span className="rounded bg-primary/15 px-2 py-0.5 text-[11px] font-medium text-primary">Video</span>}
+      {setupTags.filter(t => t !== 'video_watch').slice(0, 2).map(tag => (
+        <span key={tag} className="rounded bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+          {labels[tag] ?? tag}
+        </span>
+      ))}
+    </>}
     actions={<>
       {!expanded && <Button asChild variant="outline" size="sm">
         <Link to={`/sentinel?investigation=${encodeURIComponent(alert.id)}`}>View findings</Link>
@@ -56,14 +78,43 @@ export function Sentinel() {
   const requestedAlert = params.get('investigation');
   const [activeTab, setActiveTab] = useState('alerts');
   const [symbolFilter, setSymbolFilter] = useState('');
+  const [severityFilter, setSeverityFilter] = useState<string>('ALL');
   const tab = requestedAlert ? 'findings' : activeTab;
   const feed = useQuery(sentinelQueries.feed());
   const config = useQuery(sentinelQueries.config());
   const digests = useQuery({ ...sentinelQueries.digests(), enabled: tab === 'routines' });
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{
+      labels: Record<string, string>;
+      stocks: Array<{ symbol: string; indicators: string[]; video_watch: boolean }>;
+    }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const eligibleMap = new Map(
+    (eligible.data?.stocks ?? []).map(item => [formatStockSymbol(item.symbol).toUpperCase(), item]),
+  );
+  const eligibleLabels = eligible.data?.labels ?? {};
 
   const alerts = feed.data?.alerts ?? [];
+  const infoFor = (sym: string) => eligibleMap.get(formatStockSymbol(sym).toUpperCase());
+  const highCriticalCount = alerts.filter(a => a.severity === 'CRITICAL' || a.severity === 'HIGH').length;
+  const overlapCount = alerts.filter(a => (infoFor(a.symbol)?.indicators.length ?? 0) > 0).length;
+  const videoCount = alerts.filter(a => infoFor(a.symbol)?.video_watch).length;
+  const severityCounts: Record<string, number> = {};
+  for (const a of alerts) {
+    severityCounts[a.severity] = (severityCounts[a.severity] ?? 0) + 1;
+  }
+
   const selected = requestedAlert ? alerts.find(alert => alert.id === requestedAlert) : alerts[0];
-  const visibleAlerts = alerts.filter(alert => alert.symbol.toUpperCase().includes(symbolFilter.trim().toUpperCase()));
+  const visibleAlerts = alerts.filter(alert => {
+    if (!alert.symbol.toUpperCase().includes(symbolFilter.trim().toUpperCase())) return false;
+    if (severityFilter === 'ELIGIBLE') return (infoFor(alert.symbol)?.indicators.length ?? 0) > 0;
+    if (severityFilter === 'VIDEO') return Boolean(infoFor(alert.symbol)?.video_watch);
+    if (severityFilter !== 'ALL' && alert.severity !== severityFilter) return false;
+    return true;
+  });
 
   function select(next: string) {
     setActiveTab(next);
@@ -85,9 +136,19 @@ export function Sentinel() {
   return (
     <div className="feed-workspace space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
-          <ShieldAlert className="h-6 w-6 text-info" aria-hidden="true" /> Sentinel AI Desk
-        </h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="flex items-center gap-2 text-2xl font-bold">
+            <ShieldAlert className="h-6 w-6 text-info" aria-hidden="true" /> Sentinel AI Desk
+          </h1>
+          {alerts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="rounded-full bg-muted px-2.5 py-0.5 font-medium text-foreground">Total {alerts.length}</span>
+              <span className="rounded-full bg-destructive/10 px-2.5 py-0.5 font-medium text-bearish">High/Crit {highCriticalCount}</span>
+              <span className="rounded-full bg-primary/10 px-2.5 py-0.5 font-medium text-primary">Setups {overlapCount}</span>
+              {videoCount > 0 && <span className="rounded-full bg-primary/15 px-2.5 py-0.5 font-medium text-primary">Video {videoCount}</span>}
+            </div>
+          )}
+        </div>
         <Button variant="outline" size="sm" onClick={refresh}
           disabled={config.isFetching || (tab === 'routines' ? digests.isFetching : feed.isFetching)}>
           <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh
@@ -111,18 +172,72 @@ export function Sentinel() {
         </p>}
         {tab !== 'routines' && feed.isPending && <p role="status" className="text-sm text-muted-foreground">Loading alerts…</p>}
         {tab === 'alerts' && <section id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts" className="space-y-3">
-          {alerts.length > 0 && <label className="flex max-w-xs flex-col gap-1 text-sm">
-            Filter by stock
-            <Input value={symbolFilter} onChange={event => setSymbolFilter(event.target.value)} />
-          </label>}
+          {alerts.length > 0 && (
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { key: 'ALL', label: `All (${alerts.length})` },
+                  ...['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
+                    .filter(s => (severityCounts[s] ?? 0) > 0)
+                    .map(s => ({ key: s, label: `${s} (${severityCounts[s]})` })),
+                  { key: 'ELIGIBLE', label: `With Setups (${overlapCount})` },
+                  ...(videoCount > 0 ? [{ key: 'VIDEO', label: `Video Watchlist (${videoCount})` }] : []),
+                ].map(chip => (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => setSeverityFilter(chip.key)}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                      severityFilter === chip.key
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-end gap-2">
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  Filter by stock
+                  <Input value={symbolFilter} placeholder="e.g. RELIANCE" onChange={event => setSymbolFilter(event.target.value)} className="h-8 w-44 text-xs" />
+                </label>
+                {(symbolFilter || severityFilter !== 'ALL') && (
+                  <Button size="sm" variant="ghost" onClick={() => { setSymbolFilter(''); setSeverityFilter('ALL'); }}>Clear</Button>
+                )}
+              </div>
+            </div>
+          )}
           {feed.data && !visibleAlerts.length && <p className="text-sm text-muted-foreground">
-            {alerts.length ? 'No alerts match that symbol.' : 'No Sentinel alerts recorded.'}
+            {alerts.length ? 'No alerts match the selected filters.' : 'No Sentinel alerts recorded.'}
           </p>}
-          {visibleAlerts.map(alert => <AlertCard key={alert.id} alert={alert} />)}
+          {visibleAlerts.map(alert => {
+            const info = infoFor(alert.symbol);
+            return (
+              <AlertCard
+                key={alert.id}
+                alert={alert}
+                setupTags={info?.indicators ?? []}
+                videoWatch={Boolean(info?.video_watch)}
+                labels={eligibleLabels}
+              />
+            );
+          })}
         </section>}
 
         {tab === 'findings' && <section id="panel-findings" role="tabpanel" aria-labelledby="tab-findings" className="space-y-3">
-          {selected ? <AlertCard alert={selected} expanded /> : feed.data && <p className="text-sm text-muted-foreground">
+          {selected ? (() => {
+            const info = infoFor(selected.symbol);
+            return (
+              <AlertCard
+                alert={selected}
+                expanded
+                setupTags={info?.indicators ?? []}
+                videoWatch={Boolean(info?.video_watch)}
+                labels={eligibleLabels}
+              />
+            );
+          })() : feed.data && <p className="text-sm text-muted-foreground">
             {requestedAlert ? 'This alert is no longer in the saved feed.' : 'No desk findings available.'}
           </p>}
           {requestedAlert && <Button variant="outline" size="sm" onClick={() => select('alerts')}>Back to alert feed</Button>}

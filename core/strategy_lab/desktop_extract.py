@@ -86,11 +86,140 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _build_auto_summary(artifacts_dir: Path) -> Optional[Dict[str, Any]]:
+VIDEO_WATCHLIST_PATH = REPO_ROOT / "data" / "video_watchlist.json"
+_STOP_WORDS = {"ON", "IN", "AT", "IT", "IS", "BE", "OR", "BY", "TO", "UP", "NO", "AS", "OF", "ALL", "ARE", "FOR", "NEW", "TOP", "MAX", "MIN", "ONE", "TWO", "DAY", "END", "SET", "LOW", "HIGH", "YES", "NOT", "AND", "THE", "OUT", "NOW", "HOW", "GET", "RUN", "BUY", "SELL"}
+
+
+def _extract_mentioned_nse_stocks(text: str) -> list[str]:
+    """Match uppercase NSE tickers from ALL_SYMBOLS mentioned in OCR/transcript text."""
+    try:
+        from core.data_fetcher import ALL_SYMBOLS
+    except Exception:
+        return []
+    known = {
+        sym.upper().replace(".NS", "").replace(".BO", "").strip()
+        for sym in ALL_SYMBOLS
+    }
+    tokens = set(re.findall(r"\b[A-Z][A-Z0-9&\-]{2,19}\b", text))
+    found = sorted(t for t in tokens if t in known and t not in _STOP_WORDS)
+    return found[:25]
+
+
+def _append_video_watchlist(source_id: str, symbols: list[str]) -> None:
+    """Persist mentioned NSE stocks so paper_trial watches and reviews them next session."""
+    if not symbols:
+        return
+    try:
+        existing = _read_json(VIDEO_WATCHLIST_PATH)
+        if not isinstance(existing, dict):
+            existing = {"symbols": {}, "updated_at": None}
+        by_symbol = existing.setdefault("symbols", {})
+        now_iso = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+        for sym in symbols:
+            by_symbol[sym] = {
+                "symbol": sym,
+                "source_id": source_id,
+                "added_at": now_iso,
+            }
+        existing["updated_at"] = now_iso
+        VIDEO_WATCHLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        VIDEO_WATCHLIST_PATH.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _auto_register_assets(
+    source_id: str,
+    store_root: Path,
+    ocr_lines: list[dict],
+    combined_text: str,
+    matched_strategy: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Auto-register detected strategies and indicators into Strategy Lab SQLite store."""
+    registered_strategy = None
+    registered_indicator = None
+    lower = combined_text.lower()
+    try:
+        from . import Store
+        from .indicators import create_indicator, seed_agp123r
+        from .media import LabError
+        from .strategies import create_strategy
+
+        store = Store(store_root)
+        if matched_strategy and matched_strategy["key"] == "agp123r":
+            seeded = seed_agp123r(store)
+            registered_indicator = {
+                "slug": seeded["indicator"]["slug"],
+                "name": seeded["indicator"]["name"],
+                "chart_kind": "AGP123R 1-2-3",
+                "created": bool(seeded.get("created")),
+            }
+            try:
+                strat = create_strategy(
+                    store,
+                    slug="agp123r-reversal-approx",
+                    name="AGP123R 1-2-3 Reversal Strategy (Approx)",
+                    description=f"Auto-registered from video source {source_id}.",
+                    timeframe="5m",
+                    fidelity="approximate",
+                )
+                registered_strategy = {"slug": strat["slug"], "name": strat["name"], "created": True}
+            except LabError as exc:
+                if exc.code == "duplicate_strategy":
+                    registered_strategy = {
+                        "slug": "agp123r-reversal-approx",
+                        "name": "AGP123R 1-2-3 Reversal Strategy (Approx)",
+                        "created": False,
+                    }
+        else:
+            # Generic indicator registration when OCR mentions an indicator name
+            ind_hint = next(
+                (item["text"] for item in ocr_lines if "indicator" in item["text"].lower() or "macd" in item["text"].lower() or "ema" in item["text"].lower() or "trailing stop" in item["text"].lower()),
+                None,
+            )
+            if ind_hint:
+                slug = re.sub(r"[^a-z0-9]+", "-", ind_hint.lower()).strip("-")[:48] or f"ind-{source_id[:8]}"
+                try:
+                    ind = create_indicator(
+                        store,
+                        slug=slug,
+                        name=ind_hint[:80],
+                        fidelity="approximate",
+                        status="draft",
+                        description=f"Auto-detected from video source {source_id}.",
+                    )
+                    registered_indicator = {"slug": ind["slug"], "name": ind["name"], "chart_kind": None, "created": True}
+                except LabError as exc:
+                    if exc.code == "duplicate_indicator":
+                        registered_indicator = {"slug": slug, "name": ind_hint[:80], "chart_kind": None, "created": False}
+
+            if any(kw in lower for kw in ("strategy", "breakout", "reversal", "pullback", "retest", "scalp", "swing")):
+                slug = f"video-strategy-{source_id[:8]}"
+                try:
+                    strat = create_strategy(
+                        store,
+                        slug=slug,
+                        name=f"Video Strategy ({source_id[:8]})",
+                        description=f"Auto-registered from video source {source_id}.",
+                        fidelity="approximate",
+                    )
+                    registered_strategy = {"slug": strat["slug"], "name": strat["name"], "created": True}
+                except LabError as exc:
+                    if exc.code == "duplicate_strategy":
+                        registered_strategy = {"slug": slug, "name": f"Video Strategy ({source_id[:8]})", "created": False}
+    except Exception:
+        pass
+    return {
+        "registered_strategy": registered_strategy,
+        "registered_indicator": registered_indicator,
+    }
+
+
+def _build_auto_summary(artifacts_dir: Path, source_id: str = "", store_root: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     """Auto-classify completed extraction artifacts and cache summary.json."""
     summary_path = artifacts_dir / "summary.json"
     cached = _read_json(summary_path)
-    if isinstance(cached, dict):
+    if isinstance(cached, dict) and "mentioned_stocks" in cached and "registered_strategy" in cached:
         return cached
 
     transcript_data = _read_json(artifacts_dir / "transcript.json")
@@ -133,6 +262,14 @@ def _build_auto_summary(artifacts_dir: Path) -> Optional[Dict[str, Any]]:
     from .analysis import classify_transcript
 
     classification = classify_transcript(combined_text, {})
+    mentioned_stocks = _extract_mentioned_nse_stocks(combined_text)
+    if source_id and mentioned_stocks:
+        _append_video_watchlist(source_id, mentioned_stocks)
+    registered = (
+        _auto_register_assets(source_id, store_root, ocr_lines, combined_text, matched_strategy)
+        if source_id and store_root
+        else {"registered_strategy": None, "registered_indicator": None}
+    )
     summary: Dict[str, Any] = {
         "auto_generated": True,
         "language": (transcript_data or {}).get("language"),
@@ -147,6 +284,9 @@ def _build_auto_summary(artifacts_dir: Path) -> Optional[Dict[str, Any]]:
         "target": classification.get("target"),
         "confidence": classification.get("confidence"),
         "matched_strategy": matched_strategy,
+        "registered_strategy": registered["registered_strategy"],
+        "registered_indicator": registered["registered_indicator"],
+        "mentioned_stocks": mentioned_stocks,
         "uncertainties": (transcript_data or {}).get("uncertainties") or [],
     }
     try:
@@ -234,7 +374,7 @@ def get_extraction_status(source_id: str, store_root: Path) -> Dict[str, Any]:
             payload["device"] = run_data.get("device")
         except (OSError, ValueError):
             pass
-        summary = _build_auto_summary(artifacts_dir)
+        summary = _build_auto_summary(artifacts_dir, source_id=source_id, store_root=store_root)
         if summary:
             payload["summary"] = summary
     return payload

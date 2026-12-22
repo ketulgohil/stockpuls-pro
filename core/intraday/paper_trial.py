@@ -43,6 +43,18 @@ DEFAULT_STRATEGY_MODES = {
 STRATEGY_MODES = ("shadow", "live")
 
 
+def _load_video_watchlist():
+    """Return set of NSE symbols mentioned in Strategy Lab videos for next-day review."""
+    path = Path("data/video_watchlist.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("symbols"), dict):
+            return {sym.upper().removesuffix(".NS") for sym in data["symbols"]}
+    except (OSError, ValueError):
+        pass
+    return set()
+
+
 def _volume_ratio(bars):
     """Latest completed bar volume divided by recent average (up to 20 bars)."""
     if not bars:
@@ -367,6 +379,7 @@ class PaperTrialDesk(PaperTradingDesk):
             if row.get("session_date") == expected
         }
 
+        video_watchlist = _load_video_watchlist()
         for symbol in tape.quotes:
             bars = tape.get_5m_candles(symbol)
             if not bars or now - datetime.fromisoformat(bars[-1]["timestamp"]) >= 2 * BAR:
@@ -374,17 +387,18 @@ class PaperTrialDesk(PaperTradingDesk):
             if len(bars) >= 20 or tape.get_opening_range(symbol):
                 available = True
             vol_ratio = _volume_ratio(bars)
+            is_video_watch = 1 if symbol in video_watchlist else 0
             breakout = orb.scan(symbol, engine=tape)
             signal = confluence.evaluate(symbol, engine=tape)
             agp_signal = _evaluate_agp123r_bullish_retest(bars)
             if signal and signal["qualified"]:
                 signal["bar_time"] = bars[-1]["timestamp"]
-                candidates.append((signal["confluence_score"], vol_ratio, symbol, "confluence", "Confluence", signal))
+                candidates.append((signal["confluence_score"], is_video_watch, vol_ratio, symbol, "confluence", "Confluence", signal))
             if breakout:
                 breakout["bar_time"] = bars[-1]["timestamp"]
-                candidates.append((0, vol_ratio, symbol, "orb", "Opening range breakout", breakout))
+                candidates.append((0, is_video_watch, vol_ratio, symbol, "orb", "Opening range breakout", breakout))
             if agp_signal:
-                candidates.append((0, vol_ratio, symbol, "agp123r", STRATEGY_LABELS["agp123r"], agp_signal))
+                candidates.append((0, is_video_watch, vol_ratio, symbol, "agp123r", STRATEGY_LABELS["agp123r"], agp_signal))
 
             record = watchlist.get(symbol)
             if record is None:
@@ -403,14 +417,14 @@ class PaperTrialDesk(PaperTradingDesk):
                 self.last_confirmation_bar[key] = bar["timestamp"]
                 confirmation = adapter.confirm(record, bar)
                 if confirmation:
-                    candidates.append((0, vol_ratio, symbol, adapter.tag, adapter.label, confirmation))
+                    candidates.append((0, is_video_watch, vol_ratio, symbol, adapter.tag, adapter.label, confirmation))
 
         self.status = "scanning" if available else "warming_up"
         entries = [p for p in self.positions if (p.get("session_day") or p["created_at"][:10]) == today]
         seen = {p["symbol"] for p in self.positions if p["status"] == "OPEN"} | {p["symbol"] for p in entries}
         open_count = sum(p["status"] == "OPEN" for p in self.positions)
-        for score, vol_ratio, symbol, strategy, source, signal in sorted(
-            candidates, key=lambda row: (-row[0], -row[1], row[2])
+        for score, is_video_watch, vol_ratio, symbol, strategy, source, signal in sorted(
+            candidates, key=lambda row: (-row[0], -row[1], -row[2], row[3])
         ):
             price = tape.quotes[symbol]["last_price"]
             stop = signal.get("stop_loss") or signal.get("invalidation_sl") or price * 0.98
@@ -459,6 +473,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 "strategy_version": signal.get("strategy_version"),
                 "fill_id": position["id"] if approved else None,
                 "signal_evidence": signal.get("evidence"),
+                "video_watch": bool(is_video_watch),
             })
 
         for record in watch_only:

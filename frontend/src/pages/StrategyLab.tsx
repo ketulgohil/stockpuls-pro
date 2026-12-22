@@ -40,6 +40,18 @@ interface ExtractionSummary {
     label: string;
     paper_trading_status: string;
   } | null;
+  registered_strategy?: {
+    slug: string;
+    name: string;
+    created: boolean;
+  } | null;
+  registered_indicator?: {
+    slug: string;
+    name: string;
+    chart_kind: string | null;
+    created: boolean;
+  } | null;
+  mentioned_stocks?: string[];
   uncertainties?: string[];
 }
 
@@ -423,6 +435,29 @@ export default function StrategyLab() {
                                   <p className="text-muted-foreground">
                                     {ext.summary.matched_strategy.label} — {ext.summary.matched_strategy.paper_trading_status}
                                   </p>
+                                )}
+                                {ext.summary.registered_strategy && (
+                                  <p className="text-muted-foreground">
+                                    <span className="font-medium text-foreground">Strategy saved:</span> {ext.summary.registered_strategy.name} (<code>{ext.summary.registered_strategy.slug}</code>)
+                                  </p>
+                                )}
+                                {ext.summary.registered_indicator && (
+                                  <p className="text-muted-foreground">
+                                    <span className="font-medium text-foreground">Indicator saved:</span> {ext.summary.registered_indicator.name}
+                                    {ext.summary.registered_indicator.chart_kind && (
+                                      <> · Selectable on Chart as <span className="font-medium text-primary">{ext.summary.registered_indicator.chart_kind}</span></>
+                                    )}
+                                  </p>
+                                )}
+                                {ext.summary.mentioned_stocks && ext.summary.mentioned_stocks.length > 0 && (
+                                  <div className="space-y-1">
+                                    <p className="font-medium">Next-day watchlist (Paper Auto-Trade)</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {ext.summary.mentioned_stocks.map(sym => (
+                                        <span key={sym} className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-primary">{sym}</span>
+                                      ))}
+                                    </div>
+                                  </div>
                                 )}
                                 {ext.summary.labels.length > 0 && (
                                   <p className="text-muted-foreground">

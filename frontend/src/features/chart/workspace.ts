@@ -29,6 +29,7 @@ export interface ChartBar {
 export const INDICATOR_KINDS = [
   'VWAP', 'RSI', 'EMA', 'MACD', 'Supertrend', 'Volume', 'Bands', 'ATR', 'ADX',
   'Pivot Points', 'Fibonacci Retracement', 'Open Interest', 'Volume Profile', 'Stochastic RSI', 'Ichimoku Cloud', 'SMA',
+  'AGP123R 1-2-3',
 ] as const;
 export type IndicatorKind = typeof INDICATOR_KINDS[number];
 export interface Indicator {

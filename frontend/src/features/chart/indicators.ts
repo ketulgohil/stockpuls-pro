@@ -31,6 +31,7 @@ export function indicatorLabels(indicator: Indicator): string[] {
     case 'Fibonacci Retracement': return fibRatios.map(ratio => `Fib ${(ratio * 100).toFixed(1)}%`);
     case 'Stochastic RSI': return ['Stoch RSI %K', 'Stoch RSI %D'];
     case 'Ichimoku Cloud': return ['Conversion', 'Base', 'Span A', 'Span B', 'Lagging'];
+    case 'AGP123R 1-2-3': return ['P1 Invalidation', 'P2 Break Level', 'P3 Hold'];
     default: return [configurableIndicators.has(indicator.kind) ? `${indicator.kind} ${indicator.period}` : indicator.kind];
   }
 }
@@ -189,6 +190,55 @@ export function indicatorData(bars: ChartBar[], indicator: Indicator): Point[][]
       points(bars.map((_, i) => spanA[i - 26])),
       points(bars.map((_, i) => spanB[i - 26])),
       points(bars.map((_, i) => closes[i + 26]))];
+  }
+  if (kind === 'AGP123R 1-2-3') {
+    const left = 2;
+    const right = 2;
+    const trueRange = bars.map((bar, i) => i
+      ? Math.max(bar.high - bar.low, Math.abs(bar.high - closes[i - 1]), Math.abs(bar.low - closes[i - 1]))
+      : bar.high - bar.low);
+    const atr = wilder(trueRange, 14);
+    const pivots: Array<{ kind: 'high' | 'low'; price: number }> = [];
+    const p1Line: number[] = Array(bars.length).fill(NaN);
+    const p2Line: number[] = Array(bars.length).fill(NaN);
+    const p3Line: number[] = Array(bars.length).fill(NaN);
+    let curP1 = NaN;
+    let curP2 = NaN;
+    let curP3 = NaN;
+    for (let i = 0; i < bars.length; i++) {
+      const c = i - right;
+      if (c >= left && c + right < bars.length) {
+        const hi = bars[c].high;
+        const lo = bars[c].low;
+        let isHigh = true;
+        let isLow = true;
+        for (let j = c - left; j <= c + right; j++) {
+          if (j === c) continue;
+          if (bars[j].high >= hi) isHigh = false;
+          if (bars[j].low <= lo) isLow = false;
+        }
+        if (isHigh) pivots.push({ kind: 'high', price: hi });
+        if (isLow) pivots.push({ kind: 'low', price: lo });
+        if (pivots.length >= 3 && Number.isFinite(atr[i]) && atr[i] > 0) {
+          const [a, b, d] = pivots.slice(-3);
+          const leg = Math.abs(b.price - a.price);
+          const bullish = a.kind === 'low' && b.kind === 'high' && d.kind === 'low' && d.price > a.price && d.price < b.price;
+          const bearish = a.kind === 'high' && b.kind === 'low' && d.kind === 'high' && d.price < a.price && d.price > b.price;
+          if ((bullish || bearish) && leg >= 0.65 * atr[i]) {
+            const ret = Math.abs(b.price - d.price) / leg;
+            if (ret >= 0.10 && ret <= 0.90) {
+              curP1 = a.price;
+              curP2 = b.price;
+              curP3 = d.price;
+            }
+          }
+        }
+      }
+      p1Line[i] = curP1;
+      p2Line[i] = curP2;
+      p3Line[i] = curP3;
+    }
+    return [points(p1Line), points(p2Line), points(p3Line)];
   }
   if (kind === 'ATR' || kind === 'ADX' || kind === 'Supertrend') {
     const trueRange = bars.map((bar, i) => i

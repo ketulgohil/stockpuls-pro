@@ -574,6 +574,7 @@ export function Chart() {
     'Pivot Points': palette.info, 'Fibonacci Retracement': palette.warning,
     'Open Interest': palette.info, 'Volume Profile': palette.primary,
     'Stochastic RSI': palette.rising, 'Ichimoku Cloud': palette.info,
+    'AGP123R 1-2-3': palette.primary,
   };
   const chartOptions = useMemo<DeepPartial<ChartOptions>>(() => {
     return {
@@ -845,7 +846,7 @@ export function Chart() {
       studySeries.forEach((points, index) => {
         const options = { color: indicator.color, priceScaleId: pane ? indicator.id : 'right', priceLineVisible: false, lastValueVisible: false };
         const series = indicator.kind === 'Volume' ? chart.addHistogramSeries(options) : chart.addLineSeries({ ...options, lineWidth: 1, lineStyle: index ? 2 : 0,
-          lineType: indicator.kind === 'Pivot Points' || indicator.kind === 'Fibonacci Retracement' ? 1 : 0,
+          lineType: indicator.kind === 'Pivot Points' || indicator.kind === 'Fibonacci Retracement' || indicator.kind === 'AGP123R 1-2-3' ? 1 : 0,
         });
         series.setData(indicator.kind === 'Volume' ? points.map((point, barIndex) => ({
           ...point, color: `${chartData[barIndex].close >= chartData[barIndex].open ? palette.rising : palette.falling}CC`,

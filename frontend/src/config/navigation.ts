@@ -18,7 +18,6 @@ import {
   BookOpen,
   Bookmark,
   Wrench,
-  Wallet,
 } from 'lucide-react';
 
 export interface NavItem {
@@ -177,13 +176,6 @@ export const NAV_ITEMS: NavItem[] = [
     label: 'IPO Tracker',
     path: '/ipo',
     icon: Rocket,
-    category: 'assets',
-  },
-  {
-    id: 'invest',
-    label: 'Wealth & Invest',
-    path: '/invest',
-    icon: Wallet,
     category: 'assets',
   },
 ];

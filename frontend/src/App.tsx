@@ -47,7 +47,6 @@ const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
   'ai-analysis': () => import('@/pages/AIAnalysis'),
   ipo: () => import('@/pages/IPO'),
   tools: () => import('@/pages/Tools'),
-  invest: () => import('@/pages/Invest'),
 };
 
 // Create lazy components for non-eager pages

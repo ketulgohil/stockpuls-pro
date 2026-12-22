@@ -48,10 +48,12 @@ def trigger_desktop_extraction(
     input_path.write_bytes(data)
 
     log_path = out_dir / "extract.log"
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
     with log_path.open("ab") as log_file:
         proc = subprocess.Popen(
             [str(python_exe), str(PROBE_SCRIPT), "extract", str(input_path), str(out_dir / "output")],
             cwd=str(REPO_ROOT),
+            env=env,
             stdout=log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -63,9 +65,18 @@ def trigger_desktop_extraction(
 def _is_pid_running(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.is_file():
+        try:
+            # State 'Z' means zombie (already exited, waiting to be reaped).
+            state = stat_path.read_text(encoding="utf-8").split(") ", 1)[1][0]
+            if state == "Z":
+                return False
+        except (OSError, IndexError):
+            pass
+    return True
 
 
 def get_extraction_status(source_id: str, store_root: Path) -> Dict[str, Any]:

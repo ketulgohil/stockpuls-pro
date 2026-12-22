@@ -18,9 +18,6 @@ import {
   BookOpen,
   Bookmark,
   Wrench,
-  Coins,
-  Building2,
-  FileSpreadsheet,
   Wallet,
 } from 'lucide-react';
 
@@ -180,27 +177,6 @@ export const NAV_ITEMS: NavItem[] = [
     label: 'IPO Tracker',
     path: '/ipo',
     icon: Rocket,
-    category: 'assets',
-  },
-  {
-    id: 'gold',
-    label: 'Commodities & Gold',
-    path: '/gold',
-    icon: Coins,
-    category: 'assets',
-  },
-  {
-    id: 'mutual-funds',
-    label: 'Mutual Funds',
-    path: '/mutual-funds',
-    icon: Building2,
-    category: 'assets',
-  },
-  {
-    id: 'results',
-    label: 'Quarterly Results',
-    path: '/results',
-    icon: FileSpreadsheet,
     category: 'assets',
   },
   {

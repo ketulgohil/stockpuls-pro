@@ -248,7 +248,8 @@ export function Screener() {
                 placeholder="Search symbol…"
                 value={filters.symbol}
                 onChange={(e) => handleFilterChange('symbol', e.target.value)}
-                className="input-base pl-9"
+                className="input-base"
+                style={{ paddingLeft: '2.25rem' }}
                 aria-label="Search by symbol"
               />
             </div>

@@ -1,6 +1,7 @@
 """Offline manual input validation. No user-controlled paths reach FFmpeg."""
 
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -48,13 +49,24 @@ def container(filename: str, data: bytes) -> str:
     raise LabError("invalid_video")
 
 
-def decode(fmt: str, data: bytes, root: Path) -> None:
-    import imageio_ffmpeg
+def get_ffmpeg_exe() -> str:
+    """Return an available ffmpeg executable (imageio_ffmpeg or system PATH)."""
+    try:
+        import imageio_ffmpeg
 
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:
+        exe = shutil.which("ffmpeg")
+        if exe:
+            return exe
+        raise FileNotFoundError("No ffmpeg executable available")
+
+
+def decode(fmt: str, data: bytes, root: Path) -> None:
     # stdin is a seekable, unlinked file, so moov-at-end clips work without
     # granting the decoder access to the file or network protocols.
     cmd = [
-        imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-xerror",
+        get_ffmpeg_exe(), "-nostdin", "-v", "error", "-xerror",
         "-abort_on", "empty_output", "-max_alloc", "134217728",
         "-protocol_whitelist", "fd", "-f", fmt, "-threads", "1", "-max_pixels", "16777216",
     ]

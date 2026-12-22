@@ -177,7 +177,7 @@ def analyze_video_ffmpeg(video_path: Path, root: Path) -> Tuple[Optional[Dict], 
         return None, e.code
 
     # Use FFmpeg to extract one frame
-    ffmpeg_exe = media.imageio_ffmpeg.get_ffmpeg_exe()
+    ffmpeg_exe = media.get_ffmpeg_exe()
     cmd = [
         ffmpeg_exe, "-nostdin", "-v", "error", "-xerror",
         "-abort_on", "empty_output", "-max_alloc", "134217728",

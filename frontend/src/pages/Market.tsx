@@ -174,9 +174,9 @@ export function Market() {
           <span className="font-medium text-bearish">Declines {decCount} ({decPct.toFixed(0)}%)</span>
           <span className="text-muted-foreground">A/D {advanceDecline}</span>
           <div className="h-2 min-w-[140px] flex-1 overflow-hidden rounded-full bg-muted flex">
-            <div className="bg-success transition-all" style={{ width: `${advPct}%` }} />
-            <div className="bg-muted-foreground/30 transition-all" style={{ width: `${unchPct}%` }} />
-            <div className="bg-destructive transition-all" style={{ width: `${decPct}%` }} />
+            <div className="transition-all" style={{ width: `${advPct}%`, backgroundColor: '#22c55e' }} />
+            <div className="bg-muted-foreground/40 transition-all" style={{ width: `${unchPct}%` }} />
+            <div className="transition-all" style={{ width: `${decPct}%`, backgroundColor: '#ef4444' }} />
           </div>
           {breadthData.session_date && <span className="text-muted-foreground">Session {breadthData.session_date}</span>}
         </div>
@@ -188,25 +188,37 @@ export function Market() {
           {/* Top Row: Key Indices Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
             {indices.slice(0, 4).map((index) => (
-              <Card key={index.symbol} className="hover:shadow-2 transition-shadow">
+              <Card
+                key={index.symbol}
+                className="cursor-pointer hover:shadow-2 hover:border-primary/40 transition-all"
+                onClick={() => navigate(`/chart?symbol=${encodeURIComponent(index.name)}`)}
+              >
                 <CardBody className="p-4">
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-muted-foreground truncate">{index.name}</p>
-                      <h3 className="text-lg font-bold font-mono text-foreground mt-0.5">{formatStockSymbol(index.symbol)}</h3>
-                      <p className="text-xl font-bold font-mono mt-1">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-semibold text-foreground truncate">{index.name}</h3>
+                        <Badge
+                          variant={index.signal === 'BULLISH' ? 'success' : index.signal === 'BEARISH' ? 'destructive' : 'warning'}
+                          size="sm"
+                          dot
+                        >
+                          {index.signal}
+                        </Badge>
+                      </div>
+                      <p className="text-2xl font-bold font-mono mt-1.5 tabular-nums">
                         ₹{index.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </p>
                     </div>
-                    <div className="text-right">
+                    <div className="text-right shrink-0">
                       <p className={cn(
-                        'text-sm font-semibold font-mono',
+                        'text-sm font-semibold font-mono tabular-nums',
                         index.changePct >= 0 ? 'text-bullish' : 'text-bearish'
                       )}>
                         {index.changePct >= 0 ? '+' : ''}{index.changePct.toFixed(2)}%
                       </p>
                       <p className={cn(
-                        'text-xs font-mono mt-0.5',
+                        'text-xs font-mono mt-0.5 tabular-nums',
                         index.change >= 0 ? 'text-bullish' : 'text-bearish'
                       )}>
                         {formatResearchPriceChange(index.change)}
@@ -214,16 +226,9 @@ export function Market() {
                     </div>
                   </div>
 
-                  <div className="mt-3 pt-3 border-t border-border/50 flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">High: {formatQuotePrice(index.high)}</span>
-                    <Badge
-                      variant={index.signal === 'BULLISH' ? 'success' : index.signal === 'BEARISH' ? 'destructive' : 'warning'}
-                      size="sm"
-                      dot
-                    >
-                      {index.signal}
-                    </Badge>
-                    <span className="text-muted-foreground">Low: {formatQuotePrice(index.low)}</span>
+                  <div className="mt-3 pt-2.5 border-t border-border/50 flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-muted-foreground">H <span className="text-foreground">{formatQuotePrice(index.high)}</span></span>
+                    <span className="text-muted-foreground">L <span className="text-foreground">{formatQuotePrice(index.low)}</span></span>
                   </div>
                 </CardBody>
               </Card>
@@ -329,9 +334,9 @@ export function Market() {
                 </CardHeader>
                 <CardBody className="space-y-3 p-4">
                   <div className="h-4 w-full overflow-hidden rounded-full bg-muted flex">
-                    <div className="bg-success transition-all" style={{ width: `${advPct}%` }} />
-                    <div className="bg-muted-foreground/30 transition-all" style={{ width: `${unchPct}%` }} />
-                    <div className="bg-destructive transition-all" style={{ width: `${decPct}%` }} />
+                    <div className="transition-all" style={{ width: `${advPct}%`, backgroundColor: '#22c55e' }} />
+                    <div className="bg-muted-foreground/40 transition-all" style={{ width: `${unchPct}%` }} />
+                    <div className="transition-all" style={{ width: `${decPct}%`, backgroundColor: '#ef4444' }} />
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-center text-xs">
                     <div className="rounded bg-success/10 p-2">

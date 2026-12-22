@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { api } from '@/api/client';
 import { queries } from '@/api/endpoints';
 import { formatStockSymbol } from '@/lib/stockSymbol';
@@ -10,8 +11,9 @@ import { formatQuoteChange, formatQuotePrice, MARKET_INDEX_LABELS, useLiveQuotes
 import * as React from 'react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableRow, TableHeaderCell, TableCell } from '@/components/ui/table';
-import { Activity, TrendingUp, TrendingDown, DollarSign, ArrowUpRight, PieChart, BarChart2, Gauge } from 'lucide-react';
+import { Activity, TrendingUp, TrendingDown, DollarSign, ArrowUpRight, PieChart, BarChart2, Gauge, RefreshCw } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 
 interface MarketBreadth {
@@ -44,6 +46,7 @@ function formatFlow(value: number | undefined) {
 }
 
 export function Market() {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = React.useState<'indices' | 'breadth' | 'sectors' | 'flows'>('indices');
 
   const sectors = useQuery({
@@ -54,8 +57,7 @@ export function Market() {
   const breadth = useQuery({
     queryKey: ['market', 'breadth'],
     queryFn: ({ signal }) => api.get<MarketBreadth>('/market/breadth', { signal }),
-    enabled: activeTab === 'breadth',
-    refetchInterval: activeTab === 'breadth' ? 60_000 : false,
+    refetchInterval: 60_000,
     retry: false,
   });
   const flows = useQuery({
@@ -98,6 +100,27 @@ export function Market() {
   const advanceDecline = breadthData?.advances != null && breadthData.declines
     ? (breadthData.advances / breadthData.declines).toFixed(2)
     : '—';
+  const advCount = breadthData?.advances ?? 0;
+  const decCount = breadthData?.declines ?? 0;
+  const unchCount = breadthData?.unchanged ?? 0;
+  const totalBreadth = Math.max(1, advCount + decCount + unchCount);
+  const advPct = breadthData?.advances != null ? (advCount / totalBreadth) * 100 : 0;
+  const decPct = breadthData?.declines != null ? (decCount / totalBreadth) * 100 : 0;
+  const unchPct = Math.max(0, 100 - advPct - decPct);
+  const mood = breadthData?.advances == null || breadthData?.declines == null
+    ? null
+    : advPct >= 58
+      ? { label: 'Risk-On', variant: 'success' as const }
+      : decPct >= 58
+        ? { label: 'Risk-Off', variant: 'destructive' as const }
+        : { label: 'Balanced', variant: 'warning' as const };
+  const isRefreshing = quotes.isFetching || breadth.isFetching || sectors.isFetching || flows.isFetching;
+  const handleRefresh = () => {
+    void quotes.refetch();
+    void breadth.refetch();
+    if (activeTab === 'sectors') void sectors.refetch();
+    if (activeTab === 'flows') void flows.refetch();
+  };
   const vix = quotes.data?.['^INDIAVIX'];
 
   return (
@@ -108,9 +131,15 @@ export function Market() {
           <Activity className="h-5 w-5 text-primary" />
           <h1 className="text-xl font-semibold">Market Pulse & Breadth</h1>
           <Badge variant={quotes.isError ? "warning" : "default"}>{quotes.isError ? 'Quotes unavailable' : quotes.isPending ? 'Loading quotes' : 'Quotes auto-refresh'}</Badge>
+          {mood && <Badge variant={mood.variant} size="sm" dot>{mood.label}</Badge>}
         </div>
 
-        <div className="flex gap-1 bg-muted/50 p-1 rounded-lg" role="tablist" aria-label="Market sections">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={isRefreshing}>
+            <RefreshCw className={cn('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
+            Refresh
+          </Button>
+          <div className="flex gap-1 bg-muted/50 p-1 rounded-lg" role="tablist" aria-label="Market sections">
           {[
             { id: 'indices', label: 'Indices', icon: BarChart2 },
             { id: 'breadth', label: 'Breadth', icon: PieChart },
@@ -134,8 +163,24 @@ export function Market() {
               <span>{tab.label}</span>
             </button>
           ))}
+          </div>
         </div>
       </div>
+
+      {/* Always-visible breadth summary strip */}
+      {breadthData?.advances != null && breadthData?.declines != null && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/20 px-4 py-2 text-xs">
+          <span className="font-medium text-bullish">Advances {advCount} ({advPct.toFixed(0)}%)</span>
+          <span className="font-medium text-bearish">Declines {decCount} ({decPct.toFixed(0)}%)</span>
+          <span className="text-muted-foreground">A/D {advanceDecline}</span>
+          <div className="h-2 min-w-[140px] flex-1 overflow-hidden rounded-full bg-muted flex">
+            <div className="bg-success transition-all" style={{ width: `${advPct}%` }} />
+            <div className="bg-muted-foreground/30 transition-all" style={{ width: `${unchPct}%` }} />
+            <div className="bg-destructive transition-all" style={{ width: `${decPct}%` }} />
+          </div>
+          {breadthData.session_date && <span className="text-muted-foreground">Session {breadthData.session_date}</span>}
+        </div>
+      )}
 
       {/* Market Indices Tab */}
       {activeTab === 'indices' && (
@@ -215,7 +260,7 @@ export function Market() {
                     <span role="status">Index quotes unavailable.</span> <button className="underline" onClick={() => void quotes.refetch()}>Retry</button>
                   </TableCell></TableRow>}
                   {sortedIndices.map((index) => (
-                    <TableRow key={index.symbol} hover>
+                    <TableRow key={index.symbol} hover className="cursor-pointer" onClick={() => navigate(`/chart?symbol=${encodeURIComponent(index.name)}`)}>
                       <TableCell className="font-semibold text-foreground">{formatStockSymbol(index.symbol)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatQuotePrice(index.price)}</TableCell>
                       <TableCell className={cn('text-right tabular-nums', index.change >= 0 ? 'text-bullish' : 'text-bearish')}>
@@ -277,6 +322,34 @@ export function Market() {
             ))}
           </div>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {breadthData?.advances != null && breadthData?.declines != null && (
+              <Card>
+                <CardHeader className="p-4 pb-2">
+                  <CardTitle className="text-base font-semibold">Advance / Decline Split</CardTitle>
+                </CardHeader>
+                <CardBody className="space-y-3 p-4">
+                  <div className="h-4 w-full overflow-hidden rounded-full bg-muted flex">
+                    <div className="bg-success transition-all" style={{ width: `${advPct}%` }} />
+                    <div className="bg-muted-foreground/30 transition-all" style={{ width: `${unchPct}%` }} />
+                    <div className="bg-destructive transition-all" style={{ width: `${decPct}%` }} />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="rounded bg-success/10 p-2">
+                      <p className="font-semibold text-bullish">{advPct.toFixed(1)}%</p>
+                      <p className="text-muted-foreground">Advancing ({advCount})</p>
+                    </div>
+                    <div className="rounded bg-muted/50 p-2">
+                      <p className="font-semibold text-foreground">{unchPct.toFixed(1)}%</p>
+                      <p className="text-muted-foreground">Unchanged ({unchCount})</p>
+                    </div>
+                    <div className="rounded bg-destructive/10 p-2">
+                      <p className="font-semibold text-bearish">{decPct.toFixed(1)}%</p>
+                      <p className="text-muted-foreground">Declining ({decCount})</p>
+                    </div>
+                  </div>
+                </CardBody>
+              </Card>
+            )}
             <Card>
               <CardHeader className="p-4 pb-2">
                 <CardTitle className="text-base font-semibold">India VIX</CardTitle>
@@ -333,14 +406,25 @@ export function Market() {
                   <TableCell colSpan={5}>Sector data unavailable.</TableCell>
                 </TableRow>}
                 {sortedSectors.map((sector) => (
-                  <TableRow key={sector.name} hover>
+                  <TableRow key={sector.name} hover className="cursor-pointer" onClick={() => navigate('/screener')}>
                     <TableCell className="font-semibold text-foreground">{sector.name}</TableCell>
                     <TableCell className={cn('text-right tabular-nums font-semibold', sector.change === undefined ? 'text-muted-foreground' : sector.change >= 0 ? 'text-bullish' : 'text-bearish')}>
                       {sector.change === undefined ? '—' : formatQuoteChange(sector.change)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums text-muted-foreground">{sector.covered} / {sector.stocks}</TableCell>
                     <TableCell className="font-mono text-sm">
-                      {sector.leader ? formatStockSymbol(sector.leader) : '—'}
+                      {sector.leader ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(sector.leader!))}`);
+                          }}
+                          className="hover:text-primary transition-colors"
+                        >
+                          {formatStockSymbol(sector.leader)}
+                        </button>
+                      ) : '—'}
                     </TableCell>
                     <TableCell>
                       {sector.change === undefined ? '—' : <Badge

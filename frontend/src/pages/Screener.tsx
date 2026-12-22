@@ -1,10 +1,13 @@
+import { useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '@/api/client';
 import { formatStockSymbol } from '@/lib/stockSymbol';
 import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
 import { formatResearchVolume } from '@/features/research/format';
 import '@/features/research/research.css';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { useState, useCallback, useMemo } from 'react';
-import { Search, Filter, Clock, X } from 'lucide-react';
+import { Search, Filter, Clock, X, Download, TrendingUp } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,7 +22,49 @@ interface StockData {
   volume: number;
   signal: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   sector: string;
+  indicators: string[];
+  videoWatch: boolean;
 }
+
+interface EligibleMapResponse {
+  labels: Record<string, string>;
+  stocks: Array<{
+    symbol: string;
+    indicators: string[];
+    video_watch: boolean;
+  }>;
+}
+
+const SECTOR_FALLBACK: Record<string, string> = {
+  ACC: 'Materials', AMBUJACEM: 'Materials', SHREECEM: 'Materials', ULTRACEMCO: 'Materials',
+  GRASIM: 'Materials', HINDALCO: 'Materials', JSWSTEEL: 'Materials', TATASTEEL: 'Materials',
+  PIDILITIND: 'Materials', BERGEPAINT: 'Materials', ASIANPAINT: 'Materials', UPL: 'Materials',
+  ADANIGREEN: 'Utilities', ADANIPOWER: 'Utilities', ADANITRANS: 'Utilities', ADANITOTAL: 'Utilities',
+  NTPC: 'Utilities', POWERGRID: 'Utilities',
+  ADANIPORTS: 'Industrial', ADANIENT: 'Industrial', LT: 'Industrial',
+  ASHOKLEY: 'Industrial', TATAMOTORS: 'Industrial', 'M&M': 'Industrial', MARUTI: 'Industrial',
+  TVSMOTOR: 'Industrial', EICHERMOT: 'Industrial', HEROMOTOCO: 'Industrial', BAJAJAUTO: 'Industrial',
+  BALKRISIND: 'Industrial', MRF: 'Industrial', APOLLOTYRE: 'Industrial', CEATLTD: 'Industrial',
+  JKTYRE: 'Industrial', BOSCHLTD: 'Industrial', MOTHERSUMI: 'Industrial', SUNDRMFAST: 'Industrial',
+  SCHAEFFLER: 'Industrial', HAVELLS: 'Industrial', VOLTAS: 'Industrial', WHIRLPOOL: 'Industrial',
+  BANKBARODA: 'Financial Services', BANKINDIA: 'Financial Services', CANBK: 'Financial Services',
+  FEDERALBNK: 'Financial Services', IDFCFIRSTB: 'Financial Services', INDUSINDBK: 'Financial Services',
+  PNB: 'Financial Services', UNIONBANK: 'Financial Services', YESBANK: 'Financial Services',
+  ICICIPRULI: 'Financial Services', ICICIGI: 'Financial Services', HDFCAMC: 'Financial Services',
+  NUVAMA: 'Financial Services', SBICARD: 'Financial Services', CHOLAFIN: 'Financial Services',
+  MUTHOOTFIN: 'Financial Services', MANAPPURAM: 'Financial Services', BAJAJHLDNG: 'Financial Services',
+  HDFCBANK: 'Financial Services', ICICIBANK: 'Financial Services', SBIN: 'Financial Services',
+  KOTAKBANK: 'Financial Services', AXISBANK: 'Financial Services', BAJFINANCE: 'Financial Services',
+  BAJAJFINSV: 'Financial Services', SBILIFE: 'Financial Services', HDFCLIFE: 'Financial Services',
+  TCS: 'Technology', INFY: 'Technology', WIPRO: 'Technology', HCLTECH: 'Technology', TECHM: 'Technology',
+  SUNPHARMA: 'Healthcare', DRREDDY: 'Healthcare', CIPLA: 'Healthcare', APOLLOHOSP: 'Healthcare',
+  DIVISLAB: 'Healthcare', BIOCON: 'Healthcare',
+  RELIANCE: 'Energy', ONGC: 'Energy', COALINDIA: 'Energy', BPCL: 'Energy',
+  HINDUNILVR: 'Consumer Goods', ITC: 'Consumer Goods', NESTLEIND: 'Consumer Goods', TITAN: 'Consumer Goods',
+  BRITANNIA: 'Consumer Goods', TATACONSUM: 'Consumer Goods', GODREJCP: 'Consumer Goods',
+  MARICO: 'Consumer Goods', COLPAL: 'Consumer Goods', DABUR: 'Consumer Goods',
+  BHARTIARTL: 'Communication',
+};
 
 interface FilterState {
   symbol: string;
@@ -30,6 +75,8 @@ interface FilterState {
 }
 
 const PRESET_FILTERS = [
+  { id: 'eligible_setups', label: 'Eligible Setups', apply: (stock: StockData) => stock.indicators.length > 0 },
+  { id: 'video_watch', label: 'Video Watchlist', apply: (stock: StockData) => stock.videoWatch },
   { id: 'intraday_gainers', label: 'Intraday Gainers', apply: (stock: StockData) => stock.changePercent > 2 },
   { id: 'intraday_losers', label: 'Intraday Losers', apply: (stock: StockData) => stock.changePercent < -2 },
   { id: 'volume_surge', label: 'Volume Surge', apply: (stock: StockData) => stock.volume > 5000000 },
@@ -107,6 +154,7 @@ const getSignalVariant = (signal: string): 'success' | 'destructive' | 'warning'
 };
 
 export function Screener() {
+  const navigate = useNavigate();
   const [filters, setFilters] = useState<FilterState>({
     symbol: '',
     minChangePercent: '',
@@ -115,16 +163,66 @@ export function Screener() {
     preset: null,
   });
   const quotes = useLiveQuotes(SCREENER_SYMBOLS);
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<EligibleMapResponse>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const eligibleMap = useMemo(() => {
+    const map = new Map<string, { indicators: string[]; videoWatch: boolean }>();
+    for (const row of eligible.data?.stocks ?? []) {
+      map.set(row.symbol.toUpperCase(), { indicators: row.indicators, videoWatch: row.video_watch });
+    }
+    return map;
+  }, [eligible.data]);
+  const eligibleLabels = eligible.data?.labels ?? {};
   const isLoading = quotes.isPending;
   const error = quotes.isError ? 'Stock quotes unavailable' : null;
   const filteredData = useMemo(() => {
-    const rows = Object.entries(quotes.data ?? {}).map(([symbol, quote]): StockData => ({
-      symbol, ltp: quote.price, changePercent: quote.changePercent, volume: quote.volume ?? 0,
-      signal: quote.change > 0 ? 'BULLISH' : quote.change < 0 ? 'BEARISH' : 'NEUTRAL',
-      sector: quote.sector ?? '—',
-    }));
+    const rows = Object.entries(quotes.data ?? {}).map(([symbol, quote]): StockData => {
+      const clean = formatStockSymbol(symbol).toUpperCase();
+      const info = eligibleMap.get(clean);
+      return {
+        symbol,
+        ltp: quote.price,
+        changePercent: quote.changePercent,
+        volume: quote.volume ?? 0,
+        signal: quote.change > 0 ? 'BULLISH' : quote.change < 0 ? 'BEARISH' : 'NEUTRAL',
+        sector: quote.sector || SECTOR_FALLBACK[clean] || '—',
+        indicators: info?.indicators ?? [],
+        videoWatch: info?.videoWatch ?? false,
+      };
+    });
     return applyFilters(rows, filters);
-  }, [filters, quotes.data]);
+  }, [filters, quotes.data, eligibleMap]);
+
+  const summary = useMemo(() => ({
+    gainers: filteredData.filter(s => s.changePercent > 0).length,
+    losers: filteredData.filter(s => s.changePercent < 0).length,
+    bullish: filteredData.filter(s => s.signal === 'BULLISH').length,
+    eligible: filteredData.filter(s => s.indicators.length > 0).length,
+  }), [filteredData]);
+
+  const handleExportCsv = useCallback(() => {
+    const header = ['Symbol', 'Last Price', 'Change %', 'Volume', 'Signal', 'Sector', 'Indicators'];
+    const lines = filteredData.map(s => [
+      formatStockSymbol(s.symbol),
+      s.ltp.toFixed(2),
+      s.changePercent.toFixed(2),
+      s.volume,
+      s.signal,
+      s.sector,
+      s.indicators.join('|'),
+    ].join(','));
+    const blob = new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `stockpulse-screener-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [filteredData]);
 
   const sorting = useResearchSort<keyof StockData>('symbol');
   const sortedData = sorting.order(filteredData, (stock, key) => stock[key]);
@@ -149,41 +247,71 @@ export function Screener() {
 
   const columns = useMemo<Column<StockData>[]>(
     () => [
-      { key: 'symbol', header: 'Symbol', width: 220, align: 'left', render: (item) => (
-        <span className="font-semibold text-foreground">{formatStockSymbol(item.symbol)}</span>
+      { key: 'symbol', header: 'Symbol', width: 240, align: 'left', render: (item) => (
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(item.symbol))}`)}
+            className="font-semibold text-foreground hover:text-primary transition-colors text-left"
+          >
+            {formatStockSymbol(item.symbol)}
+          </button>
+          {item.videoWatch && <Badge variant="default" size="sm">Video</Badge>}
+        </div>
       )},
-      { key: 'ltp', header: 'Last price', width: 220, align: 'right', render: (item) => (
+      { key: 'ltp', header: 'Last price', width: 170, align: 'right', render: (item) => (
         <span className="font-mono text-foreground">{formatQuotePrice(item.ltp)}</span>
       )},
-      { key: 'changePercent', header: 'Change %', width: 200, align: 'right', render: (item) => (
+      { key: 'changePercent', header: 'Change %', width: 150, align: 'right', render: (item) => (
         <span className={cn('font-mono font-semibold', item.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
           {formatQuoteChange(item.changePercent)}
         </span>
       )},
-      { key: 'volume', header: 'Volume', width: 180, align: 'right', render: (item) => (
+      { key: 'volume', header: 'Volume', width: 140, align: 'right', render: (item) => (
         <span className="font-mono text-muted-foreground">{formatResearchVolume(item.volume)}</span>
       )},
-      { key: 'signal', header: 'Signal', width: 200, align: 'center', render: (item) => (
+      { key: 'signal', header: 'Signal', width: 150, align: 'center', render: (item) => (
         <Badge variant={getSignalVariant(item.signal)} size="sm" dot>
           {item.signal}
         </Badge>
       )},
-      { key: 'sector', header: 'Sector', width: 200, align: 'left', render: (item) => (
+      { key: 'sector', header: 'Sector', width: 170, align: 'left', render: (item) => (
         <span className="text-sm text-muted-foreground hidden md:block">{item.sector}</span>
       )},
+      { key: 'indicators', header: 'Setups', width: 180, align: 'left', render: (item) => (
+        item.indicators.length > 0 ? (
+          <div className="flex flex-wrap gap-1">
+            {item.indicators.slice(0, 2).map(tag => (
+              <span key={tag} className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                {eligibleLabels[tag] ?? tag}
+              </span>
+            ))}
+          </div>
+        ) : <span className="text-xs text-muted-foreground">—</span>
+      )},
+      { key: 'action', header: 'Chart', width: 100, align: 'right', render: (item) => (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(item.symbol))}`)}
+        >
+          <TrendingUp className="h-3.5 w-3.5" />
+        </Button>
+      )},
     ],
-    []
+    [navigate, eligibleLabels]
   );
 
   const hasActiveFilters = filters.symbol || filters.minChangePercent || filters.minVolume || filters.sector !== 'All' || filters.preset;
 
   const sortedColumns = columns.map(column => {
     const key = column.key as keyof StockData;
+    const isSortable = key !== ('action' as keyof StockData) && key !== 'indicators';
     return {
       ...column,
-      sortable: true,
-      sortDirection: sorting.key === key ? sorting.direction === 'asc' ? 'ascending' as const : 'descending' as const : 'none' as const,
-      onSort: () => sorting.select(key, column.align === 'right' ? 'desc' : 'asc'),
+      sortable: isSortable,
+      sortDirection: isSortable && sorting.key === key ? sorting.direction === 'asc' ? 'ascending' as const : 'descending' as const : 'none' as const,
+      onSort: isSortable ? () => sorting.select(key, column.align === 'right' ? 'desc' : 'asc') : undefined,
     };
   });
 
@@ -313,19 +441,38 @@ export function Screener() {
 
       {/* Results Table */}
       <Card className="card-dashboard overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-3.5 border-b border-border">
-          <div className="flex items-center gap-2">
-            <Clock className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold text-foreground">
-              Results ({filteredData.length} stocks)
-            </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-border">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                Results ({filteredData.length} stocks)
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-full bg-success/10 px-2.5 py-0.5 font-medium text-bullish">
+                Gainers {summary.gainers}
+              </span>
+              <span className="rounded-full bg-destructive/10 px-2.5 py-0.5 font-medium text-bearish">
+                Losers {summary.losers}
+              </span>
+              <span className="rounded-full bg-primary/10 px-2.5 py-0.5 font-medium text-primary">
+                Eligible {summary.eligible}
+              </span>
+            </div>
           </div>
-          {isLoading && (
-            <span className="flex items-center gap-xs text-xs text-muted-foreground">
-              <span className="animate-spin h-4 w-4 border-2 border-primary border-t-transparent rounded-full" aria-hidden="true" />
-              Loading...
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {isLoading && (
+              <span className="flex items-center gap-xs text-xs text-muted-foreground">
+                <span className="animate-spin h-4 w-4 border-2 border-primary border-t-transparent rounded-full" aria-hidden="true" />
+                Loading...
+              </span>
+            )}
+            <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={filteredData.length === 0}>
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </Button>
+          </div>
         </div>
         <CardBody className="p-0">
           {error ? (
@@ -384,7 +531,18 @@ export function Screener() {
                 <tbody>
                   {sortedData.map((stock) => (
                     <TableRow key={stock.symbol} hover>
-                      <TableCell className="font-semibold text-foreground px-lg py-md">{formatStockSymbol(stock.symbol)}</TableCell>
+                      <TableCell className="font-semibold text-foreground px-lg py-md">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(stock.symbol))}`)}
+                            className="hover:text-primary transition-colors text-left"
+                          >
+                            {formatStockSymbol(stock.symbol)}
+                          </button>
+                          {stock.videoWatch && <Badge variant="default" size="sm">Video</Badge>}
+                        </div>
+                      </TableCell>
                       <TableCell className="font-mono text-foreground text-right px-lg py-md">{formatQuotePrice(stock.ltp)}</TableCell>
                       <TableCell className={cn('font-mono font-semibold text-right px-lg py-md', stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
                         {formatQuoteChange(stock.changePercent)}
@@ -396,6 +554,26 @@ export function Screener() {
                         </Badge>
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground px-lg py-md">{stock.sector}</TableCell>
+                      <TableCell className="px-lg py-md">
+                        {stock.indicators.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {stock.indicators.slice(0, 2).map(tag => (
+                              <span key={tag} className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                {eligibleLabels[tag] ?? tag}
+                              </span>
+                            ))}
+                          </div>
+                        ) : <span className="text-xs text-muted-foreground">—</span>}
+                      </TableCell>
+                      <TableCell className="px-lg py-md text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(stock.symbol))}`)}
+                        >
+                          <TrendingUp className="h-3.5 w-3.5" />
+                        </Button>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </tbody>

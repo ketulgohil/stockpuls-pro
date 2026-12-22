@@ -244,6 +244,14 @@ export function TraderDesk() {
   const current = STEPS.find(([step]) => step === subTab) ?? STEPS[0];
   const [step, title] = current;
   const [symbol, setSymbol] = useState('');
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{
+      stocks: Array<{ symbol: string; video_watch: boolean }>;
+    }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+  });
+  const quickPicks = (eligible.data?.stocks ?? []).slice(0, 8);
   const panel = useQuery({
     queryKey: ['trader-desk', step, step === 'step-9' ? symbol : null],
     queryFn: ({ signal }) => loadPanel(step, symbol, signal),
@@ -301,9 +309,41 @@ export function TraderDesk() {
 
   return (
     <div className="trading-workspace space-y-4">
-      <h1 className="flex items-center gap-2 text-2xl font-bold">
-        <Compass className="h-6 w-6 text-primary" aria-hidden="true" /> Trader Desk
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="flex items-center gap-2 text-2xl font-bold">
+          <Compass className="h-6 w-6 text-primary" aria-hidden="true" /> Trader Desk
+        </h1>
+        {symbol && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded bg-muted px-2.5 py-1 font-mono text-xs font-semibold">{symbol}</span>
+            <Button size="sm" variant="outline" onClick={() => navigate(`/chart?symbol=${encodeURIComponent(symbol)}`)}>
+              View chart
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => navigate(`/ai-analysis?symbol=${encodeURIComponent(symbol)}`)}>
+              AI Research
+            </Button>
+          </div>
+        )}
+      </div>
+      {quickPicks.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-muted-foreground mr-1">Quick pick:</span>
+          {quickPicks.map(item => (
+            <button
+              key={item.symbol}
+              type="button"
+              onClick={() => setSymbol(item.symbol)}
+              className={`rounded-full px-2.5 py-0.5 text-xs font-mono font-medium transition-colors ${
+                symbol === item.symbol
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-muted text-foreground hover:bg-primary/15 hover:text-primary'
+              }`}
+            >
+              {item.video_watch ? '★ ' : ''}{item.symbol}
+            </button>
+          ))}
+        </div>
+      )}
       <nav aria-label="Trader Desk steps" className="flex flex-wrap gap-2">
         {STEPS.map(([id, name], index) => (
           <Button key={id} size="sm" variant={id === step ? 'primary' : 'outline'}
@@ -327,7 +367,7 @@ export function TraderDesk() {
           {form && <form key={step} className="flex flex-wrap items-end gap-3" onSubmit={submit}>
             <label className="flex flex-col gap-1 text-sm">
               NSE symbol
-              <input className={FIELD_CLASS} name="symbol" defaultValue={symbol} required maxLength={30} />
+              <input className={FIELD_CLASS} name="symbol" value={symbol} onChange={e => setSymbol(e.target.value.toUpperCase())} required maxLength={30} />
             </label>
             {(step === 'step-3' || step === 'step-4') && [
               ['entry', 'Entry (₹)'], ['stop', 'Stop (₹)'], ['target', 'Target (₹)'],

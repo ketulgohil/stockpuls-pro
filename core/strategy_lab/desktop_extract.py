@@ -79,6 +79,83 @@ def _is_pid_running(pid: int) -> bool:
     return True
 
 
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _build_auto_summary(artifacts_dir: Path) -> Optional[Dict[str, Any]]:
+    """Auto-classify completed extraction artifacts and cache summary.json."""
+    summary_path = artifacts_dir / "summary.json"
+    cached = _read_json(summary_path)
+    if isinstance(cached, dict):
+        return cached
+
+    transcript_data = _read_json(artifacts_dir / "transcript.json")
+    ocr_data = _read_json(artifacts_dir / "ocr.json")
+    if not isinstance(transcript_data, dict) and not isinstance(ocr_data, dict):
+        return None
+
+    segments = (transcript_data or {}).get("segments") or []
+    transcript_text = " ".join(str(s.get("text") or "").strip() for s in segments if s.get("text")).strip()
+
+    ocr_lines = []
+    seen_lines = set()
+    for frame in (ocr_data or {}).get("frames") or []:
+        for pred in frame.get("predictions") or []:
+            text = str(pred.get("text") or "").strip()
+            score = float(pred.get("score") or 0.0)
+            key = text.lower()
+            if text and len(text) >= 3 and score >= 0.65 and key not in seen_lines:
+                seen_lines.add(key)
+                ocr_lines.append({"text": text, "score": round(score, 3)})
+
+    ocr_lines.sort(key=lambda item: -item["score"])
+    ocr_text = " ".join(item["text"] for item in ocr_lines)
+    combined_text = f"{ocr_text}\n{transcript_text}".strip()
+    lower = combined_text.lower()
+
+    matched_strategy = None
+    if (
+        "agp123r" in lower
+        or "agpro" in lower
+        or ("1-2-3" in lower and "reversal" in lower)
+        or ("pivot left" in lower and "atr length" in lower)
+    ):
+        matched_strategy = {
+            "key": "agp123r",
+            "label": "AGP123R 1-2-3 Reversal Map (Approx)",
+            "paper_trading_status": "Connected in Paper Auto-Trade (shadow mode by default)",
+        }
+
+    from .analysis import classify_transcript
+
+    classification = classify_transcript(combined_text, {})
+    summary: Dict[str, Any] = {
+        "auto_generated": True,
+        "language": (transcript_data or {}).get("language"),
+        "language_probability": (transcript_data or {}).get("language_probability"),
+        "transcript_text": transcript_text,
+        "ocr_highlights": [item["text"] for item in ocr_lines[:12]],
+        "labels": classification.get("labels") or [],
+        "direction": classification.get("direction"),
+        "instrument": classification.get("instrument"),
+        "entry": classification.get("entry"),
+        "stop": classification.get("stop"),
+        "target": classification.get("target"),
+        "confidence": classification.get("confidence"),
+        "matched_strategy": matched_strategy,
+        "uncertainties": (transcript_data or {}).get("uncertainties") or [],
+    }
+    try:
+        summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return summary
+
+
 def get_extraction_status(source_id: str, store_root: Path) -> Dict[str, Any]:
     """Return status and available artifact metadata for a source's desktop extraction."""
     out_dir = _extraction_dir(source_id, store_root)
@@ -157,4 +234,7 @@ def get_extraction_status(source_id: str, store_root: Path) -> Dict[str, Any]:
             payload["device"] = run_data.get("device")
         except (OSError, ValueError):
             pass
+        summary = _build_auto_summary(artifacts_dir)
+        if summary:
+            payload["summary"] = summary
     return payload

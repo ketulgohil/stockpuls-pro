@@ -22,6 +22,27 @@ interface Source extends Evidence {
   duplicate?: boolean;
 }
 
+interface ExtractionSummary {
+  auto_generated: boolean;
+  language?: string | null;
+  language_probability?: number | null;
+  transcript_text?: string;
+  ocr_highlights: string[];
+  labels: string[];
+  direction?: string | null;
+  instrument?: string | null;
+  entry?: number | null;
+  stop?: number | null;
+  target?: number | null;
+  confidence?: number | null;
+  matched_strategy?: {
+    key: string;
+    label: string;
+    paper_trading_status: string;
+  } | null;
+  uncertainties?: string[];
+}
+
 interface ExtractionStatus {
   status: 'not_started' | 'running' | 'complete' | 'failed' | 'unavailable';
   stage?: 'idle' | 'frames' | 'ocr' | 'transcribing' | 'finalizing' | 'complete' | 'failed';
@@ -30,6 +51,7 @@ interface ExtractionStatus {
   frame_count?: number;
   elapsed_seconds?: number;
   device?: string;
+  summary?: ExtractionSummary;
 }
 
 const extractionLabels: Record<ExtractionStatus['status'], string> = {
@@ -384,6 +406,45 @@ export default function StrategyLab() {
                               <p className="text-xs text-muted-foreground">
                                 Frames extracted: {ext.frame_count}{ext.device ? ` · Device: ${ext.device}` : ''}
                               </p>
+                            )}
+                            {ext?.summary && (
+                              <div className="space-y-2 rounded-md border border-border bg-background p-3 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold">Auto analysis</span>
+                                  {ext.summary.matched_strategy ? (
+                                    <span className="rounded-full bg-primary/15 px-2.5 py-0.5 font-medium text-primary">
+                                      Matched: {ext.summary.matched_strategy.key.toUpperCase()}
+                                    </span>
+                                  ) : (
+                                    <span className="text-muted-foreground">No matching engine yet</span>
+                                  )}
+                                </div>
+                                {ext.summary.matched_strategy && (
+                                  <p className="text-muted-foreground">
+                                    {ext.summary.matched_strategy.label} — {ext.summary.matched_strategy.paper_trading_status}
+                                  </p>
+                                )}
+                                {ext.summary.labels.length > 0 && (
+                                  <p className="text-muted-foreground">
+                                    Keywords: {ext.summary.labels.join(', ')}
+                                    {ext.summary.direction ? ` · Direction: ${ext.summary.direction}` : ''}
+                                  </p>
+                                )}
+                                {ext.summary.ocr_highlights.length > 0 && (
+                                  <div>
+                                    <p className="font-medium">Detected on screen</p>
+                                    <p className="text-muted-foreground">{ext.summary.ocr_highlights.join(' · ')}</p>
+                                  </div>
+                                )}
+                                {ext.summary.transcript_text && (
+                                  <div>
+                                    <p className="font-medium">
+                                      Transcript{ext.summary.language ? ` (${ext.summary.language})` : ''}
+                                    </p>
+                                    <p className="line-clamp-3 text-muted-foreground">{ext.summary.transcript_text}</p>
+                                  </div>
+                                )}
+                              </div>
                             )}
                             {artifactEntries.length > 0 && (
                               <p className="text-xs text-muted-foreground">

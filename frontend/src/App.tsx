@@ -39,7 +39,6 @@ const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
   sentinel: () => import('@/pages/Sentinel'),
   'paper-trading': () => import('@/pages/PaperTrading'),
   watchlist: () => import('@/pages/Watchlist'),
-  sectors: () => import('@/pages/Sectors'),
   heatmap: () => import('@/pages/Heatmap'),
   compare: () => import('@/pages/Compare'),
   backtest: () => import('@/pages/Backtest'),
@@ -47,13 +46,11 @@ const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
   news: () => import('@/pages/News'),
   'ai-analysis': () => import('@/pages/AIAnalysis'),
   ipo: () => import('@/pages/IPO'),
-  calculators: () => import('@/pages/Calculators'),
   tools: () => import('@/pages/Tools'),
   gold: () => import('@/pages/Gold'),
   'mutual-funds': () => import('@/pages/MutualFunds'),
   results: () => import('@/pages/Results'),
   invest: () => import('@/pages/Invest'),
-  analysis: () => import('@/pages/Analysis'),
 };
 
 // Create lazy components for non-eager pages

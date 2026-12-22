@@ -4,7 +4,6 @@ import {
   Briefcase,
   Activity,
   Search,
-  Layers,
   ArrowLeftRight,
   RotateCcw,
   Newspaper,
@@ -16,10 +15,8 @@ import {
   Compass,
   Grid,
   Rocket,
-  Calculator,
   BookOpen,
   Bookmark,
-  BarChart2,
   Wrench,
   Coins,
   Building2,
@@ -156,13 +153,6 @@ export const NAV_ITEMS: NavItem[] = [
 
   // Analysis & Tools
   {
-    id: 'sectors',
-    label: 'Sector Performance',
-    path: '/sectors',
-    icon: Layers,
-    category: 'tools',
-  },
-  {
     id: 'heatmap',
     label: 'Market Heatmap',
     path: '/heatmap',
@@ -174,20 +164,6 @@ export const NAV_ITEMS: NavItem[] = [
     label: 'Stock Comparison',
     path: '/compare',
     icon: ArrowLeftRight,
-    category: 'tools',
-  },
-  {
-    id: 'analysis',
-    label: 'Deep Analytics',
-    path: '/analysis',
-    icon: BarChart2,
-    category: 'tools',
-  },
-  {
-    id: 'calculators',
-    label: 'Trading Calculators',
-    path: '/calculators',
-    icon: Calculator,
     category: 'tools',
   },
   {

@@ -38,26 +38,12 @@ export interface NavCategory {
 }
 
 export const NAV_ITEMS: NavItem[] = [
-  // Core
+  // Daily Flow
   {
     id: 'dashboard',
     label: 'Dashboard',
     path: '/',
     icon: LayoutDashboard,
-    category: 'core',
-  },
-  {
-    id: 'portfolio',
-    label: 'Portfolio',
-    path: '/portfolio',
-    icon: Briefcase,
-    category: 'core',
-  },
-  {
-    id: 'market',
-    label: 'Market Pulse',
-    path: '/market',
-    icon: Activity,
     category: 'core',
   },
   {
@@ -69,6 +55,13 @@ export const NAV_ITEMS: NavItem[] = [
     featured: true,
     badge: 'LIVE',
     badgeVariant: 'success',
+  },
+  {
+    id: 'market',
+    label: 'Market Pulse',
+    path: '/market',
+    icon: Activity,
+    category: 'core',
   },
   {
     id: 'screener',
@@ -84,8 +77,47 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Bookmark,
     category: 'core',
   },
+  {
+    id: 'portfolio',
+    label: 'Portfolio',
+    path: '/portfolio',
+    icon: Briefcase,
+    category: 'core',
+  },
 
-  // Intelligence & Signals
+  // Trading Desks
+  {
+    id: 'paper-trading',
+    label: 'Paper Trading',
+    path: '/paper-trading',
+    icon: BookOpen,
+    category: 'desks',
+    badge: 'SIM',
+    badgeVariant: 'info',
+  },
+  {
+    id: 'upstox',
+    label: 'Upstox Intraday',
+    path: '/upstox',
+    icon: Flame,
+    category: 'desks',
+  },
+  {
+    id: 'traderdesk',
+    label: 'Trader Desk (10-Step)',
+    path: '/traderdesk',
+    icon: Compass,
+    category: 'desks',
+  },
+  {
+    id: 'backtest',
+    label: 'Strategy Backtest',
+    path: '/backtest',
+    icon: RotateCcw,
+    category: 'desks',
+  },
+
+  // Research & Lab
   {
     id: 'strategy-lab',
     label: 'Strategy Lab',
@@ -115,39 +147,7 @@ export const NAV_ITEMS: NavItem[] = [
     category: 'intelligence',
   },
 
-  // Specialized Trading Desks
-  {
-    id: 'upstox',
-    label: 'Upstox Intraday',
-    path: '/upstox',
-    icon: Flame,
-    category: 'desks',
-  },
-  {
-    id: 'traderdesk',
-    label: 'Trader Desk (10-Step)',
-    path: '/traderdesk',
-    icon: Compass,
-    category: 'desks',
-  },
-  {
-    id: 'paper-trading',
-    label: 'Paper Trading',
-    path: '/paper-trading',
-    icon: BookOpen,
-    category: 'desks',
-    badge: 'SIM',
-    badgeVariant: 'info',
-  },
-  {
-    id: 'backtest',
-    label: 'Strategy Backtest',
-    path: '/backtest',
-    icon: RotateCcw,
-    category: 'desks',
-  },
-
-  // Analysis & Tools
+  // Tools
   {
     id: 'heatmap',
     label: 'Market Heatmap',
@@ -169,41 +169,34 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Wrench,
     category: 'tools',
   },
-
-  // Asset Classes & Investments
   {
     id: 'ipo',
     label: 'IPO Tracker',
     path: '/ipo',
     icon: Rocket,
-    category: 'assets',
+    category: 'tools',
   },
 ];
 
 export const NAV_CATEGORIES: NavCategory[] = [
   {
     key: 'core',
-    label: 'Market Intelligence',
+    label: 'Daily Flow',
     items: NAV_ITEMS.filter((i) => i.category === 'core'),
   },
   {
-    key: 'intelligence',
-    label: 'AI & Signals',
-    items: NAV_ITEMS.filter((i) => i.category === 'intelligence'),
-  },
-  {
     key: 'desks',
-    label: 'Execution Desks',
+    label: 'Trading Desks',
     items: NAV_ITEMS.filter((i) => i.category === 'desks'),
   },
   {
-    key: 'tools',
-    label: 'Analytics & Tools',
-    items: NAV_ITEMS.filter((i) => i.category === 'tools'),
+    key: 'intelligence',
+    label: 'Research & Lab',
+    items: NAV_ITEMS.filter((i) => i.category === 'intelligence'),
   },
   {
-    key: 'assets',
-    label: 'Asset Classes',
-    items: NAV_ITEMS.filter((i) => i.category === 'assets'),
+    key: 'tools',
+    label: 'Tools',
+    items: NAV_ITEMS.filter((i) => i.category === 'tools'),
   },
 ];

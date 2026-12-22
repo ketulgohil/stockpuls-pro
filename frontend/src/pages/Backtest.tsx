@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { BarChart2, Play } from 'lucide-react';
 import { api, ApiError } from '@/api/client';
@@ -139,9 +140,18 @@ function message(error: Error) {
 const FIELD = 'rounded border border-border bg-background px-3 py-2 text-sm';
 
 export function Backtest() {
+  const [symbol, setSymbol] = useState('RELIANCE');
   const [strategy, setStrategy] = useState<Strategy>('rsi');
   const [validation, setValidation] = useState('');
   const run = useMutation({ mutationFn: runSimulation });
+  const eligible = useQuery({
+    queryKey: ['paper-eligible-stocks'],
+    queryFn: () => api.get<{
+      stocks: Array<{ symbol: string; video_watch: boolean }>;
+    }>('/api/paper/eligible-stocks'),
+    staleTime: 30_000,
+  });
+  const quickPicks = (eligible.data?.stocks ?? []).slice(0, 8);
   const daily = DAILY.has(strategy);
   const result = run.data;
   const equity = result?.kind === 'daily' ? result.data.equity_curve : result?.report.equity_curve;
@@ -178,15 +188,43 @@ export function Backtest() {
 
   return (
     <div className="trading-workspace space-y-4">
-      <h1 className="flex items-center gap-2 text-2xl font-bold">
-        <BarChart2 className="h-6 w-6 text-primary" aria-hidden="true" /> Strategy Backtest
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="flex items-center gap-2 text-2xl font-bold">
+          <BarChart2 className="h-6 w-6 text-primary" aria-hidden="true" /> Strategy Backtest
+        </h1>
+        {symbol.trim() && (
+          <Button asChild size="sm" variant="outline">
+            <Link to={`/chart?symbol=${encodeURIComponent(symbol.trim().toUpperCase())}`}>
+              View {symbol.trim().toUpperCase()} chart
+            </Link>
+          </Button>
+        )}
+      </div>
 
       <Card className="card-dashboard">
-        <CardBody className="p-4">
+        <CardBody className="space-y-3 p-4">
+          {quickPicks.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground mr-1">Quick pick:</span>
+              {quickPicks.map(item => (
+                <button
+                  key={item.symbol}
+                  type="button"
+                  onClick={() => setSymbol(item.symbol)}
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-mono font-medium transition-colors ${
+                    symbol.toUpperCase() === item.symbol
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-muted text-foreground hover:bg-primary/15 hover:text-primary'
+                  }`}
+                >
+                  {item.video_watch ? '★ ' : ''}{item.symbol}
+                </button>
+              ))}
+            </div>
+          )}
           <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
             <label className="flex flex-col gap-1 text-sm">NSE symbol
-              <Input name="symbol" defaultValue="RELIANCE" required maxLength={30} />
+              <Input name="symbol" value={symbol} onChange={e => setSymbol(e.target.value.toUpperCase())} required maxLength={30} />
             </label>
             <label className="flex flex-col gap-1 text-sm">Strategy
               <select className={FIELD} value={strategy} onChange={event => {

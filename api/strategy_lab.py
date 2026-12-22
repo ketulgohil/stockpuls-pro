@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from core.auth import verify_api_key
 from core.strategy_lab import LabError, Store, media
+from core.strategy_lab.desktop_extract import get_extraction_status, trigger_desktop_extraction
 
 router = APIRouter(
     prefix="/api/strategy-lab",
@@ -79,7 +80,37 @@ def add_reference(url: str = Depends(_reference)):
 
 @router.post("/uploads")
 def add_upload(filename: str = "", data: bytes = Depends(_upload)):
-    return _call(Store.add_upload, filename, data)
+    result = _call(Store.add_upload, filename, data)
+    if result.get("status") == "ready" and not result.get("duplicate"):
+        extraction = trigger_desktop_extraction(result["id"], filename, data, Store().path.parent)
+        if extraction:
+            result = {**result, "extraction": extraction}
+    return result
+
+
+@router.get("/sources/{id}/extraction")
+def source_extraction(id: str):
+    _call(Store.get, id)
+    try:
+        return get_extraction_status(id, Store().path.parent)
+    except ValueError:
+        raise HTTPException(400, "invalid_id") from None
+
+
+@router.post("/sources/{id}/extract")
+def trigger_source_extraction(id: str):
+    record = _call(Store.get, id)
+    if record.get("kind") != "upload" or record.get("status") != "ready":
+        raise HTTPException(400, "not_extractable")
+    store = Store()
+    with store._transaction() as db:
+        row = db.execute("SELECT original FROM evidence WHERE source_id=?", (id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "not_found")
+    extraction = trigger_desktop_extraction(id, record["label"], row[0], store.path.parent)
+    if not extraction:
+        raise HTTPException(503, "desktop_extractor_unavailable")
+    return extraction
 
 
 @router.post("/sources/{id}/retry")

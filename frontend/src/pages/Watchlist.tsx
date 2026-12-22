@@ -56,7 +56,6 @@ export function Watchlist() {
   const [lookup, setLookup] = useState('');
   const [term, setTerm] = useState('');
   const [selected, setSelected] = useState<string>();
-  const [pendingRemoval, setPendingRemoval] = useState<string>();
 
   const saved = useQuery({
     queryKey: LIST,
@@ -115,7 +114,6 @@ export function Watchlist() {
     mutationFn: (symbol: string) => api.delete(`/watchlist/${encodeURIComponent(symbol)}`),
     onSuccess: (_, symbol) => {
       if (selected === symbol) setSelected(undefined);
-      setPendingRemoval(undefined);
       return client.invalidateQueries({ queryKey: LIST });
     },
   });
@@ -280,13 +278,9 @@ export function Watchlist() {
                               note.reset();
                               alert.reset();
                             }} aria-expanded={selected === row.symbol}>Notes and alerts</Button>
-                            {pendingRemoval === row.symbol ? <>
-                              <Button size="sm" variant="outline" disabled={remove.isPending} onClick={() => remove.mutate(row.symbol)}>
-                                Confirm removal
-                              </Button>
-                              <Button size="sm" variant="ghost" onClick={() => setPendingRemoval(undefined)}>Cancel</Button>
-                            </> : <Button size="sm" variant="ghost" onClick={() => setPendingRemoval(row.symbol)}
-                              aria-label={`Remove ${formatStockSymbol(row.symbol)}`}>Remove</Button>}
+                            <Button size="sm" variant="ghost" disabled={remove.isPending}
+                              onClick={() => remove.mutate(row.symbol)}
+                              aria-label={`Remove ${formatStockSymbol(row.symbol)}`}>Remove</Button>
                           </div>
                         </td>
                       </tr>;

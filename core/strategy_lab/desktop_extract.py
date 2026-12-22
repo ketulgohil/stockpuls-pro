@@ -114,15 +114,46 @@ def get_extraction_status(source_id: str, store_root: Path) -> Dict[str, Any]:
     else:
         status = "failed" if (out_dir / "extract.log").is_file() else "not_started"
 
+    frames_dir = artifacts_dir / "frames"
+    live_frame_count = len(list(frames_dir.glob("*.png"))) if frames_dir.is_dir() else 0
+
+    if status == "complete":
+        stage = "complete"
+    elif status == "running":
+        if (artifacts_dir / "transcript.json").is_file():
+            stage = "finalizing"
+        elif (artifacts_dir / "ocr.json").is_file():
+            stage = "transcribing"
+        elif live_frame_count > 0:
+            stage = "ocr"
+        else:
+            stage = "frames"
+    elif status == "failed":
+        stage = "failed"
+    else:
+        stage = "idle"
+
+    elapsed_seconds = None
+    if pid_file.is_file() and status in ("running", "complete"):
+        try:
+            end_ts = run_json.stat().st_mtime if run_json.is_file() else __import__("time").time()
+            elapsed_seconds = max(0, int(end_ts - pid_file.stat().st_mtime))
+        except OSError:
+            pass
+
     payload: Dict[str, Any] = {
         "status": status,
+        "stage": stage,
         "desktop_available": available,
         "artifacts": artifacts,
+        "frame_count": live_frame_count,
     }
+    if elapsed_seconds is not None:
+        payload["elapsed_seconds"] = elapsed_seconds
     if run_json.is_file():
         try:
             run_data = json.loads(run_json.read_text(encoding="utf-8"))
-            payload["frame_count"] = len(run_data.get("frames") or [])
+            payload["frame_count"] = len(run_data.get("frames") or []) or live_frame_count
             payload["device"] = run_data.get("device")
         except (OSError, ValueError):
             pass

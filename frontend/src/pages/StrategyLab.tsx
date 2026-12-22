@@ -24,18 +24,30 @@ interface Source extends Evidence {
 
 interface ExtractionStatus {
   status: 'not_started' | 'running' | 'complete' | 'failed' | 'unavailable';
+  stage?: 'idle' | 'frames' | 'ocr' | 'transcribing' | 'finalizing' | 'complete' | 'failed';
   desktop_available: boolean;
   artifacts: Record<string, number>;
   frame_count?: number;
+  elapsed_seconds?: number;
   device?: string;
 }
 
 const extractionLabels: Record<ExtractionStatus['status'], string> = {
   not_started: 'Not started',
-  running: 'Running in background…',
+  running: 'Running…',
   complete: 'Complete',
   failed: 'Failed',
   unavailable: 'Desktop extractor unavailable',
+};
+
+const stageProgress: Record<NonNullable<ExtractionStatus['stage']>, { label: string; pct: number }> = {
+  idle: { label: 'Ready to extract', pct: 0 },
+  frames: { label: 'Extracting video frames…', pct: 20 },
+  ocr: { label: 'Frames done — running OCR…', pct: 50 },
+  transcribing: { label: 'OCR done — transcribing audio (Whisper CPU, ~90s)…', pct: 75 },
+  finalizing: { label: 'Writing final report…', pct: 92 },
+  complete: { label: 'Extraction complete', pct: 100 },
+  failed: { label: 'Extraction failed', pct: 0 },
 };
 
 const sources = '/strategy-lab/sources';
@@ -220,6 +232,14 @@ export default function StrategyLab() {
     setExtractions(current => ({ ...current, [id]: data }));
   }
 
+  useEffect(() => {
+    if (!selected || extractions[selected]?.status !== 'running') return;
+    const timer = window.setInterval(() => {
+      void loadExtraction(selected).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [selected, extractions[selected]?.status]);
+
   function startExtraction(id: string) {
     void run('Starting extraction…', async () => {
       await api.post(`${sources}/${id}/extract`, undefined, config());
@@ -343,7 +363,24 @@ export default function StrategyLab() {
                                 </span>
                               )}
                             </div>
-                            {ext?.frame_count !== undefined && (
+                            {ext && ext.stage && ext.stage !== 'idle' && (
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                                  <span>{stageProgress[ext.stage].label}</span>
+                                  <span>
+                                    {ext.elapsed_seconds !== undefined ? `${ext.elapsed_seconds}s elapsed · ` : ''}
+                                    {stageProgress[ext.stage].pct}%
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-background">
+                                  <div
+                                    className="h-full rounded-full bg-primary transition-all duration-500"
+                                    style={{ width: `${stageProgress[ext.stage].pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                            {ext?.frame_count !== undefined && ext.frame_count > 0 && (
                               <p className="text-xs text-muted-foreground">
                                 Frames extracted: {ext.frame_count}{ext.device ? ` · Device: ${ext.device}` : ''}
                               </p>

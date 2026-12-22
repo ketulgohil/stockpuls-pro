@@ -64,6 +64,13 @@ export function Watchlist() {
   });
   const rows = saved.data?.watchlist ?? [];
   const quotes = useLiveQuotes(rows.map(row => row.symbol));
+  const allStocks = useQuery({
+    queryKey: ['watchlist-all-stocks'],
+    queryFn: ({ signal }) => api.get<Stock[]>('/api/stocks', { signal }),
+    enabled: Boolean(saved.data),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
   const results = useQuery({
     queryKey: ['watchlist-symbol-search', term],
     queryFn: ({ signal }) => api.get<Stock[]>('/stocks/search', { signal, params: { query: term } }),
@@ -218,19 +225,48 @@ export function Watchlist() {
             else setTerm(next);
           }}>
             <label className="flex flex-col gap-1 text-sm">Find a stock to add
-              <Input value={lookup} onChange={event => setLookup(event.target.value)} maxLength={60} required />
+              <Input value={lookup} placeholder="Type symbol or name…" onChange={event => setLookup(event.target.value)} maxLength={60} />
             </label>
             <Button type="submit" disabled={!lookup.trim() || results.isFetching}>Search</Button>
           </form>
-          {term && (results.isPending ? <p role="status">Searching…</p> : results.isError
-            ? <p role="alert">Stock search unavailable.</p> : results.data?.length
-              ? <ul className="divide-y divide-border">
-                {results.data.map(stock => <li key={stock.symbol} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                  <span><strong>{formatStockSymbol(stock.symbol)}</strong> · {stock.name}</span>
-                  <Button size="sm" variant="outline" disabled={add.isPending || rows.some(row => nseKey(row.symbol) === nseKey(stock.symbol))}
-                    onClick={() => add.mutate(stock)}>Add {formatStockSymbol(stock.symbol)}</Button>
-                </li>)}
-              </ul> : <p>No stocks match that search.</p>)}
+          {(() => {
+            const q = lookup.trim().toLowerCase();
+            if (term && q === term.toLowerCase()) {
+              return results.isPending ? <p role="status">Searching…</p> : results.isError
+                ? <p role="alert">Stock search unavailable.</p> : results.data?.length
+                  ? <ul className="divide-y divide-border">
+                    {results.data.map(stock => <li key={stock.symbol} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                      <span><strong>{formatStockSymbol(stock.symbol)}</strong> · {stock.name}</span>
+                      <Button size="sm" variant="outline" disabled={add.isPending || rows.some(row => nseKey(row.symbol) === nseKey(stock.symbol))}
+                        onClick={() => add.mutate(stock)}>Add {formatStockSymbol(stock.symbol)}</Button>
+                    </li>)}
+                  </ul> : <p>No stocks match that search.</p>;
+            }
+            const pool = (allStocks.data ?? []).filter(stock => !rows.some(row => nseKey(row.symbol) === nseKey(stock.symbol)));
+            const suggestions = (q
+              ? pool.filter(stock => `${stock.symbol} ${stock.name ?? ''}`.toLowerCase().includes(q))
+              : pool
+            ).slice(0, 8);
+            if (!suggestions.length) return q ? <p className="text-xs text-muted-foreground">No matching stocks found — press Search to query all stocks.</p> : null;
+            return (
+              <div className="space-y-1.5">
+                <p className="text-xs text-muted-foreground">{q ? `Matches for "${lookup.trim()}"` : 'Quick add stocks'}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {suggestions.map(stock => (
+                    <Button
+                      key={stock.symbol}
+                      size="sm"
+                      variant="outline"
+                      disabled={add.isPending}
+                      onClick={() => add.mutate({ symbol: stock.symbol, name: stock.name || formatStockSymbol(stock.symbol) })}
+                    >
+                      + {formatStockSymbol(stock.symbol)}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
           {(add.error ?? remove.error) && <p role="alert" className="text-sm text-warning">
             {errorText((add.error ?? remove.error)!)}
           </p>}

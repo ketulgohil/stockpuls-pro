@@ -37,6 +37,9 @@ import {
   Rewind,
   Radio,
   Newspaper,
+  BookmarkPlus,
+  Check,
+  Plus,
 } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -305,7 +308,27 @@ export function Chart() {
 
   const [contextGroup, setContextGroup] = React.useState('my');
   const [groupName, setGroupName] = React.useState('');
+  const [watchPickerOpen, setWatchPickerOpen] = React.useState(false);
+  const [pickerGroupName, setPickerGroupName] = React.useState('');
+  const watchPickerRef = React.useRef<HTMLDivElement>(null);
   const [contextTab, setContextTab] = React.useState<'watchlist' | 'details' | 'news' | 'fundamentals'>('watchlist');
+  React.useEffect(() => {
+    if (!watchPickerOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (watchPickerRef.current && !watchPickerRef.current.contains(event.target as Node)) {
+        setWatchPickerOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setWatchPickerOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [watchPickerOpen]);
   const symbolInputRef = useRef<HTMLInputElement>(null);
   const setShowWatchlist = (watchlist: boolean) => setWorkspace(previous => ({ ...previous, watchlist }));
   const scope = `${symbol}:${timeframe}`;
@@ -477,7 +500,7 @@ export function Chart() {
   }));
   const watchlistQuery = useQuery({
     queryKey: ['chart-personal-watchlist'],
-    enabled: showWatchlist && contextTab === 'watchlist' && contextGroup === 'my',
+    enabled: watchPickerOpen || (showWatchlist && contextTab === 'watchlist' && contextGroup === 'my'),
     queryFn: ({ signal }) => api.get<{ watchlist: { symbol: string; name?: string }[] }>('/watchlist', { signal }),
     staleTime: 30000,
     retry: false,
@@ -493,10 +516,42 @@ export function Chart() {
     ...companionSymbols,
     ...(showWatchlist && contextTab === 'watchlist' ? watchRows.map(row => row.symbol) : []),
   ].map(chartInstrumentKey));
+  const addWatch = useMutation({
+    mutationFn: (stock: { symbol: string; name?: string; exchange?: string }) => api.post('/watchlist', stock),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['chart-personal-watchlist'] });
+      void queryClient.invalidateQueries({ queryKey: ['saved-watchlist'] });
+    },
+  });
   const removeWatch = useMutation({
     mutationFn: (ticker: string) => api.delete(`/watchlist/${encodeURIComponent(ticker)}`),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['chart-personal-watchlist'] }); },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['chart-personal-watchlist'] });
+      void queryClient.invalidateQueries({ queryKey: ['saved-watchlist'] });
+    },
   });
+  const currentKey = chartInstrumentKey(symbol);
+  const inMyWatchlist = Boolean(
+    watchlistQuery.data?.watchlist?.some(item => chartInstrumentKey(item.symbol) === currentKey),
+  );
+  const inAnyWatchlist = inMyWatchlist || workspace.groups.some(
+    group => group.symbols.some(item => chartInstrumentKey(item) === currentKey),
+  );
+  const toggleCustomGroup = (groupId: string) => {
+    setWorkspace(previous => ({
+      ...previous,
+      groups: previous.groups.map(group => {
+        if (group.id !== groupId) return group;
+        const exists = group.symbols.some(item => chartInstrumentKey(item) === currentKey);
+        return {
+          ...group,
+          symbols: exists
+            ? group.symbols.filter(item => chartInstrumentKey(item) !== currentKey)
+            : [...group.symbols, symbol],
+        };
+      }),
+    }));
+  };
   const comparisonInstrument = chartInstrumentKey(compareSymbol);
   const compareHistory = useQuery({
     ...chartHistoryOptions(compareSymbol, resolution),
@@ -1646,6 +1701,110 @@ export function Chart() {
               {formatQuoteChange(quote?.changePercent)}
             </span>}
           </div>
+          <div ref={watchPickerRef} className="relative">
+            <Button
+              size="sm"
+              variant={inAnyWatchlist ? 'secondary' : 'outline'}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+              aria-expanded={watchPickerOpen}
+              aria-haspopup="menu"
+              onClick={() => setWatchPickerOpen(open => !open)}
+              title={`Add ${formatStockSymbol(symbol)} to watchlist`}
+            >
+              {inAnyWatchlist ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+              {inAnyWatchlist ? 'Saved' : 'Watchlist'}
+            </Button>
+            {watchPickerOpen && (
+              <div
+                role="menu"
+                aria-label={`Add ${formatStockSymbol(symbol)} to watchlists`}
+                className="absolute left-0 z-50 mt-1 w-64 rounded-lg border border-border bg-card p-2 text-xs shadow-xl"
+              >
+                <p className="mb-1.5 px-1 font-semibold text-foreground">
+                  Save {formatStockSymbol(symbol)} to…
+                </p>
+                <div className="max-h-56 space-y-1 overflow-auto">
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={inMyWatchlist}
+                    disabled={addWatch.isPending || removeWatch.isPending}
+                    onClick={() => {
+                      if (inMyWatchlist) {
+                        const existing = watchlistQuery.data?.watchlist?.find(item => chartInstrumentKey(item.symbol) === currentKey);
+                        removeWatch.mutate(existing?.symbol ?? symbol);
+                      } else {
+                        addWatch.mutate({
+                          symbol,
+                          name: details.data?.name ?? formatStockSymbol(symbol),
+                          exchange: history.data?.exchange ?? 'NSE',
+                        });
+                      }
+                    }}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/60',
+                      inMyWatchlist && 'bg-primary/10 text-primary',
+                    )}
+                  >
+                    <span className="truncate font-medium">My Watchlist</span>
+                    {inMyWatchlist ? <Check className="h-3.5 w-3.5 shrink-0" /> : <Plus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+                  </button>
+                  {addWatch.isError && (
+                    <p className="px-2 text-[11px] text-warning">
+                      {addWatch.error instanceof ApiError && addWatch.error.status === 401
+                        ? 'Sign in to save to My Watchlist.'
+                        : 'Could not update My Watchlist.'}
+                    </p>
+                  )}
+                  {workspace.groups.map(group => {
+                    const included = group.symbols.some(item => chartInstrumentKey(item) === currentKey);
+                    return (
+                      <button
+                        key={group.id}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={included}
+                        onClick={() => toggleCustomGroup(group.id)}
+                        className={cn(
+                          'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/60',
+                          included && 'bg-primary/10 text-primary',
+                        )}
+                      >
+                        <span className="truncate font-medium">{group.name}</span>
+                        <span className="flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
+                          <span>{group.symbols.length}</span>
+                          {included ? <Check className="h-3.5 w-3.5 text-primary" /> : <Plus className="h-3.5 w-3.5" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <form
+                  className="mt-2 flex items-center gap-1.5 border-t border-border pt-2"
+                  onSubmit={event => {
+                    event.preventDefault();
+                    const name = pickerGroupName.trim().slice(0, 40);
+                    if (!name) return;
+                    const group = { id: crypto.randomUUID(), name, symbols: [symbol] };
+                    setWorkspace(previous => ({ ...previous, groups: [...previous.groups, group] }));
+                    setContextGroup(group.id);
+                    setPickerGroupName('');
+                  }}
+                >
+                  <input
+                    aria-label="New watchlist name"
+                    placeholder="New watchlist…"
+                    className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    value={pickerGroupName}
+                    onChange={event => setPickerGroupName(event.target.value)}
+                  />
+                  <Button type="submit" size="sm" variant="outline" className="h-7 shrink-0 px-2 text-xs">
+                    Add
+                  </Button>
+                </form>
+              </div>
+            )}
+          </div>
           <div className="chart-feed">
             {!replaying && <span>{sessionState}</span>}
             {!replaying && <span className={cn((connectionState === 'Offline' || connectionState === 'Reconnecting') && 'text-warning')}>{connectionState}</span>}
@@ -1653,188 +1812,442 @@ export function Chart() {
           </div>
         </div>
 
-        <div className="chart-commands">
-          <div className="chart-favorites">
-            {workspace.favorites.map(item => <Button key={item} size="sm" variant="ghost" className={cn(timeframe === item && 'bg-primary/10 text-primary')}
-              aria-pressed={timeframe === item} onClick={() => handleTimeframeChange(item)}>{RESOLUTIONS[item].label}</Button>)}
+        <div className="chart-commands flex flex-wrap items-center gap-1.5 py-1">
+          <div className="chart-favorites flex items-center gap-0.5 rounded-md bg-muted/30 p-0.5">
+            {workspace.favorites.map(item => (
+              <Button
+                key={item}
+                size="sm"
+                variant="ghost"
+                className={cn(
+                  'h-6 rounded px-2 text-xs font-medium',
+                  timeframe === item ? 'bg-primary/15 text-primary hover:bg-primary/20' : 'text-muted-foreground hover:text-foreground',
+                )}
+                aria-pressed={timeframe === item}
+                onClick={() => handleTimeframeChange(item)}
+              >
+                {RESOLUTIONS[item].label}
+              </Button>
+            ))}
           </div>
-          <select aria-label="Candle resolution" className="bg-card border rounded p-1" value={timeframe} onChange={event => handleTimeframeChange(event.target.value)}>
+          <select
+            aria-label="Candle resolution"
+            className="h-7 rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            value={timeframe}
+            onChange={event => handleTimeframeChange(event.target.value)}
+          >
             {GROUPS.map(group => <optgroup key={group.label} label={group.label}>
               {group.resolutions.map(item => <option key={item} value={item}>{RESOLUTIONS[chartResolution(item)].label}</option>)}
             </optgroup>)}
           </select>
-          <ChartToolButton label="Favorite current interval" aria-pressed={workspace.favorites.includes(timeframe)}
-            icon={<Star fill={workspace.favorites.includes(timeframe) ? 'currentColor' : 'none'} />}
-            onClick={() => setWorkspace(previous => ({ ...previous, favorites: previous.favorites.includes(timeframe) ? previous.favorites.filter(item => item !== timeframe) : [...previous.favorites, timeframe] }))} />
-          <select aria-label="Chart type" className="bg-card border rounded p-1" value={chartType} onChange={event => setWorkspace(previous => ({ ...previous, chartType: event.target.value as ChartType }))}>
+          <ChartToolButton
+            label="Favorite current interval"
+            className={cn('h-7 w-7', workspace.favorites.includes(timeframe) ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:text-foreground')}
+            aria-pressed={workspace.favorites.includes(timeframe)}
+            icon={<Star className="h-3.5 w-3.5" fill={workspace.favorites.includes(timeframe) ? 'currentColor' : 'none'} />}
+            onClick={() => setWorkspace(previous => ({ ...previous, favorites: previous.favorites.includes(timeframe) ? previous.favorites.filter(item => item !== timeframe) : [...previous.favorites, timeframe] }))}
+          />
+          <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+          <select
+            aria-label="Chart type"
+            className="h-7 rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            value={chartType}
+            onChange={event => setWorkspace(previous => ({ ...previous, chartType: event.target.value as ChartType }))}
+          >
             <option value="candles">Candles</option><option value="bars">Bars</option><option value="line">Line</option><option value="area">Area</option>
           </select>
-          <Button size="sm" variant="ghost" aria-pressed={showIndicators} onClick={() => setShowIndicators(value => !value)}><Layers /> Indicators</Button>
-          <Button size="sm" variant="ghost" disabled={replaying || saveAlert.isPending} onClick={() => openPriceAlert(quote?.price ?? chartData.at(-1)?.close ?? 0)}><Bell /> Alert</Button>
-          <Button ref={eventButton} size="sm" variant="ghost" aria-expanded={eventPanelOpen}
+          <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+          <Button
+            size="sm"
+            variant="ghost"
+            className={cn('h-7 gap-1.5 px-2 text-xs', showIndicators && 'bg-primary/15 text-primary hover:bg-primary/20')}
+            aria-pressed={showIndicators}
+            onClick={() => setShowIndicators(value => !value)}
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Indicators</span>
+            {workspace.indicators.length > 0 && (
+              <span className="rounded bg-background/70 px-1 font-mono text-[10px] leading-tight text-muted-foreground">
+                {workspace.indicators.filter(i => i.visible).length}
+              </span>
+            )}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={cn('h-7 gap-1.5 px-2 text-xs', showAlerts && 'bg-primary/15 text-primary hover:bg-primary/20')}
+            disabled={replaying || saveAlert.isPending}
+            onClick={() => openPriceAlert(quote?.price ?? chartData.at(-1)?.close ?? 0)}
+          >
+            <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Alert</span>
+          </Button>
+          <Button
+            ref={eventButton}
+            size="sm"
+            variant="ghost"
+            className={cn('h-7 gap-1.5 px-2 text-xs', eventPanelOpen && 'bg-primary/15 text-primary hover:bg-primary/20')}
+            aria-expanded={eventPanelOpen}
             onClick={() => {
               if (eventPanelOpen) { closeEvents(); return; }
               setEventPanel({ scope, id: null });
-            }}><Newspaper aria-hidden="true" /> Events</Button>
-          <Button size="sm" variant="ghost" aria-expanded={showWatchlist} onClick={() => setShowWatchlist(!showWatchlist)}>Watchlist <ChevronDown /></Button>
-          <ChartToolButton label="Fullscreen" icon={<Maximize2 />} shortcut="F" aria-pressed={fullscreen} onClick={handleFullscreen} />
-          <div role="group" aria-label="Workspace actions" className="flex items-center gap-1 border-l pl-1">
-            <ChartToolButton label="Workspace tools" icon={<Settings2 />} aria-expanded={showWorkspaceTools}
-              aria-controls="chart-workspace-controls" onClick={() => setShowWorkspaceTools(value => !value)} />
-            <ChartToolButton label="Layouts" icon={<LayoutGrid />} aria-expanded={showLayouts}
-              onClick={() => setShowLayouts(value => !value)} />
-            <ChartToolButton label={replaying ? 'Return to live' : 'Bar Replay'} icon={replaying ? <Radio /> : <Rewind />}
+            }}
+          >
+            <Newspaper className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Events</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={cn('h-7 gap-1 px-2 text-xs', showWatchlist && 'bg-primary/15 text-primary hover:bg-primary/20')}
+            aria-expanded={showWatchlist}
+            onClick={() => setShowWatchlist(!showWatchlist)}
+          >
+            <span>Watchlist</span>
+            <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showWatchlist && 'rotate-180')} aria-hidden="true" />
+          </Button>
+          <div role="group" aria-label="Workspace actions" className="ml-auto flex items-center gap-0.5 border-l border-border pl-1.5">
+            <ChartToolButton
+              label="Fullscreen"
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+              icon={<Maximize2 className="h-3.5 w-3.5" />}
+              shortcut="F"
+              aria-pressed={fullscreen}
+              onClick={handleFullscreen}
+            />
+            <ChartToolButton
+              label="Workspace tools"
+              className={cn('h-7 w-7', showWorkspaceTools ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:text-foreground')}
+              icon={<Settings2 className="h-3.5 w-3.5" />}
+              aria-expanded={showWorkspaceTools}
+              aria-controls="chart-workspace-controls"
+              onClick={() => setShowWorkspaceTools(value => !value)}
+            />
+            <ChartToolButton
+              label="Layouts"
+              className={cn('h-7 w-7', showLayouts ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:text-foreground')}
+              icon={<LayoutGrid className="h-3.5 w-3.5" />}
+              aria-expanded={showLayouts}
+              onClick={() => setShowLayouts(value => !value)}
+            />
+            <ChartToolButton
+              label={replaying ? 'Return to live' : 'Bar Replay'}
+              className={cn('h-7 w-7', replaying ? 'bg-warning/15 text-warning' : 'text-muted-foreground hover:text-foreground')}
+              icon={replaying ? <Radio className="h-3.5 w-3.5" /> : <Rewind className="h-3.5 w-3.5" />}
               aria-pressed={replaying}
-              disabled={!replaying && historyBars.length < 2} onClick={() => {
+              disabled={!replaying && historyBars.length < 2}
+              onClick={() => {
                 setReplayIndex(replaying ? null : Math.max(0, historyBars.length - 30));
                 setReplayPlaying(false); fittedScope.current = '';
-              }} />
+              }}
+            />
           </div>
         </div>
       </div>
 
       <section id="chart-workspace-controls" hidden={!showWorkspaceTools} aria-label="Workspace controls">
-        <div className="flex flex-wrap gap-x-3 gap-y-2 items-center px-2 py-1 border-b bg-muted/20">
-          <label className="flex items-center gap-1 text-xs">
-            Price pane layout
-            <select className="rounded border bg-card p-1" aria-label="Price pane layout" value={multiPane ? 'multi' : 'single'}
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-border bg-card/95 px-3 py-2 text-xs">
+          <label className="flex items-center gap-1.5 text-muted-foreground">
+            <span>Layout</span>
+            <select
+              className="h-7 rounded-md border border-border bg-muted/40 px-2 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              aria-label="Price pane layout"
+              value={multiPane ? 'multi' : 'single'}
               onChange={event => {
                 const pricePaneLayout = event.target.value === 'multi' ? 'multi' : 'single';
                 setWorkspace(previous => ({ ...previous, pricePaneLayout }));
                 setPaneMessage('');
-              }}>
+              }}
+            >
               <option value="single">Single chart</option><option value="multi">Multiple charts</option>
             </select>
           </label>
-          {multiPane && <form className="flex items-center gap-1" onSubmit={addPricePane}>
-            <input className="w-24 rounded border bg-card px-1" aria-label="Pane symbol" placeholder="Symbol"
+          {multiPane && <form className="flex items-center gap-1.5" onSubmit={addPricePane}>
+            <input className="h-7 w-24 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary" aria-label="Pane symbol" placeholder="Symbol"
               value={paneInput} onChange={event => { setPaneInput(event.target.value); setPaneMessage(''); }} />
-            <Button type="submit" variant="outline" size="sm" disabled={replaying || paneSymbols.length >= MAX_COMPANION_PANES}>Add pane</Button>
-            <span className="text-xs text-muted-foreground">{1 + paneSymbols.length} / 4 charts</span>
+            <Button type="submit" variant="outline" size="sm" className="h-7 px-2 text-xs" disabled={replaying || paneSymbols.length >= MAX_COMPANION_PANES}>Add pane</Button>
+            <span className="text-[11px] text-muted-foreground">{1 + paneSymbols.length}/4</span>
           </form>}
-          {paneMessage && <span role="status" className="text-xs">{paneMessage}</span>}
-          {multiPane && replaying && <span className="text-xs text-muted-foreground">Companion charts are hidden during replay.</span>}
-          <form className="flex items-center gap-1" onSubmit={event => {
+          {paneMessage && <span role="status" className="text-xs text-warning">{paneMessage}</span>}
+          {multiPane && replaying && <span className="text-[11px] text-muted-foreground">Companion charts hidden during replay.</span>}
+          <span className="h-4 w-px bg-border" aria-hidden="true" />
+          <form className="flex items-center gap-1.5" onSubmit={event => {
             event.preventDefault(); const next = normalizeChartSymbol(compareInput);
             if (next && chartInstrumentKey(next) !== instrument) setCompareSymbol(next);
           }}>
-            <input className="w-24 bg-card border rounded px-1" aria-label="Compare symbol" placeholder="Symbol" value={compareInput}
+            <input className="h-7 w-24 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary" aria-label="Compare symbol" placeholder="Compare…" value={compareInput}
               onChange={event => setCompareInput(event.target.value)} />
-            <Button type="submit" variant="ghost" size="sm" disabled={replaying}>Compare</Button>
-            {compareSymbol && <Button variant="ghost" size="sm" onClick={() => { setCompareSymbol(''); setCompareInput(''); }}>Remove {formatStockSymbol(compareSymbol)}</Button>}
+            <Button type="submit" variant="outline" size="sm" className="h-7 px-2 text-xs" disabled={replaying}>Compare</Button>
+            {compareSymbol && <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive" onClick={() => { setCompareSymbol(''); setCompareInput(''); }}>Remove {formatStockSymbol(compareSymbol)}</Button>}
           </form>
-          {compareSymbol && <Button size="sm" variant="ghost" aria-pressed={comparePane} onClick={() => setComparePane(value => !value)}>{comparePane ? 'Use overlay' : 'Separate chart'}</Button>}
-          <Button size="sm" variant="ghost" aria-pressed={strategyOverlay} onClick={() => setStrategyOverlay(value => !value)}>ORB levels</Button>
-          <Button size="sm" variant="ghost" disabled={replaying || !chartData.length} onClick={() => openPaperRisk()}>Paper risk and reward</Button>
-          <Button size="sm" variant="ghost" aria-pressed={tradeOverlay} disabled={replaying} onClick={() => setTradeOverlay(value => !value)}>Paper trades</Button>
-          {compareHistory.isError && <span role="status">Comparison history unavailable</span>}
-          <select aria-label="Chart theme" value={workspace.theme} onChange={event => setWorkspace(previous => ({ ...previous, theme: event.target.value as typeof workspace.theme }))}>
+          {compareSymbol && <Button size="sm" variant={comparePane ? 'secondary' : 'ghost'} className="h-7 px-2 text-xs" aria-pressed={comparePane} onClick={() => setComparePane(value => !value)}>{comparePane ? 'Use overlay' : 'Separate chart'}</Button>}
+          <span className="h-4 w-px bg-border" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-1">
+            <Button size="sm" variant={strategyOverlay ? 'secondary' : 'ghost'} className="h-7 px-2 text-xs" aria-pressed={strategyOverlay} onClick={() => setStrategyOverlay(value => !value)}>ORB levels</Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={replaying || !chartData.length} onClick={() => openPaperRisk()}>Paper R:R</Button>
+            <Button size="sm" variant={tradeOverlay ? 'secondary' : 'ghost'} className="h-7 px-2 text-xs" aria-pressed={tradeOverlay} disabled={replaying} onClick={() => setTradeOverlay(value => !value)}>Paper trades</Button>
+          </div>
+          {compareHistory.isError && <span role="status" className="text-xs text-warning">Comparison unavailable</span>}
+          <span className="h-4 w-px bg-border" aria-hidden="true" />
+          <select
+            aria-label="Chart theme"
+            className="h-7 rounded-md border border-border bg-muted/40 px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            value={workspace.theme}
+            onChange={event => setWorkspace(previous => ({ ...previous, theme: event.target.value as typeof workspace.theme }))}
+          >
             <option value="inherit">Follow terminal</option><option value="dark">Dark chart</option><option value="light">Light chart</option>
           </select>
-          <div role="group" aria-label="Price scale controls" className="flex flex-wrap items-center gap-1 border-l pl-2">
-            <label className="flex items-center gap-1 text-xs">
-              Price scale
-              <select className="rounded border bg-card p-1" value={workspace.priceScale ?? 'linear'} onChange={event => {
-                const priceScale = event.target.value === 'logarithmic' ? 'logarithmic' : 'linear';
-                setWorkspace(previous => ({ ...previous, priceScale }));
-              }}>
+          <div role="group" aria-label="Price scale controls" className="ml-auto flex flex-wrap items-center gap-1.5">
+            <label className="flex items-center gap-1.5 text-muted-foreground">
+              <span>Scale</span>
+              <select
+                className="h-7 rounded-md border border-border bg-muted/40 px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                value={workspace.priceScale ?? 'linear'}
+                onChange={event => {
+                  const priceScale = event.target.value === 'logarithmic' ? 'logarithmic' : 'linear';
+                  setWorkspace(previous => ({ ...previous, priceScale }));
+                }}
+              >
                 <option value="linear">Linear</option>
                 <option value="logarithmic">Logarithmic</option>
               </select>
             </label>
-            <Button size="sm" variant="ghost" onClick={() => chartRef.current?.priceScale('right').applyOptions({ autoScale: true })}>
-              Reset price scale
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => chartRef.current?.priceScale('right').applyOptions({ autoScale: true })}>
+              Reset scale
             </Button>
-            <Button size="sm" variant="ghost" aria-keyshortcuts="0" onClick={fitChart}>Fit chart</Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-keyshortcuts="0" onClick={fitChart}>Fit chart</Button>
           </div>
         </div>
       </section>
       {replaying && (
-        <section className="flex flex-wrap gap-2 items-center px-2 border-b" aria-label="Replay controls">
-          <Button size="sm" onClick={() => setReplayPlaying(value => !value)}>{replayPlaying ? 'Pause' : 'Play'}</Button>
-          <Button size="sm" variant="ghost" onClick={() => setReplayIndex(value => Math.min(historyBars.length - 1, (value ?? 0) + 1))}>Step</Button>
-          <select aria-label="Replay speed" value={replaySpeed} onChange={event => setReplaySpeed(Number(event.target.value))}>
+        <section className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-3 py-2 text-xs" aria-label="Replay controls">
+          <Button size="sm" className="h-7 px-3 text-xs" onClick={() => setReplayPlaying(value => !value)}>{replayPlaying ? 'Pause' : 'Play'}</Button>
+          <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => setReplayIndex(value => Math.min(historyBars.length - 1, (value ?? 0) + 1))}>Step</Button>
+          <select
+            aria-label="Replay speed"
+            value={replaySpeed}
+            onChange={event => setReplaySpeed(Number(event.target.value))}
+            className="h-7 rounded-md border border-border bg-muted/40 px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+          >
             <option value={1}>1×</option><option value={2}>2×</option><option value={4}>4×</option>
           </select>
-          <input aria-label="Replay bar" type="range" min={0} max={historyBars.length - 1} value={replayIndex ?? 0}
-            onChange={event => { setReplayPlaying(false); setReplayIndex(Number(event.target.value)); fittedScope.current = ''; }} />
-          <Button size="sm" variant="outline" onClick={() => {
+          <input
+            aria-label="Replay bar"
+            type="range"
+            min={0}
+            max={historyBars.length - 1}
+            value={replayIndex ?? 0}
+            className="h-1.5 w-44 min-w-[120px] cursor-pointer accent-primary"
+            onChange={event => { setReplayPlaying(false); setReplayIndex(Number(event.target.value)); fittedScope.current = ''; }}
+          />
+          <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => {
             setReplayPlaying(false); setReplayIndex(null); fittedScope.current = '';
           }}>Return to live</Button>
-          <span role="status">Live updates and new alerts paused</span>
+          <span role="status" className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-warning/15 px-2.5 py-0.5 text-[11px] font-medium text-warning">
+            <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />
+            Live updates & alerts paused
+          </span>
         </section>
       )}
       {workspaceSaveFailed && <div className="flex flex-wrap items-center gap-2 border-b bg-card px-3 py-2 text-sm">
         <p role="status" className="text-warning">Workspace changes are available for this session. Browser storage is unavailable.</p>
         <Button size="sm" variant="outline" onClick={persistWorkspace}>Retry workspace storage</Button>
       </div>}
-      {showLayouts && <section className="flex flex-wrap gap-2 p-2 border-b" aria-label="Named chart layouts">
-        <input className="border rounded px-1" aria-label="Layout name" value={layoutName} onChange={event => setLayoutName(event.target.value)} />
-        <Button size="sm" disabled={!layoutName.trim()} onClick={saveLayout}>Save layout</Button>
-        {layoutSaveFailed ? <>
-          <span role="status" className="text-warning">Layout changes are available for this session. Browser storage is unavailable.</span>
-          <Button size="sm" variant="outline" onClick={retryLayoutSave}>Retry layout storage</Button>
-        </> : layoutFeedback && <span role="status">{layoutFeedback}</span>}
-        <select aria-label="Saved layout" value={selectedLayout} onChange={event => {
-          const item = layouts.find(row => row.id === event.target.value);
-          setSelectedLayout(event.target.value); setLayoutName(item?.name ?? '');
-        }}><option value="">Choose layout</option>{layouts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-        <Button size="sm" disabled={!selected} onClick={loadLayout}>Load</Button>
-        <Button size="sm" disabled={!selected || !layoutName.trim()} onClick={() => setLayouts(previous => previous.map(item => item.id === selectedLayout ? { ...item, name: layoutName.trim().slice(0, 60) } : item))}>Rename</Button>
-        <Button size="sm" disabled={!selected} onClick={() => {
-          if (!selected) return;
-          const copy = { ...selected, id: crypto.randomUUID(), name: `${selected.name} copy` };
-          setLayouts(previous => [...previous, copy]); setSelectedLayout(copy.id); setLayoutName(copy.name);
-        }}>Duplicate</Button>
-        <Button size="sm" disabled={!selected} onClick={() => { setLayouts(previous => previous.filter(item => item.id !== selectedLayout)); setSelectedLayout(''); }}>Delete</Button>
-      </section>}
-      {showIndicators && (
-        <section className="border-b flex flex-wrap gap-2 p-2 items-center bg-card" aria-label="Indicator settings">
-          <select aria-label="Indicator kind" className="bg-card border rounded p-1" value={addKind} onChange={event => setAddKind(event.target.value as IndicatorKind)}>
-            {INDICATOR_KINDS.map(kind => <option key={kind} value={kind}>{indicatorName(kind)}</option>)}
-          </select>
-          <select aria-label="Strategy overlay preset" value="" onChange={event => {
-            const preset = STRATEGY_PRESETS.find(p => p.id === event.target.value);
-            if (!preset) return;
-            setWorkspace(previous => ({
-              ...previous,
-              indicators: preset.items.map(item => ({
-                id: crypto.randomUUID(),
-                kind: item.kind,
-                period: item.period ?? indicatorPeriod(item.kind),
-                color: studyColors[item.kind],
-                visible: true,
-              })),
-            }));
-            if (preset.orbOverlay) setStrategyOverlay(true);
-            setFeedback(`Applied ${preset.label} preset.`);
-          }}>
-            <option value="" disabled>Strategy presets</option>
-            {STRATEGY_PRESETS.map(preset => (
-              <option key={preset.id} value={preset.id}>{preset.label}</option>
-            ))}
-          </select>
-          <Button size="sm" onClick={() => setWorkspace(previous => ({ ...previous, indicators: [...previous.indicators, { id: crypto.randomUUID(), kind: addKind, period: indicatorPeriod(addKind), color: studyColors[addKind], visible: true }] }))}>Add indicator</Button>
-          {workspace.indicators.map((item, index) => (
-            <div className="flex items-center gap-1 border rounded px-1" key={item.id}>
-              <label><input type="checkbox" checked={item.visible} onChange={event => patchIndicator(item.id, { visible: event.target.checked })} /> {indicatorName(item.kind)}</label>
-              {item.visible && item.kind === 'VWAP' && !RESOLUTIONS[timeframe].minutes &&
-                <span className="text-xs text-muted-foreground">Intraday intervals only</span>}
-              {item.visible && item.kind === 'Volume Profile' &&
-                <span className="text-xs text-muted-foreground">Estimated from visible candles</span>}
-              {configurableIndicators.has(item.kind) &&
-                <input className="w-14 bg-card" type="number" min={2} max={250} aria-label={`${item.kind} period`} defaultValue={item.period} onBlur={event => {
-                  const period = Math.min(250, Math.max(2, Math.round(Number(event.target.value) || item.period)));
-                  event.target.value = String(period);
-                  patchIndicator(item.id, { period });
-                }} />}
-              <input className="w-6" type="color" value={item.color} aria-label={`${item.kind} color`} onChange={event => patchIndicator(item.id, { color: event.target.value })} />
-              <button type="button" aria-label={`Move ${item.kind} earlier`} disabled={!index} onClick={() => moveIndicator(index, -1)}>↑</button>
-              <button type="button" aria-label={`Move ${item.kind} later`} disabled={index === workspace.indicators.length - 1} onClick={() => moveIndicator(index, 1)}>↓</button>
-              <button type="button" aria-label={`Remove ${item.kind}`} onClick={() => setWorkspace(previous => ({ ...previous, indicators: previous.indicators.filter(row => row.id !== item.id) }))}>×</button>
+      {showLayouts && (
+        <section className="flex flex-wrap items-center gap-2 border-b border-border bg-card/95 px-3 py-2 text-xs" aria-label="Named chart layouts">
+          <div className="flex items-center gap-1.5">
+            <input
+              className="h-7 w-40 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              aria-label="Layout name"
+              placeholder="Layout name…"
+              value={layoutName}
+              onChange={event => setLayoutName(event.target.value)}
+            />
+            <Button size="sm" className="h-7 px-2.5 text-xs" disabled={!layoutName.trim()} onClick={saveLayout}>Save layout</Button>
+          </div>
+          <span className="h-4 w-px bg-border" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label="Saved layout"
+              value={selectedLayout}
+              className="h-7 rounded-md border border-border bg-muted/40 px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              onChange={event => {
+                const item = layouts.find(row => row.id === event.target.value);
+                setSelectedLayout(event.target.value); setLayoutName(item?.name ?? '');
+              }}
+            >
+              <option value="">Choose layout…</option>
+              {layouts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+            <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={!selected} onClick={loadLayout}>Load</Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!selected || !layoutName.trim()} onClick={() => setLayouts(previous => previous.map(item => item.id === selectedLayout ? { ...item, name: layoutName.trim().slice(0, 60) } : item))}>Rename</Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!selected} onClick={() => {
+              if (!selected) return;
+              const copy = { ...selected, id: crypto.randomUUID(), name: `${selected.name} copy` };
+              setLayouts(previous => [...previous, copy]); setSelectedLayout(copy.id); setLayoutName(copy.name);
+            }}>Duplicate</Button>
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive" disabled={!selected} onClick={() => { setLayouts(previous => previous.filter(item => item.id !== selectedLayout)); setSelectedLayout(''); }}>Delete</Button>
+          </div>
+          {layoutSaveFailed ? (
+            <div className="ml-auto flex items-center gap-2">
+              <span role="status" className="text-warning">Session only — storage unavailable</span>
+              <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={retryLayoutSave}>Retry</Button>
             </div>
-          ))}
-          <Button variant="ghost" size="sm" onClick={() => setWorkspace(previous => ({ ...previous, indicators: [] }))}>Clear indicators</Button>
+          ) : layoutFeedback && <span role="status" className="ml-auto text-[11px] text-muted-foreground">{layoutFeedback}</span>}
+        </section>
+      )}
+      {showIndicators && (
+        <section className="space-y-2 border-b border-border bg-card/95 px-3 py-2" aria-label="Indicator settings">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Indicator kind"
+                className="h-7 rounded-md border border-border bg-muted/40 px-2.5 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                value={addKind}
+                onChange={event => setAddKind(event.target.value as IndicatorKind)}
+              >
+                {INDICATOR_KINDS.map(kind => <option key={kind} value={kind}>{indicatorName(kind)}</option>)}
+              </select>
+              <Button
+                size="sm"
+                className="h-7 gap-1 px-2.5 text-xs"
+                onClick={() => setWorkspace(previous => ({ ...previous, indicators: [...previous.indicators, { id: crypto.randomUUID(), kind: addKind, period: indicatorPeriod(addKind), color: studyColors[addKind], visible: true }] }))}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add
+              </Button>
+            </div>
+            <span className="h-4 w-px bg-border" aria-hidden="true" />
+            <select
+              aria-label="Strategy overlay preset"
+              value=""
+              className="h-7 rounded-md border border-border bg-muted/40 px-2.5 text-xs text-muted-foreground focus:text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              onChange={event => {
+                const preset = STRATEGY_PRESETS.find(p => p.id === event.target.value);
+                if (!preset) return;
+                setWorkspace(previous => ({
+                  ...previous,
+                  indicators: preset.items.map(item => ({
+                    id: crypto.randomUUID(),
+                    kind: item.kind,
+                    period: item.period ?? indicatorPeriod(item.kind),
+                    color: studyColors[item.kind],
+                    visible: true,
+                  })),
+                }));
+                if (preset.orbOverlay) setStrategyOverlay(true);
+                setFeedback(`Applied ${preset.label} preset.`);
+              }}
+            >
+              <option value="" disabled>Presets…</option>
+              {STRATEGY_PRESETS.map(preset => (
+                <option key={preset.id} value={preset.id}>{preset.label}</option>
+              ))}
+            </select>
+            {workspace.indicators.length > 0 && (
+              <div className="ml-auto flex items-center gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  {workspace.indicators.filter(i => i.visible).length}/{workspace.indicators.length} active
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                  onClick={() => setWorkspace(previous => ({ ...previous, indicators: [] }))}
+                >
+                  Clear all
+                </Button>
+              </div>
+            )}
+          </div>
+          {workspace.indicators.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {workspace.indicators.map((item, index) => (
+                <div
+                  key={item.id}
+                  className={cn(
+                    'flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/30 py-0.5 pl-1.5 pr-1 text-xs transition-colors hover:border-border hover:bg-muted/50',
+                    !item.visible && 'opacity-55',
+                  )}
+                >
+                  <label
+                    title={`Change ${indicatorName(item.kind)} color`}
+                    className="relative flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-full ring-1 ring-white/20"
+                    style={{ backgroundColor: item.color }}
+                  >
+                    <input
+                      type="color"
+                      className="sr-only"
+                      value={item.color}
+                      aria-label={`${item.kind} color`}
+                      onChange={event => patchIndicator(item.id, { color: event.target.value })}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    aria-pressed={item.visible}
+                    title={item.visible ? `Hide ${indicatorName(item.kind)}` : `Show ${indicatorName(item.kind)}`}
+                    onClick={() => patchIndicator(item.id, { visible: !item.visible })}
+                    className={cn(
+                      'cursor-pointer whitespace-nowrap font-medium text-foreground focus-visible:outline focus-visible:outline-primary',
+                      !item.visible && 'line-through text-muted-foreground',
+                    )}
+                  >
+                    {indicatorName(item.kind)}
+                  </button>
+                  {configurableIndicators.has(item.kind) && (
+                    <input
+                      className="h-5 w-11 rounded bg-background/70 px-1 text-center font-mono text-[11px] tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                      type="number"
+                      min={2}
+                      max={250}
+                      aria-label={`${item.kind} period`}
+                      defaultValue={item.period}
+                      onBlur={event => {
+                        const period = Math.min(250, Math.max(2, Math.round(Number(event.target.value) || item.period)));
+                        event.target.value = String(period);
+                        patchIndicator(item.id, { period });
+                      }}
+                    />
+                  )}
+                  {item.visible && item.kind === 'VWAP' && !RESOLUTIONS[timeframe].minutes && (
+                    <span className="rounded bg-warning/15 px-1 text-[10px] text-warning">Intraday</span>
+                  )}
+                  {item.visible && item.kind === 'Volume Profile' && (
+                    <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">Visible</span>
+                  )}
+                  <span className="flex items-center gap-0.5 border-l border-border/60 pl-1 text-[11px] text-muted-foreground">
+                    <button
+                      type="button"
+                      aria-label={`Move ${item.kind} earlier`}
+                      disabled={!index}
+                      onClick={() => moveIndicator(index, -1)}
+                      className="rounded px-0.5 hover:bg-muted hover:text-foreground disabled:opacity-30"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${item.kind} later`}
+                      disabled={index === workspace.indicators.length - 1}
+                      onClick={() => moveIndicator(index, 1)}
+                      className="rounded px-0.5 hover:bg-muted hover:text-foreground disabled:opacity-30"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${item.kind}`}
+                      onClick={() => setWorkspace(previous => ({ ...previous, indicators: previous.indicators.filter(row => row.id !== item.id) }))}
+                      className="rounded px-1 text-xs leading-none hover:bg-destructive/15 hover:text-destructive"
+                    >
+                      ×
+                    </button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
       {!replaying && chartData.length > 0 && (paperRiskEditor?.scope === scope || linkedPositionRequest) && (
@@ -1843,44 +2256,149 @@ export function Chart() {
           onClose={closePaperRisk} onSave={savePaperRisk} />
       )}
       {showAlerts && (
-        <section className="bg-card border-b p-2 flex flex-wrap gap-2 items-center" aria-label="Chart alerts">
-          <strong>Alerts for {formatStockSymbol(symbol)}</strong>
-          <Button size="sm" variant="ghost" aria-pressed={monitorAlerts} disabled={replaying} onClick={() => setMonitorAlerts(value => !value)}>
-            {monitorAlerts ? 'Stop monitoring while open' : 'Monitor while open'}
-          </Button>
-          <Button size="sm" variant="ghost" aria-pressed={showAlertAudit} onClick={() => setShowAlertAudit(value => !value)}>Alert history</Button>
-          <Button size="sm" variant="outline" disabled={replaying || alertsNeedKey || checkAlerts.isPending} onClick={() => checkAlerts.mutate()}>Check alerts now</Button>
-          <Button size="sm" disabled={replaying || saveAlert.isPending} onClick={() => openPriceAlert(quote?.price ?? chartData.at(-1)?.close ?? 0)}>New price alert</Button>
-          {alertDraft && <form className="flex flex-wrap gap-2 items-center" onSubmit={event => { event.preventDefault(); if (!replaying && !alertsNeedKey && !saveAlert.isPending) saveAlert.mutate(alertDraft); }}>
-            <span>{formatStockSymbol(alertDraft.symbol)}</span>
-            <select aria-label="Alert condition" value={alertDraft.direction} onChange={event => setAlertDraft({ ...alertDraft, direction: event.target.value, price: event.target.value.startsWith('rsi_') ? 70 : alertDraft.price })}>
-              <option value="above">At or above</option><option value="below">At or below</option>
-              <option value="cross_above">Crosses above</option><option value="cross_below">Crosses below</option>
-              <option value="enter_range">Enters range</option><option value="leave_range">Leaves range</option>
-              <option value="rsi_above">Daily RSI crosses above</option><option value="rsi_below">Daily RSI crosses below</option>
-              <option value="ma_cross_above">Daily SMA crosses above</option><option value="ma_cross_below">Daily SMA crosses below</option>
-            </select>
-            {!alertDraft.direction.startsWith('ma_') && <input className="w-28 border rounded" aria-label="Alert price" type="number" ref={alertPriceInputRef} min="0.01" step="0.01" required value={alertDraft.price || ''}
-              onChange={event => setAlertDraft({ ...alertDraft, price: Number(event.target.value) })} />}
-            {['enter_range', 'leave_range'].includes(alertDraft.direction) && <label>Upper level <input className="w-24" type="number" step="0.01" required
-              value={alertDraft.upper ?? ''} onChange={event => setAlertDraft({ ...alertDraft, upper: Number(event.target.value) })} /></label>}
-            {/^(rsi|ma)_/.test(alertDraft.direction) && <label>Period <input className="w-16" type="number" min={2} max={200} required
-              value={alertDraft.period ?? 14} onChange={event => setAlertDraft({ ...alertDraft, period: Number(event.target.value) })} /></label>}
-            {alertDraft.direction.startsWith('ma_') && <label>Slow period <input className="w-16" type="number" min={3} max={250} required
-              value={alertDraft.slow ?? 21} onChange={event => setAlertDraft({ ...alertDraft, slow: Number(event.target.value) })} /></label>}
-            <label>Expires <input type="date" value={alertDraft.expires ?? ''} onChange={event => setAlertDraft({ ...alertDraft, expires: event.target.value })} /></label>
-            <label><input type="checkbox" checked={alertDraft.sessionOnly ?? true} onChange={event => setAlertDraft({ ...alertDraft, sessionOnly: event.target.checked })} /> NSE session only</label>
-            <label><input type="checkbox" checked={alertDraft.rearm ?? false} onChange={event => setAlertDraft({ ...alertDraft, rearm: event.target.checked })} /> Repeat</label>
-            {typeof Notification !== 'undefined' && <label><input type="checkbox" checked={alertDraft.browser ?? false} onChange={async event => {
-              if (!event.target.checked) { setAlertDraft({ ...alertDraft, browser: false }); return; }
-              const permission = await Notification.requestPermission().catch(() => 'denied');
-              if (permission === 'granted') setAlertDraft(previous => previous ? { ...previous, browser: true } : null);
-              else setFeedback('Browser notifications were not enabled');
-            }} /> Browser notification</label>}
-            <label><input type="checkbox" checked={alertDraft.telegram ?? false} onChange={event => setAlertDraft({ ...alertDraft, telegram: event.target.checked })} /> Telegram</label>
-            <Button size="sm" type="submit" disabled={saveAlert.isPending || replaying || alertsNeedKey}>{saveAlert.isPending ? 'Saving alert…' : 'Save alert'}</Button>
-            <Button size="sm" variant="ghost" type="button" onClick={() => setAlertDraft(null)}>Cancel</Button>
-          </form>}
+        <section className="space-y-2 border-b border-border bg-card/95 px-3 py-2 text-xs" aria-label="Chart alerts">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2">
+              <Bell className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <strong className="text-xs font-semibold tracking-tight text-foreground">
+                Alerts for {formatStockSymbol(symbol)}
+              </strong>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="sm" variant={monitorAlerts ? 'secondary' : 'ghost'} className="h-7 px-2 text-xs" aria-pressed={monitorAlerts} disabled={replaying} onClick={() => setMonitorAlerts(value => !value)}>
+                {monitorAlerts ? 'Stop monitoring' : 'Monitor while open'}
+              </Button>
+              <Button size="sm" variant={showAlertAudit ? 'secondary' : 'ghost'} className="h-7 px-2 text-xs" aria-pressed={showAlertAudit} onClick={() => setShowAlertAudit(value => !value)}>
+                History
+              </Button>
+              <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={replaying || alertsNeedKey || checkAlerts.isPending} onClick={() => checkAlerts.mutate()}>
+                Check now
+              </Button>
+              <Button size="sm" className="h-7 gap-1 px-2.5 text-xs" disabled={replaying || saveAlert.isPending} onClick={() => openPriceAlert(quote?.price ?? chartData.at(-1)?.close ?? 0)}>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                New alert
+              </Button>
+            </div>
+            <span className="ml-auto text-[11px] text-muted-foreground">
+              {alertQuery.isPending ? 'Loading…' : !alertQuery.isError && !activeAlerts.length ? 'No alerts saved' : `${activeAlerts.length} saved`}
+            </span>
+          </div>
+          {alertDraft && (
+            <form
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-border/80 bg-muted/25 p-2.5"
+              onSubmit={event => { event.preventDefault(); if (!replaying && !alertsNeedKey && !saveAlert.isPending) saveAlert.mutate(alertDraft); }}
+            >
+              <span className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+                {formatStockSymbol(alertDraft.symbol)}
+              </span>
+              <select
+                aria-label="Alert condition"
+                value={alertDraft.direction}
+                onChange={event => setAlertDraft({ ...alertDraft, direction: event.target.value, price: event.target.value.startsWith('rsi_') ? 70 : alertDraft.price })}
+                className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              >
+                <option value="above">At or above</option><option value="below">At or below</option>
+                <option value="cross_above">Crosses above</option><option value="cross_below">Crosses below</option>
+                <option value="enter_range">Enters range</option><option value="leave_range">Leaves range</option>
+                <option value="rsi_above">Daily RSI crosses above</option><option value="rsi_below">Daily RSI crosses below</option>
+                <option value="ma_cross_above">Daily SMA crosses above</option><option value="ma_cross_below">Daily SMA crosses below</option>
+              </select>
+              {!alertDraft.direction.startsWith('ma_') && (
+                <input
+                  className="h-7 w-24 rounded-md border border-border bg-background px-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  aria-label="Alert price"
+                  type="number"
+                  ref={alertPriceInputRef}
+                  min="0.01"
+                  step="0.01"
+                  required
+                  value={alertDraft.price || ''}
+                  onChange={event => setAlertDraft({ ...alertDraft, price: Number(event.target.value) })}
+                />
+              )}
+              {['enter_range', 'leave_range'].includes(alertDraft.direction) && (
+                <label className="flex items-center gap-1.5 text-muted-foreground">
+                  Upper
+                  <input
+                    className="h-7 w-24 rounded-md border border-border bg-background px-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    type="number"
+                    step="0.01"
+                    required
+                    value={alertDraft.upper ?? ''}
+                    onChange={event => setAlertDraft({ ...alertDraft, upper: Number(event.target.value) })}
+                  />
+                </label>
+              )}
+              {/^(rsi|ma)_/.test(alertDraft.direction) && (
+                <label className="flex items-center gap-1.5 text-muted-foreground">
+                  Period
+                  <input
+                    className="h-7 w-16 rounded-md border border-border bg-background px-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    type="number"
+                    min={2}
+                    max={200}
+                    required
+                    value={alertDraft.period ?? 14}
+                    onChange={event => setAlertDraft({ ...alertDraft, period: Number(event.target.value) })}
+                  />
+                </label>
+              )}
+              {alertDraft.direction.startsWith('ma_') && (
+                <label className="flex items-center gap-1.5 text-muted-foreground">
+                  Slow
+                  <input
+                    className="h-7 w-16 rounded-md border border-border bg-background px-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                    type="number"
+                    min={3}
+                    max={250}
+                    required
+                    value={alertDraft.slow ?? 21}
+                    onChange={event => setAlertDraft({ ...alertDraft, slow: Number(event.target.value) })}
+                  />
+                </label>
+              )}
+              <label className="flex items-center gap-1.5 text-muted-foreground">
+                Expires
+                <input
+                  type="date"
+                  value={alertDraft.expires ?? ''}
+                  onChange={event => setAlertDraft({ ...alertDraft, expires: event.target.value })}
+                  className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-3 px-1 text-muted-foreground">
+                <label className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
+                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.sessionOnly ?? true} onChange={event => setAlertDraft({ ...alertDraft, sessionOnly: event.target.checked })} />
+                  NSE session
+                </label>
+                <label className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
+                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.rearm ?? false} onChange={event => setAlertDraft({ ...alertDraft, rearm: event.target.checked })} />
+                  Repeat
+                </label>
+                {typeof Notification !== 'undefined' && (
+                  <label className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
+                    <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.browser ?? false} onChange={async event => {
+                      if (!event.target.checked) { setAlertDraft({ ...alertDraft, browser: false }); return; }
+                      const permission = await Notification.requestPermission().catch(() => 'denied');
+                      if (permission === 'granted') setAlertDraft(previous => previous ? { ...previous, browser: true } : null);
+                      else setFeedback('Browser notifications were not enabled');
+                    }} />
+                    Browser
+                  </label>
+                )}
+                <label className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
+                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.telegram ?? false} onChange={event => setAlertDraft({ ...alertDraft, telegram: event.target.checked })} />
+                  Telegram
+                </label>
+              </div>
+              <div className="ml-auto flex items-center gap-1.5">
+                <Button size="sm" variant="ghost" type="button" className="h-7 px-2 text-xs" onClick={() => setAlertDraft(null)}>Cancel</Button>
+                <Button size="sm" type="submit" className="h-7 px-3 text-xs" disabled={saveAlert.isPending || replaying || alertsNeedKey}>
+                  {saveAlert.isPending ? 'Saving…' : 'Save alert'}
+                </Button>
+              </div>
+            </form>
+          )}
           {alertsNeedKey && <AlertApiAccess<{ rules: AlertRule[] }> onConnect={rules => {
             saveAlert.reset();
             deleteAlert.reset();
@@ -1889,20 +2407,53 @@ export function Chart() {
             queryClient.setQueryData(['chart-alert-rules'], rules);
             void queryClient.resetQueries({ queryKey: ['chart-alert-audit'] });
           }} />}
-          {feedback === ALERT_SAVED_MESSAGE && <div ref={alertConfirmation} tabIndex={-1} role="group" aria-label={feedback}
-            className="rounded px-1 py-0.5 text-sm font-medium text-bullish"><span aria-hidden="true">{feedback}</span></div>}
-          {!alertsNeedKey && alertError && <span role="alert" className="text-warning">{saveAlert.isError ? 'Alert rejected. ' : ''}{alertErrorMessage(alertError)}</span>}
-          {alertQuery.isPending ? <span>Loading…</span> : !alertQuery.isError && !activeAlerts.length && <span>No alerts saved</span>}
-          {activeAlerts.map(rule => <div key={rule.id} className="flex gap-1 items-center border rounded px-1">
-            <span>{rule.type} {formatQuotePrice(rule.price)} · {rule.paused ? 'Paused' : rule.expires && rule.expires < sessionDay ? 'Expired' : rule.rung ? 'Triggered' : 'Active'}</span>
-            <button type="button" disabled={alertsNeedKey || pauseAlert.isPending} onClick={() => pauseAlert.mutate(rule)}>{rule.paused ? 'Resume' : 'Pause'}</button>
-            <button aria-label="Delete alert" type="button" disabled={alertsNeedKey || deleteAlert.isPending} onClick={() => deleteAlert.mutate(rule.id)}>×</button>
-          </div>)}
-          {showAlertAudit && <div className="w-full max-h-32 overflow-auto" aria-label="Alert audit history">
-            {alertAudit.isError ? 'History unavailable' : alertAudit.data?.events?.length
-              ? alertAudit.data.events.slice(-20).reverse().map((item, index) => <p key={index}>{formatStockSymbol(item.symbol)} · {item.event} · {IST_CLOCK_SECONDS.format(new Date(item.time))} IST</p>)
-              : 'No audit events'}
-          </div>}
+          {feedback === ALERT_SAVED_MESSAGE && (
+            <div ref={alertConfirmation} tabIndex={-1} role="group" aria-label={feedback}
+              className="rounded-md bg-bullish/15 px-2 py-1 text-xs font-medium text-bullish">
+              <span aria-hidden="true">{feedback}</span>
+            </div>
+          )}
+          {!alertsNeedKey && alertError && (
+            <p role="alert" className="text-xs text-warning">{saveAlert.isError ? 'Alert rejected. ' : ''}{alertErrorMessage(alertError)}</p>
+          )}
+          {activeAlerts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeAlerts.map(rule => {
+                const statusLabel = rule.paused ? 'Paused' : rule.expires && rule.expires < sessionDay ? 'Expired' : rule.rung ? 'Triggered' : 'Active';
+                const dotColor = statusLabel === 'Active' ? 'bg-bullish' : statusLabel === 'Triggered' ? 'bg-warning' : 'bg-muted-foreground';
+                return (
+                  <div key={rule.id} className="flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/30 py-0.5 pl-2.5 pr-1 text-xs">
+                    <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', dotColor)} aria-hidden="true" />
+                    <span className="font-mono font-medium text-foreground">{rule.type} {formatQuotePrice(rule.price)}</span>
+                    <span className="text-[10px] text-muted-foreground">{statusLabel}</span>
+                    <span className="flex items-center gap-0.5 border-l border-border/60 pl-1">
+                      <button type="button" disabled={alertsNeedKey || pauseAlert.isPending}
+                        onClick={() => pauseAlert.mutate(rule)}
+                        className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40">
+                        {rule.paused ? 'Resume' : 'Pause'}
+                      </button>
+                      <button aria-label="Delete alert" type="button" disabled={alertsNeedKey || deleteAlert.isPending}
+                        onClick={() => deleteAlert.mutate(rule.id)}
+                        className="rounded px-1 text-xs leading-none text-muted-foreground hover:bg-destructive/15 hover:text-destructive disabled:opacity-40">
+                        ×
+                      </button>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {showAlertAudit && (
+            <div className="max-h-32 w-full space-y-1 overflow-auto rounded-md border border-border/70 bg-muted/20 p-2 text-[11px]" aria-label="Alert audit history">
+              {alertAudit.isError ? <p className="text-warning">History unavailable</p> : alertAudit.data?.events?.length
+                ? alertAudit.data.events.slice(-20).reverse().map((item, index) => (
+                  <p key={index} className="text-muted-foreground">
+                    <span className="font-mono text-foreground">{formatStockSymbol(item.symbol)}</span> · {item.event} · {IST_CLOCK_SECONDS.format(new Date(item.time))} IST
+                  </p>
+                ))
+                : <p className="text-muted-foreground">No audit events</p>}
+            </div>
+          )}
         </section>
       )}
       </div>
@@ -1913,45 +2464,136 @@ export function Chart() {
           onClick={event => { if (event.target === event.currentTarget && compact) setShowWatchlist(false); }}>
         <div className="chart-watchlist-content" inert={!showWatchlist}>
 
-          <div className="px-4 py-3 border-b border-border flex items-center justify-between">
-            <h2 id="chart-watchlist-title" className="text-sm font-semibold">Watchlist</h2>
-            <Button size="sm" variant="outline" className="h-7" onClick={() => setShowWatchlist(false)}>
+          <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
+            <h2 id="chart-watchlist-title" className="text-sm font-semibold tracking-tight">Watchlist</h2>
+            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => setShowWatchlist(false)}>
               Close
             </Button>
           </div>
-          <nav className="flex flex-wrap gap-1 p-1" aria-label="Chart context">
-            {(['watchlist', 'details', 'fundamentals', 'news'] as const).map(tab => <Button key={tab} size="sm" variant={contextTab === tab ? 'primary' : 'ghost'} onClick={() => setContextTab(tab)} aria-pressed={contextTab === tab}>{tab}</Button>)}
+          <nav className="grid grid-cols-4 border-b border-border bg-muted/20" aria-label="Chart context">
+            {([
+              ['watchlist', 'List'],
+              ['details', 'Details'],
+              ['fundamentals', 'Stats'],
+              ['news', 'News'],
+            ] as const).map(([tab, label]) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setContextTab(tab)}
+                aria-pressed={contextTab === tab}
+                className={cn(
+                  'whitespace-nowrap border-b-2 px-1 py-2 text-[11px] font-medium transition-colors focus-visible:outline focus-visible:outline-primary',
+                  contextTab === tab
+                    ? 'border-primary bg-primary/10 text-primary'
+                    : 'border-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                )}
+              >
+                {label}
+              </button>
+            ))}
           </nav>
-          {contextTab !== 'watchlist' && <div className="p-2 max-h-56 overflow-auto">
-            {contextTab === 'news' ? news.isPending ? 'Loading news…' : news.data?.news?.length ? news.data.news.map((item, index) => <p key={index}>{item.title}</p>) : 'No news available'
-              : details.isPending ? 'Loading details…' : details.data ? <>
-                <p>{formatStockSymbol(details.data.name ?? symbol)} · {details.data.sector ?? 'Sector unavailable'}</p>
-                {contextTab === 'details' && !replaying && <p>Day high {formatQuotePrice(quote?.dayHigh)} · Day low {formatQuotePrice(quote?.dayLow)}</p>}
-                {contextTab === 'fundamentals' && <p>Market cap {formatQuotePrice(details.data.marketCap)} · P/E {details.data.pe ?? '—'} · ROE {details.data.roe ?? '—'}</p>}
-              </> : 'Details unavailable'}
+          {contextTab !== 'watchlist' && <div className="max-h-72 space-y-2 overflow-auto p-3 text-xs">
+            {contextTab === 'news' ? news.isPending ? <p className="text-muted-foreground">Loading news…</p> : news.data?.news?.length ? news.data.news.map((item, index) => (
+              <p key={index} className="border-b border-border/40 pb-2 leading-snug last:border-b-0">{item.title}</p>
+            )) : <p className="text-muted-foreground">No news available</p>
+              : details.isPending ? <p className="text-muted-foreground">Loading details…</p> : details.data ? <>
+                <p className="font-semibold text-foreground">{formatStockSymbol(details.data.name ?? symbol)}</p>
+                <p className="text-muted-foreground">{details.data.sector ?? 'Sector unavailable'}</p>
+                {contextTab === 'details' && !replaying && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <span className="block text-[10px] text-muted-foreground">Day high</span>
+                      <span className="font-mono font-semibold">{formatQuotePrice(quote?.dayHigh)}</span>
+                    </div>
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <span className="block text-[10px] text-muted-foreground">Day low</span>
+                      <span className="font-mono font-semibold">{formatQuotePrice(quote?.dayLow)}</span>
+                    </div>
+                  </div>
+                )}
+                {contextTab === 'fundamentals' && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <span className="block text-[10px] text-muted-foreground">Market cap</span>
+                      <span className="font-mono font-semibold">{formatQuotePrice(details.data.marketCap)}</span>
+                    </div>
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <span className="block text-[10px] text-muted-foreground">P/E</span>
+                      <span className="font-mono font-semibold">{details.data.pe ?? '—'}</span>
+                    </div>
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <span className="block text-[10px] text-muted-foreground">ROE</span>
+                      <span className="font-mono font-semibold">{details.data.roe ?? '—'}</span>
+                    </div>
+                  </div>
+                )}
+              </> : <p className="text-muted-foreground">Details unavailable</p>}
           </div>}
           {contextTab === 'watchlist' && <div>
-            <div className="flex flex-wrap gap-1 p-1">
-              <select aria-label="Watchlist group" value={contextGroup} onChange={event => setContextGroup(event.target.value)}>
+            <div className="space-y-1.5 p-2.5">
+              <select
+                aria-label="Watchlist group"
+                value={contextGroup}
+                onChange={event => setContextGroup(event.target.value)}
+                className="h-8 w-full rounded-md border border-border bg-muted/40 px-2.5 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              >
                 <option value="my">My Watchlist</option><option value="quick">Quick list</option>
                 <option value="intraday">Intraday</option><option value="portfolio">Portfolio</option>
                 {workspace.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
               </select>
+              <form className="flex items-center gap-1.5" onSubmit={event => {
+                event.preventDefault();
+                if (!groupName.trim()) return;
+                const group = { id: crypto.randomUUID(), name: groupName.trim().slice(0, 40), symbols: [symbol] };
+                setWorkspace(previous => ({ ...previous, groups: [...previous.groups, group] }));
+                setContextGroup(group.id);
+                setGroupName('');
+              }}>
+                <input
+                  aria-label="New group name"
+                  placeholder="New group…"
+                  className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  value={groupName}
+                  onChange={event => setGroupName(event.target.value)}
+                />
+                <Button type="submit" size="sm" variant="outline" className="h-7 shrink-0 px-2.5 text-xs">
+                  Create
+                </Button>
+              </form>
+              {contextGroup === 'my' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 w-full text-xs"
+                  disabled={addWatch.isPending || removeWatch.isPending}
+                  onClick={() => {
+                    if (inMyWatchlist) {
+                      const existing = watchlistQuery.data?.watchlist?.find(item => chartInstrumentKey(item.symbol) === currentKey);
+                      removeWatch.mutate(existing?.symbol ?? symbol);
+                    } else {
+                      addWatch.mutate({
+                        symbol,
+                        name: details.data?.name ?? formatStockSymbol(symbol),
+                        exchange: history.data?.exchange ?? 'NSE',
+                      });
+                    }
+                  }}
+                >
+                  {inMyWatchlist ? `✓ ${formatStockSymbol(symbol)} in My Watchlist` : `+ Add ${formatStockSymbol(symbol)} to My Watchlist`}
+                </Button>
+              )}
+              {customGroup && (
+                <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs"
+                  onClick={() => toggleCustomGroup(customGroup.id)}>
+                  {customGroup.symbols.some(item => chartInstrumentKey(item) === currentKey)
+                    ? `✓ ${formatStockSymbol(symbol)} in ${customGroup.name}`
+                    : `+ Add ${formatStockSymbol(symbol)}`}
+                </Button>
+              )}
             </div>
-            <form className="flex flex-wrap gap-1 p-1" onSubmit={event => {
-              event.preventDefault();
-              if (!groupName.trim()) return;
-              const group = { id: crypto.randomUUID(), name: groupName.trim().slice(0, 40), symbols: [symbol] };
-              setWorkspace(previous => ({ ...previous, groups: [...previous.groups, group] }));
-              setContextGroup(group.id);
-              setGroupName('');
-            }}>
-              <input aria-label="New group name" placeholder="Group name" className="border rounded w-32" value={groupName} onChange={event => setGroupName(event.target.value)} />
-              <Button type="submit" size="sm">Create group</Button>
-              {customGroup && <Button type="button" size="sm" onClick={() => setWorkspace(previous => ({ ...previous, groups: previous.groups.map(group =>
-                group.id === customGroup.id ? { ...group, symbols: [...new Set([...group.symbols, symbol])] } : group) }))}>Add {formatStockSymbol(symbol)}</Button>}
-            </form>
-            {contextGroup === 'my' && !watchRows.length && <p className="p-2">{watchlistQuery.isPending ? 'Loading watchlist…' : watchlistQuery.error instanceof ApiError && watchlistQuery.error.status === 401 ? 'Sign in to load My Watchlist, or choose Quick list.' : watchlistQuery.isError ? 'Watchlist unavailable' : 'Watchlist is empty'}</p>}
+            {contextGroup === 'my' && !watchRows.length && <p className="p-3 text-xs text-muted-foreground">{watchlistQuery.isPending ? 'Loading watchlist…' : watchlistQuery.error instanceof ApiError && watchlistQuery.error.status === 401 ? 'Sign in to load My Watchlist, or choose Quick list.' : watchlistQuery.isError ? 'Watchlist unavailable' : 'Watchlist is empty'}</p>}
             {watchRows.length > 0 && (
               <ChartWatchlistTable rows={watchRows} quotes={contextQuotes.data} quoteFailed={contextQuotes.isError} now={clock}
                 schedule={exchangeSchedule.data} selectedSymbol={symbol}

@@ -140,13 +140,34 @@ export function Market() {
     queryFn: ({ signal }) => api.get<{
       data?: {
         current?: { pe?: number; pb?: number; div_yield?: number };
-        pe?: number; pb?: number; div_yield?: number;
+        pe?: number | { current?: number; percentile?: number };
+        pb?: number | { current?: number; percentile?: number };
+        div_yield?: number | { current?: number; percentile?: number };
+        div_yield_pct?: number | { current?: number; percentile?: number };
         date?: string;
       };
     }>('/nse-mcp/valuation/Nifty%2050', { signal }),
     staleTime: 900_000,
     retry: 1,
   });
+  const metricValue = (v: unknown): number | string => {
+    if (typeof v === 'number') return v;
+    if (v && typeof v === 'object' && 'current' in v && typeof (v as { current?: unknown }).current === 'number') {
+      return (v as { current: number }).current;
+    }
+    return '—';
+  };
+  const metricPercentile = (v: unknown): number | undefined => {
+    if (v && typeof v === 'object' && 'percentile' in v && typeof (v as { percentile?: unknown }).percentile === 'number') {
+      return (v as { percentile: number }).percentile;
+    }
+    return undefined;
+  };
+  const valData = nseValuation.data?.data;
+  const peVal = valData?.current?.pe ?? metricValue(valData?.pe);
+  const pbVal = valData?.current?.pb ?? metricValue(valData?.pb);
+  const divYieldVal = valData?.current?.div_yield ?? metricValue(valData?.div_yield_pct ?? valData?.div_yield);
+  const pePct = metricPercentile(valData?.pe);
 
   return (
     <div className="research-workspace space-y-4 md:space-y-6">
@@ -545,10 +566,10 @@ export function Market() {
             <div className="rounded-lg bg-muted/40 p-3">
               <p className="text-xs text-muted-foreground">Nifty 50 Valuation</p>
               <p className="font-mono text-sm font-semibold">
-                P/E {nseValuation.data?.data?.current?.pe ?? nseValuation.data?.data?.pe ?? '—'} · P/B {nseValuation.data?.data?.current?.pb ?? nseValuation.data?.data?.pb ?? '—'}
+                P/E {peVal} · P/B {pbVal}
               </p>
               <p className="text-xs text-muted-foreground">
-                Div Yield {nseValuation.data?.data?.current?.div_yield ?? nseValuation.data?.data?.div_yield ?? '—'}%
+                Div Yield {divYieldVal}%{pePct !== undefined ? ` · P/E ${pePct}th pct` : ''}
               </p>
             </div>
           </CardBody>

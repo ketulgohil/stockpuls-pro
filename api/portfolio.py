@@ -284,6 +284,41 @@ def remove_from_watchlist_endpoint(
 
 
 @router.get(
+    "/nifty50",
+    summary="Get live NIFTY 50 constituents",
+    description="Fetches current NIFTY 50 constituents from the official NSE archive CSV (cached 24h) with fallback."
+)
+def get_live_nifty50(refresh: bool = False):
+    from core.nifty50 import fetch_live_nifty50
+    return fetch_live_nifty50(force_refresh=refresh)
+
+
+@router.post(
+    "/watchlist/sync-nifty50",
+    summary="Sync NIFTY 50 into watchlist",
+    description="Fetches live NIFTY 50 constituents from NSE and adds any missing symbols to the saved watchlist."
+)
+def sync_nifty50_watchlist(refresh: bool = False, auth: bool = Depends(verify_api_key)):
+    from core.nifty50 import fetch_live_nifty50
+    data = fetch_live_nifty50(force_refresh=refresh)
+    existing = {item.get("symbol", "").upper() for item in get_watchlist()}
+    added = []
+    for row in data["constituents"]:
+        sym = row["symbol"].upper()
+        if sym not in existing:
+            add_to_watchlist(sym, row["name"])
+            existing.add(sym)
+            added.append(sym)
+    return {
+        "status": "success",
+        "source": data["source"],
+        "added_count": len(added),
+        "added": added,
+        "total_watchlist": len(get_watchlist()),
+    }
+
+
+@router.get(
     "/portfolio/live-pnl",
     response_model=PortfolioResponse,
     summary="Get Real-time Portfolio P&L"

@@ -37,6 +37,10 @@ Authorized profile checks / permitted URL / upload
 
 Review `core/backtest.py` and `core/intraday/backtest.py` for fill timing before reuse. Verify historical candle coverage for each symbol and interval; `api/gold.py` alone does not establish suitable intraday data.
 
+## Phase 1 storage boundary
+
+The [manual inbox](MANUAL_IMPORTS.md) uses a dedicated local SQLite store for `sources`, `jobs` and `evidence`. Validation is synchronous and serialized. The API exposes metadata only. Reference submission makes no network request. The existing paper desk, file-backed portfolios, database models and Alembic history remain separate. The wider model below is for later releases.
+
 ## Proposed persistence
 
 | Records | Purpose |

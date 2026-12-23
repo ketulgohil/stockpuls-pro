@@ -3,7 +3,7 @@
  * Handles reconnection, subscription management, and message routing
  */
 
-import { getEnv } from './client';
+import { resolveWsUrl } from '@/lib/wsUrl';
 import { useAppStore } from '@/stores/useAppStore';
 
 // Message types
@@ -363,9 +363,7 @@ let chartWS: WebSocketManager | null = null;
 let sentinelWS: WebSocketManager | null = null;
 
 function getWSUrl(path: string): string {
-  const env = getEnv();
-  const baseUrl = env.VITE_WS_URL.replace(/^http/, 'ws').replace(/\/$/, '');
-  return `${baseUrl}${path}`;
+  return resolveWsUrl(path);
 }
 
 export function getMarketWS(): WebSocketManager {

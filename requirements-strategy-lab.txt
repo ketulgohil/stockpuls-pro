@@ -1,0 +1,2 @@
+# Local video validation; no transcription or OCR dependencies needed.
+imageio-ffmpeg==0.8.2

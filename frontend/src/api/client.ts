@@ -6,10 +6,13 @@ import { z } from 'zod';
  */
 
 // Environment validation schema
+const urlOrPath = z.string().url().or(z.string().regex(/^\/(?!\/)/));
+
 const envSchema = z.object({
-  VITE_API_URL: z.string().url().default('http://localhost:8000/api'),
-  VITE_WS_URL: z.string().url().default('ws://localhost:8000/ws'),
+  VITE_API_URL: urlOrPath.default('http://localhost:8000/api'),
+  VITE_WS_URL: urlOrPath.default('ws://localhost:8000/ws'),
   VITE_APP_ENV: z.enum(['development', 'staging', 'production']).default('development'),
+  VITE_API_KEY: z.string().optional(),
   VITE_SENTRY_DSN: z.string().url().or(z.literal('')).optional().transform(val => val === '' ? undefined : val),
 });
 
@@ -148,8 +151,15 @@ addRequestInterceptor((config) => {
   headers.set('Content-Type', 'application/json');
   headers.set('Accept', 'application/json');
 
-  if (inMemorySessionToken && !config.skipAuth) {
-    headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
+  if (!config.skipAuth) {
+    if (inMemorySessionToken) {
+      headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
+    } else {
+      const apiKey = getEnv().VITE_API_KEY;
+      if (apiKey) {
+        headers.set('X-API-Key', apiKey);
+      }
+    }
   }
 
   return {

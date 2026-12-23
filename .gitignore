@@ -14,3 +14,7 @@ frontend/bundle-analysis.html
 # Runtime state from IDT merge (not committed)
 graphify-out/
 data/
+# Legacy Strategy Lab draft paths. Live storage belongs outside the checkout.
+/imports/
+**/.jobs/
+/$LAB/

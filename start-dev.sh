@@ -4,7 +4,7 @@
 
 set -e
 
-PROJECT_ROOT="/var/www/html/stockpuls-pro"
+PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$PROJECT_ROOT"
 FRONTEND_DIR="$PROJECT_ROOT/frontend"
 
@@ -49,7 +49,11 @@ log "Starting StockPulse Pro development environment..."
 # Check if virtual environment exists
 if [ ! -d "$PROJECT_ROOT/venv" ]; then
     warn "Virtual environment not found. Creating one..."
-    python3 -m venv "$PROJECT_ROOT/venv"
+    if command -v python3.12 >/dev/null 2>&1; then
+        python3.12 -m venv "$PROJECT_ROOT/venv"
+    else
+        python3 -m venv "$PROJECT_ROOT/venv"
+    fi
 fi
 
 # Activate virtual environment

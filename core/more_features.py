@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 import json
 import re
+import urllib.parse
 import urllib.request
 import urllib.error
 
@@ -25,6 +26,27 @@ def _normalize_company_key(name: str) -> str:
         if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
             cleaned = cleaned[: -len(suffix)]
     return cleaned
+
+
+def _build_research_links(company: str) -> list[dict]:
+    query = urllib.parse.quote_plus(f"{company} IPO")
+    review_query = urllib.parse.quote_plus(f"{company} IPO broker review subscribe avoid")
+    return [
+        {"label": "Chittorgarh", "url": f"https://www.google.com/search?q=site:chittorgarh.com+{query}"},
+        {"label": "InvestorGain", "url": f"https://www.google.com/search?q=site:investorgain.com+{query}"},
+        {"label": "Broker reviews", "url": f"https://www.google.com/search?q={review_query}"},
+    ]
+
+
+def _numeric_gmp(gmp) -> Optional[float]:
+    if isinstance(gmp, dict):
+        gmp = gmp.get("gmp")
+    if gmp is None:
+        return None
+    try:
+        return float(gmp)
+    except (TypeError, ValueError):
+        return None
 
 
 def _format_gmp(gmp) -> str:
@@ -227,11 +249,16 @@ def get_ipo_data() -> list[dict]:
                     issue_size_text=issue_text,
                 )
 
+                lot_size = int(row.get("lotSize") or 0)
+                num_gmp = _numeric_gmp(gmp)
+                est_profit_per_lot = round(num_gmp * lot_size, 2) if (num_gmp is not None and lot_size > 0) else None
+                company_name = row.get("company", "Unknown")
+
                 ipos.append({
-                    "name": row.get("company", "Unknown"),
+                    "name": company_name,
                     "symbol": (row.get("symbol") or gmp_row.get("norm") or "").upper(),
                     "price_band": _format_price_band(row.get("priceBand") or gmp_row.get("priceBand")),
-                    "lot_size": row.get("lotSize") or 0,
+                    "lot_size": lot_size,
                     "min_investment": row.get("minInvestment"),
                     "face_value": row.get("faceValue"),
                     "issue_size": issue_size_shares,
@@ -239,6 +266,7 @@ def get_ipo_data() -> list[dict]:
                     "gmp": _format_gmp(gmp),
                     "gmp_pct": f"{gain_pct}%" if gain_pct is not None else "-",
                     "est_listing": f"₹{est_listing}" if est_listing is not None else "-",
+                    "est_profit_per_lot": est_profit_per_lot,
                     "date": date_str,
                     "type": seg,
                     "status": st_label,
@@ -246,6 +274,7 @@ def get_ipo_data() -> list[dict]:
                     "last_updated": updated_at or st_label,
                     "subscription": {"total": sub_val} if sub_val is not None else None,
                     "assessment": assessment,
+                    "research_links": _build_research_links(company_name),
                 })
 
     for row in gmp_rows or []:
@@ -257,8 +286,9 @@ def get_ipo_data() -> list[dict]:
         gain_pct = row.get("gainPct")
         status = row.get("status") or "Upcoming"
 
+        company_name = row.get("company", "Unknown")
         ipos.append({
-            "name": row.get("company", "Unknown"),
+            "name": company_name,
             "symbol": (row.get("norm") or "").upper(),
             "price_band": _format_price_band(row.get("priceBand")),
             "lot_size": 0,
@@ -269,6 +299,7 @@ def get_ipo_data() -> list[dict]:
             "gmp": _format_gmp(gmp),
             "gmp_pct": f"{gain_pct}%" if gain_pct is not None else "-",
             "est_listing": f"₹{est_listing}" if est_listing is not None else "-",
+            "est_profit_per_lot": None,
             "date": row.get("date") or "TBA",
             "type": row.get("type") or "Mainboard",
             "status": status,
@@ -283,6 +314,7 @@ def get_ipo_data() -> list[dict]:
                 price_max=None,
                 issue_size_text="",
             ),
+            "research_links": _build_research_links(company_name),
         })
 
     return ipos

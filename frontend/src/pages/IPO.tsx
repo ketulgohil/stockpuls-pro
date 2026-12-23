@@ -27,6 +27,7 @@ interface FeedIssue {
   type?: string;
   gmp?: string | number;
   gmp_pct?: string;
+  est_profit_per_lot?: number | null;
   subscription?: { total?: number; qib?: number; nii?: number; rii?: number } | null;
   registrar?: string;
   issue_size_text?: string;
@@ -38,6 +39,7 @@ interface FeedIssue {
     issue_size_cr: number | null;
     reasons: string[];
   };
+  research_links?: Array<{ label: string; url: string }>;
 }
 
 const VERDICT_BADGE: Record<'APPLY' | 'WATCH' | 'AVOID' | 'PENDING', { label: string; variant: BadgeProps['variant'] }> = {
@@ -134,6 +136,7 @@ function IssueRow({ issue }: { issue: Issue }) {
   const details = [
     ['Symbol', display(issue.symbol)],
     ['Verdict score', issue.assessment ? `${issue.assessment.verdict} (${issue.assessment.score}/100)` : '—'],
+    ['Est. profit / lot', issue.est_profit_per_lot != null ? `${issue.est_profit_per_lot >= 0 ? '+' : '-'}₹${money.format(Math.abs(issue.est_profit_per_lot))}` : '—'],
     ['Issue structure', issue.assessment?.issue_structure || '—'],
     ['Est. issue size', issue.assessment?.issue_size_cr != null ? `₹${money.format(issue.assessment.issue_size_cr)} Cr` : '—'],
     ['Opens', issue.openDate],
@@ -188,6 +191,11 @@ function IssueRow({ issue }: { issue: Issue }) {
         </span>
         {display(issue.gmp_pct) !== '—' && <span className="ipo-note">{issue.gmp_pct}</span>}
         {display(issue.est_listing) !== '—' && <span className="ipo-note"><span>Est. </span><span>{issue.est_listing}</span></span>}
+        {issue.est_profit_per_lot != null && (
+          <span className={cn('ipo-note', issue.est_profit_per_lot >= 0 ? 'text-bullish' : 'text-bearish')}>
+            {issue.est_profit_per_lot >= 0 ? '+' : '-'}₹{money.format(Math.abs(issue.est_profit_per_lot))}/lot
+          </span>
+        )}
       </td>
       <td role="cell">
         <span className="ipo-mobile-label">Subscription</span>
@@ -227,6 +235,22 @@ function IssueRow({ issue }: { issue: Issue }) {
                 <dd>{value}</dd>
               </div>)}
             </dl>
+            {issue.research_links && issue.research_links.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-xs">
+                <span className="text-muted-foreground font-medium">Broker reviews &amp; RHP:</span>
+                {issue.research_links.map(link => (
+                  <a
+                    key={link.label}
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 font-medium text-foreground hover:border-primary hover:text-primary transition-colors"
+                  >
+                    {link.label} <ArrowUpRight size={12} aria-hidden="true" />
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </td>

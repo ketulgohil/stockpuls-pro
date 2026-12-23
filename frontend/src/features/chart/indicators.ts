@@ -18,6 +18,49 @@ export const indicatorPeriod = (kind: IndicatorKind) =>
     RSI: 14, ATR: 14, ADX: 14, Supertrend: 10, MFI: 14, Stochastic: 14,
     'Relative Volume': 20, 'BB Width': 20, 'Stochastic RSI': 14, 'Fibonacci Retracement': 50,
   } as Partial<Record<IndicatorKind, number>>)[kind] ?? 20;
+
+export interface StrategyPreset {
+  id: 'orb' | 'trend' | 'momentum' | 'risk';
+  label: string;
+  orbOverlay?: boolean;
+  items: ReadonlyArray<{ kind: IndicatorKind; period?: number }>;
+}
+
+/** One-click chart presets matching the auto paper trading indicator strategies. */
+export const STRATEGY_PRESETS: readonly StrategyPreset[] = [
+  {
+    id: 'orb',
+    label: 'ORB (VWAP + ORB + RVOL)',
+    orbOverlay: true,
+    items: [{ kind: 'VWAP' }, { kind: 'ORB' }, { kind: 'Relative Volume', period: 20 }],
+  },
+  {
+    id: 'trend',
+    label: 'Trend (EMA 9/21 + Supertrend + ADX)',
+    items: [
+      { kind: 'EMA', period: 9 },
+      { kind: 'EMA', period: 21 },
+      { kind: 'Supertrend', period: 10 },
+      { kind: 'ADX', period: 14 },
+      { kind: 'VWAP' },
+    ],
+  },
+  {
+    id: 'momentum',
+    label: 'Momentum (RSI + MACD + MFI + RVOL)',
+    items: [
+      { kind: 'RSI', period: 14 },
+      { kind: 'MACD' },
+      { kind: 'MFI', period: 14 },
+      { kind: 'Relative Volume', period: 20 },
+    ],
+  },
+  {
+    id: 'risk',
+    label: 'Risk (ATR + BB + CPR + VWAP)',
+    items: [{ kind: 'ATR', period: 14 }, { kind: 'Bands', period: 20 }, { kind: 'CPR' }, { kind: 'VWAP' }],
+  },
+];
 export const configurableIndicators = new Set<IndicatorKind>([
   'EMA', 'SMA', 'RSI', 'Bands', 'ATR', 'ADX', 'Supertrend', 'MFI', 'Stochastic',
   'Relative Volume', 'BB Width', 'Stochastic RSI', 'Fibonacci Retracement',

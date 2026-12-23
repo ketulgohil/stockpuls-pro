@@ -60,7 +60,7 @@ import { usePositionsStore } from '@/stores/paper-trading/usePositionsStore';
 import { OscillatorPane } from '@/features/chart/OscillatorPane';
 import { drawingTimeMilliseconds, drawingTimeline } from '@/features/chart/drawingTimeline';
 import { drawingPrimitive } from '@/features/chart/drawingPrimitive';
-import { agp123rSignals, configurableIndicators, indicatorData, indicatorLabels, indicatorName, indicatorPeriod, separatePaneIndicators } from '@/features/chart/indicators';
+import { agp123rSignals, configurableIndicators, indicatorData, indicatorLabels, indicatorName, indicatorPeriod, separatePaneIndicators, STRATEGY_PRESETS } from '@/features/chart/indicators';
 import { cloudOverlay, profileOverlay } from '@/features/chart/studyOverlays';
 import {
   applyQuoteToBar, chartInstrumentKey, chartResolution, drawingSymbolKey, DRAWING_POINTS, INDICATOR_KINDS, loadWorkspace, loadWorkspaceFromServer, MAX_COMPANION_PANES, normalizeChartSymbol, sanitizePaneSymbols, sanitizeWorkspace, saveWorkspaceToServer,
@@ -1791,15 +1791,26 @@ export function Chart() {
           <select aria-label="Indicator kind" className="bg-card border rounded p-1" value={addKind} onChange={event => setAddKind(event.target.value as IndicatorKind)}>
             {INDICATOR_KINDS.map(kind => <option key={kind} value={kind}>{indicatorName(kind)}</option>)}
           </select>
-          <select aria-label="Indicator template" value="" onChange={event => {
-            const kinds: IndicatorKind[] = event.target.value === 'trend' ? ['EMA', 'SMA', 'Volume']
-              : event.target.value === 'momentum' ? ['RSI', 'MACD', 'Volume'] : ['VWAP', 'Bands', 'Volume'];
-            setWorkspace(previous => ({ ...previous, indicators: kinds.map(kind => ({
-              id: crypto.randomUUID(), kind, period: indicatorPeriod(kind), color: studyColors[kind], visible: true,
-            })) }));
+          <select aria-label="Strategy overlay preset" value="" onChange={event => {
+            const preset = STRATEGY_PRESETS.find(p => p.id === event.target.value);
+            if (!preset) return;
+            setWorkspace(previous => ({
+              ...previous,
+              indicators: preset.items.map(item => ({
+                id: crypto.randomUUID(),
+                kind: item.kind,
+                period: item.period ?? indicatorPeriod(item.kind),
+                color: studyColors[item.kind],
+                visible: true,
+              })),
+            }));
+            if (preset.orbOverlay) setStrategyOverlay(true);
+            setFeedback(`Applied ${preset.label} preset.`);
           }}>
-            <option value="" disabled>Indicator templates</option><option value="trend">Trend</option>
-            <option value="momentum">Momentum</option><option value="intraday">Intraday</option>
+            <option value="" disabled>Strategy presets</option>
+            {STRATEGY_PRESETS.map(preset => (
+              <option key={preset.id} value={preset.id}>{preset.label}</option>
+            ))}
           </select>
           <Button size="sm" onClick={() => setWorkspace(previous => ({ ...previous, indicators: [...previous.indicators, { id: crypto.randomUUID(), kind: addKind, period: indicatorPeriod(addKind), color: studyColors[addKind], visible: true }] }))}>Add indicator</Button>
           {workspace.indicators.map((item, index) => (

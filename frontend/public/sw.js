@@ -1,8 +1,8 @@
 // Service Worker for StockPulse Pro PWA
 // Caches shell + API GETs for offline/degraded experience
 
-const CACHE_NAME = 'stockpulse-v1';
-const SHELL_CACHE = 'stockpulse-shell-v2';
+const CACHE_NAME = 'stockpulse-v2';
+const SHELL_CACHE = 'stockpulse-shell-v3';
 const API_CACHE = 'stockpulse-api-v1';
 
 const SHELL_ASSETS = [
@@ -29,7 +29,7 @@ async function activateSW() {
   const cacheNames = await caches.keys();
   await Promise.all(
     cacheNames
-      .filter(name => name !== SHELL_CACHE && name !== API_CACHE && name !== CACHE_NAME)
+      .filter(name => name !== SHELL_CACHE || name.startsWith('stockpulse-api-'))
       .map(name => caches.delete(name))
   );
 }
@@ -37,22 +37,21 @@ async function activateSW() {
 async function fetchWithCache(request) {
   const url = new URL(request.url);
 
-  // Never serve a previous heartbeat, portfolio or journal as current evidence.
-  if (url.pathname.startsWith('/api/experiment/')) return fetch(request);
-
-  // API requests - stale while revalidate
+  // Never cache API requests or cross-origin responses (may contain private or stale data).
   if (url.pathname.startsWith('/api/') || url.hostname !== location.hostname) {
-    const cache = await caches.open(API_CACHE);
-    const cached = await cache.match(request);
+    return fetch(request);
+  }
 
-    const fetchPromise = fetch(request).then(response => {
-      if (response.ok) {
-        cache.put(request, response.clone());
-      }
+  // Network-first for HTML navigations so deployments update immediately.
+  if (request.mode === 'navigate') {
+    const cache = await caches.open(SHELL_CACHE);
+    try {
+      const response = await fetch(request);
+      if (response.ok) cache.put(request, response.clone());
       return response;
-    }).catch(() => cached);
-
-    return cached || fetchPromise;
+    } catch {
+      return (await cache.match(request)) || (await cache.match('/index.html')) || new Response('Offline', { status: 503 });
+    }
   }
 
   // Static assets - cache first

@@ -22,6 +22,13 @@ primary_region = 'sin'
     hard_limit = 25
     soft_limit = 20
 
+  [[http_service.checks]]
+    grace_period = '10s'
+    interval = '30s'
+    method = 'GET'
+    timeout = '5s'
+    path = '/health'
+
 [[vm]]
   cpu_kind = 'shared'
   cpus = 1

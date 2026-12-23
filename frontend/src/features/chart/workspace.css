@@ -116,10 +116,16 @@
   .chart-instrument { flex-wrap: wrap; gap: 4px 8px; }
   .chart-instrument input { font-size: 16px; }
   .chart-feed { flex-basis: 100%; margin: 0; }
-  :is(.chart-header, .chart-body, .chart-footer) :is(button, select) { min-height: 44px; }
+  :is(.chart-header, .chart-body, .chart-footer) :is(button, select) { min-height: 44px; touch-action: manipulation; }
   .chart-commands button[aria-label], .chart-draw-tools button[aria-label], .chart-draw-tools select { min-width: 44px; }
-  .chart-commands { gap: 2px; }
+  .chart-commands { gap: 2px; overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
   .chart-canvas { min-height: clamp(320px, 54dvh, 600px); }
+  .chart-workspace dialog {
+    max-width: 100%;
+    max-height: 85dvh;
+    overflow: auto;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
 }
 
 .chart-watchlist-table { max-height: clamp(180px, 56dvh, 640px); }

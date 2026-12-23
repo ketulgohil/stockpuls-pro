@@ -907,6 +907,7 @@ def export_experiment(
     format: str = Query("csv", pattern="^(csv|json)$"),
     dataset: str = Query("trades", pattern="^(trades|decisions|orders|positions|equity|all)$"),
     date_str: Optional[str] = Query(None, alias="date"),
+    auth: bool = Depends(verify_api_key),
 ):
     parsed = _parse_iso_date(date_str)
     if date_str is not None and (not parsed or parsed.isoformat() != date_str):

@@ -144,7 +144,7 @@ function InvestmentSnapshot() {
       <div className="dash-heading"><span className="dash-icon"><Wallet size={17} aria-hidden="true" /></span>
         <div><h2 id="dash-portfolio-title">Investment portfolio</h2><p>Saved holdings</p></div>
       </div>
-      <SectionLink to="/invest">{needsKey ? 'Connect portfolio' : 'Wealth & Invest'}</SectionLink>
+      <SectionLink to="/portfolio">{needsKey ? 'Connect portfolio' : 'Portfolio'}</SectionLink>
     </header>
     {portfolio.isPending && <p className="dash-message" role="status">Loading holdings…</p>}
     {portfolio.isError && <p className="dash-message" role="status">{needsKey ? 'Connect your portfolio to see its balances.'
@@ -208,7 +208,7 @@ export function Dashboard() {
       <nav aria-label="Dashboard shortcuts">
         <Button asChild size="sm"><Link to="/chart">Open chart <ArrowUpRight size={14} aria-hidden="true" /></Link></Button>
         <Button asChild variant="outline" size="sm"><Link to="/watchlist">Watchlist</Link></Button>
-        <Button asChild variant="outline" size="sm"><Link to="/analysis">Deep Analytics</Link></Button>
+        <Button asChild variant="outline" size="sm"><Link to="/paper-trading/analytics">Analytics</Link></Button>
       </nav>
     </header>
     <ErrorBoundary name="Paper Auto Trade" level="widget"><PaperAutoSection /></ErrorBoundary>

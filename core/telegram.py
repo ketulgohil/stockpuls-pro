@@ -49,8 +49,8 @@ def write_json(path, data):
 
 
 def telegram_credentials(config):
-    token = str(config.get("bot_token") or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
-    chat = str(config.get("chat_id") or os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+    token = str(os.getenv("TELEGRAM_BOT_TOKEN") or config.get("bot_token") or "").strip()
+    chat = str(os.getenv("TELEGRAM_CHAT_ID") or config.get("chat_id") or "").strip()
     return (token, chat) if re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) and chat else None
 
 

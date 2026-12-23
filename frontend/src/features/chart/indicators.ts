@@ -14,11 +14,18 @@ function exponential(values: number[], period: number) {
 
 export const indicatorName = (kind: IndicatorKind) => kind === 'Bands' ? 'Bollinger Bands' : kind;
 export const indicatorPeriod = (kind: IndicatorKind) =>
-  ({ RSI: 14, ATR: 14, ADX: 14, Supertrend: 10, 'Stochastic RSI': 14, 'Fibonacci Retracement': 50 } as Partial<Record<IndicatorKind, number>>)[kind] ?? 20;
+  ({
+    RSI: 14, ATR: 14, ADX: 14, Supertrend: 10, MFI: 14, Stochastic: 14,
+    'Relative Volume': 20, 'BB Width': 20, 'Stochastic RSI': 14, 'Fibonacci Retracement': 50,
+  } as Partial<Record<IndicatorKind, number>>)[kind] ?? 20;
 export const configurableIndicators = new Set<IndicatorKind>([
-  'EMA', 'SMA', 'RSI', 'Bands', 'ATR', 'ADX', 'Supertrend', 'Stochastic RSI', 'Fibonacci Retracement',
+  'EMA', 'SMA', 'RSI', 'Bands', 'ATR', 'ADX', 'Supertrend', 'MFI', 'Stochastic',
+  'Relative Volume', 'BB Width', 'Stochastic RSI', 'Fibonacci Retracement',
 ]);
-export const separatePaneIndicators = new Set<IndicatorKind>(['RSI', 'MACD', 'ATR', 'ADX', 'Open Interest', 'Stochastic RSI', 'MSFG Bubble V1']);
+export const separatePaneIndicators = new Set<IndicatorKind>([
+  'RSI', 'MACD', 'ATR', 'ADX', 'Relative Volume', 'OBV', 'MFI', 'Stochastic',
+  'BB Width', 'Open Interest', 'Stochastic RSI', 'MSFG Bubble V1',
+]);
 
 const fibRatios = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 
@@ -28,6 +35,13 @@ export function indicatorLabels(indicator: Indicator): string[] {
     case 'MACD': return ['MACD', 'MACD signal', 'MACD histogram'];
     case 'ADX': return ['ADX', '+DI', '−DI'];
     case 'Pivot Points': return ['Pivot', 'R1', 'S1', 'R2', 'S2', 'R3', 'S3'];
+    case 'CPR': return ['CPR Pivot', 'CPR TC', 'CPR BC', 'R1', 'S1'];
+    case 'ORB': return ['ORB High', 'ORB Low'];
+    case 'Relative Volume': return [`RVOL (${indicator.period})`, '1.5x Surge'];
+    case 'OBV': return ['OBV'];
+    case 'MFI': return [`MFI (${indicator.period})`, 'Overbought (80)', 'Oversold (20)'];
+    case 'Stochastic': return [`Stoch %K (${indicator.period})`, 'Stoch %D (3)'];
+    case 'BB Width': return [`BB Width % (${indicator.period})`];
     case 'Fibonacci Retracement': return fibRatios.map(ratio => `Fib ${(ratio * 100).toFixed(1)}%`);
     case 'Stochastic RSI': return ['Stoch RSI %K', 'Stoch RSI %D'];
     case 'Ichimoku Cloud': return ['Conversion', 'Base', 'Span A', 'Span B', 'Lagging'];
@@ -303,6 +317,117 @@ export function indicatorData(bars: ChartBar[], indicator: Indicator): Point[][]
       return levels;
     });
     return levels.map((_, index) => points(rows.map(row => row[index])));
+  }
+  if (kind === 'CPR') {
+    let active: { date: string; high: number; low: number; close: number } | undefined;
+    let levels = Array<number>(5).fill(NaN);
+    const rows = bars.map(bar => {
+      const date = typeof bar.time === 'number' ? exchangeDate(bar.time * 1000) : String(bar.time);
+      if (active?.date === date) {
+        active.high = Math.max(active.high, bar.high);
+        active.low = Math.min(active.low, bar.low);
+        active.close = bar.close;
+      } else {
+        if (active) {
+          const p = (active.high + active.low + active.close) / 3;
+          const b = (active.high + active.low) / 2;
+          const t = (p - b) + p;
+          const bc = Math.min(b, t);
+          const tc = Math.max(b, t);
+          levels = [p, tc, bc, 2 * p - active.low, 2 * p - active.high];
+        }
+        active = { date, high: bar.high, low: bar.low, close: bar.close };
+      }
+      return levels;
+    });
+    return levels.map((_, index) => points(rows.map(row => row[index])));
+  }
+  if (kind === 'ORB') {
+    const hasIntraday = bars.some(b => typeof b.time === 'number');
+    const minBars = hasIntraday ? 3 : 1;
+    let currentDate = '';
+    let orbHigh = NaN;
+    let orbLow = NaN;
+    let count = 0;
+    const highs: number[] = [];
+    const lows: number[] = [];
+    for (const bar of bars) {
+      const date = typeof bar.time === 'number' ? exchangeDate(bar.time * 1000) : String(bar.time);
+      if (date !== currentDate) {
+        currentDate = date;
+        orbHigh = bar.high;
+        orbLow = bar.low;
+        count = 1;
+      } else if (count < minBars) {
+        orbHigh = Math.max(orbHigh, bar.high);
+        orbLow = Math.min(orbLow, bar.low);
+        count++;
+      }
+      highs.push(count >= minBars ? orbHigh : NaN);
+      lows.push(count >= minBars ? orbLow : NaN);
+    }
+    return [points(highs), points(lows)];
+  }
+  if (kind === 'Relative Volume') {
+    const vols = bars.map(bar => Math.max(0, bar.volume ?? 0));
+    const rvol = vols.map((v, i) => {
+      const start = Math.max(0, i - period + 1);
+      const slice = vols.slice(start, i + 1);
+      const avg = slice.reduce((sum, x) => sum + x, 0) / slice.length;
+      return avg > 0 ? v / avg : NaN;
+    });
+    return [points(rvol), points(bars.map(() => 1.5))];
+  }
+  if (kind === 'OBV') {
+    let current = 0;
+    const values = bars.map((bar, i) => {
+      if (i === 0) return 0;
+      const vol = Math.max(0, bar.volume ?? 0);
+      if (bar.close > closes[i - 1]) current += vol;
+      else if (bar.close < closes[i - 1]) current -= vol;
+      return current;
+    });
+    return [points(values)];
+  }
+  if (kind === 'MFI') {
+    const typical = bars.map(bar => (bar.high + bar.low + bar.close) / 3);
+    const mf = bars.map((bar, i) => typical[i] * Math.max(0, bar.volume ?? 0));
+    const pos = mf.map((val, i) => (i > 0 && typical[i] > typical[i - 1] ? val : 0));
+    const neg = mf.map((val, i) => (i > 0 && typical[i] < typical[i - 1] ? val : 0));
+    const mfi = bars.map((_, i) => {
+      if (i < period) return NaN;
+      const posSum = pos.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0);
+      const negSum = neg.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0);
+      if (negSum === 0) return posSum > 0 ? 100 : 50;
+      return 100 - 100 / (1 + posSum / negSum);
+    });
+    return [points(mfi), points(bars.map(() => 80)), points(bars.map(() => 20))];
+  }
+  if (kind === 'Stochastic') {
+    const rawK = bars.map((bar, i) => {
+      if (i < period - 1) return NaN;
+      const win = bars.slice(i - period + 1, i + 1);
+      const lo = Math.min(...win.map(b => b.low));
+      const hi = Math.max(...win.map(b => b.high));
+      return hi === lo ? 50 : 100 * (bar.close - lo) / (hi - lo);
+    });
+    const dLine = rawK.map((_, i) => {
+      if (i < period + 1) return NaN;
+      const slice = rawK.slice(i - 2, i + 1);
+      return slice.every(Number.isFinite) ? slice.reduce((a, b) => a + b, 0) / 3 : NaN;
+    });
+    return [points(rawK), points(dLine)];
+  }
+  if (kind === 'BB Width') {
+    const width = closes.map((_, index) => {
+      if (index < period - 1) return NaN;
+      const slice = closes.slice(index - period + 1, index + 1);
+      const mean = slice.reduce((sum, v) => sum + v, 0) / period;
+      if (!mean) return NaN;
+      const sd = Math.sqrt(slice.reduce((sum, v) => sum + (v - mean) ** 2, 0) / period);
+      return (4 * sd / mean) * 100;
+    });
+    return [points(width)];
   }
   if (kind === 'Fibonacci Retracement') {
     const ranges = bars.map((_, i) => {

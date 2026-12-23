@@ -45,6 +45,13 @@ def setup_auth(request: SetupRequest):
     """
     config = load_auth_config()
     env_key = os.environ.get("APP_API_KEY")
+    is_prod = (os.environ.get("ENVIRONMENT") or os.environ.get("STOCKPULSE_ENV") or "").lower() == "production"
+
+    if is_prod and not env_key:
+        raise HTTPException(
+            status_code=403,
+            detail="Public auth setup is disabled in production. Provision APP_API_KEY via environment.",
+        )
 
     if env_key:
         raise HTTPException(

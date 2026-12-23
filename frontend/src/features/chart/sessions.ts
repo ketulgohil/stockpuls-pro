@@ -94,6 +94,67 @@ export function chartWatchlistExchange(symbol: string, exchange?: string) {
   return instrument ? 'NSE' : undefined;
 }
 
+export const INDIAN_SESSION_SEGMENTS = [
+  { id: 'pre-open', label: 'Pre-open', title: 'Pre-open session (09:00–09:15 IST)', startMin: 9 * 60, endMin: 9 * 60 + 15 },
+  { id: 'first-15m', label: 'First 15m', title: 'Opening range / first 15 minutes (09:15–09:30 IST)', startMin: 9 * 60 + 15, endMin: 9 * 60 + 30 },
+  { id: 'morning', label: 'Morning', title: 'Morning session (09:15–11:30 IST)', startMin: 9 * 60 + 15, endMin: 11 * 60 + 30 },
+  { id: 'lunch', label: 'Lunch', title: 'Lunch session (11:30–13:30 IST)', startMin: 11 * 60 + 30, endMin: 13 * 60 + 30 },
+  { id: 'last-hour', label: 'Last hr', title: 'Last hour (14:30–15:30 IST)', startMin: 14 * 60 + 30, endMin: 15 * 60 + 30 },
+  { id: 'full-day', label: 'Full day', title: 'Full regular day (09:00–15:30 IST)', startMin: 9 * 60, endMin: 15 * 60 + 30 },
+] as const;
+
+export type IndianSessionSegmentId = typeof INDIAN_SESSION_SEGMENTS[number]['id'];
+
+const IST_CLOCK_HM = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+function istMinutesOfDay(ms: number): number {
+  const parts = IST_CLOCK_HM.formatToParts(ms);
+  const hour = Number(parts.find(p => p.type === 'hour')?.value ?? 0);
+  const minute = Number(parts.find(p => p.type === 'minute')?.value ?? 0);
+  return hour * 60 + minute;
+}
+
+/**
+ * Compute logical bar range {from, to} for an Indian market session segment
+ * on the most recent intraday date present in `bars`.
+ */
+export function indianSessionRange(
+  bars: ReadonlyArray<{ time: Time }>,
+  segmentId: IndianSessionSegmentId,
+): { from: number; to: number } | null {
+  const segment = INDIAN_SESSION_SEGMENTS.find(s => s.id === segmentId);
+  if (!segment) return null;
+  let latestDay = '';
+  for (let i = bars.length - 1; i >= 0; i--) {
+    const t = bars[i].time;
+    if (typeof t === 'number') {
+      latestDay = exchangeDate(t * 1000);
+      break;
+    }
+  }
+  if (!latestDay) return null;
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < bars.length; i++) {
+    const t = bars[i].time;
+    if (typeof t !== 'number') continue;
+    const ms = t * 1000;
+    if (exchangeDate(ms) !== latestDay) continue;
+    const mins = istMinutesOfDay(ms);
+    if (mins >= segment.startMin && mins <= segment.endMin) {
+      if (first === -1) first = i;
+      last = i;
+    }
+  }
+  if (first === -1) return null;
+  return { from: Math.max(0, first - 1), to: Math.min(bars.length - 1, last + 1) };
+}
+
 export function quoteDisplayState(quote: LiveQuote | undefined, now: number, session: string, failed = false) {
   if (!quote) return 'Quote unavailable';
   if (failed || quote.receivedAt === undefined || now - quote.receivedAt > 20_000) return 'Stale quote';

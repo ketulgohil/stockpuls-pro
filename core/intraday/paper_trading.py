@@ -52,8 +52,10 @@ class PaperTradingDesk:
                 "auto_trade_config": self.auto_trade_config,
                 "updated_at": datetime.now().isoformat()
             }
-            with open(self.storage_file, "w") as f:
+            tmp_file = f"{self.storage_file}.tmp"
+            with open(tmp_file, "w") as f:
                 json.dump(data, f, indent=2)
+            os.replace(tmp_file, self.storage_file)
         except Exception as e:
             logger.error(f"Failed to save paper trading state to {self.storage_file}: {e}")
 

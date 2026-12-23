@@ -5,6 +5,7 @@ from typing import Optional, List
 from datetime import datetime, timedelta
 import csv
 import io
+import uuid
 
 from core.intraday.paper_trial import PaperTrialDesk
 from core.trader_core.calendar import IST
@@ -48,16 +49,22 @@ async def get_capital(auth: bool = Depends(verify_api_key)):
 
 @router.post("/capital/add")
 async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
+    prev_cash = paper_desk.cash
+    prev_initial = paper_desk.initial_capital
+    order_id = f"DEP_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
     paper_desk.cash += req.amount
     paper_desk.initial_capital += req.amount
-    paper_desk._save_state()
-
-    # Log as journal entry
-    await repo.add_order(
-        order_id=f"DEP_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}",
-        symbol="CASH", side="DEPOSIT", qty=req.amount, price=1.0,
-        order_type="DEPOSIT"
-    )
+    try:
+        await repo.add_order(
+            order_id=order_id,
+            symbol="CASH", side="DEPOSIT", qty=req.amount, price=1.0,
+            order_type="DEPOSIT"
+        )
+        paper_desk._save_state()
+    except Exception:
+        paper_desk.cash = prev_cash
+        paper_desk.initial_capital = prev_initial
+        raise
 
     summary = paper_desk.get_summary()
     return {"status": "success", "data": {"cash": summary["cash"], "message": f"Added ₹{req.amount:,.2f}"}}
@@ -68,15 +75,22 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
     if paper_desk.cash < req.amount:
         raise HTTPException(400, "Insufficient cash for withdrawal")
 
+    prev_cash = paper_desk.cash
+    prev_initial = paper_desk.initial_capital
+    order_id = f"WDR_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
     paper_desk.cash -= req.amount
     paper_desk.initial_capital -= req.amount
-    paper_desk._save_state()
-
-    await repo.add_order(
-        order_id=f"WDR_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}",
-        symbol="CASH", side="WITHDRAWAL", qty=req.amount, price=1.0,
-        order_type="WITHDRAWAL"
-    )
+    try:
+        await repo.add_order(
+            order_id=order_id,
+            symbol="CASH", side="WITHDRAWAL", qty=req.amount, price=1.0,
+            order_type="WITHDRAWAL"
+        )
+        paper_desk._save_state()
+    except Exception:
+        paper_desk.cash = prev_cash
+        paper_desk.initial_capital = prev_initial
+        raise
 
     summary = paper_desk.get_summary()
     return {"status": "success", "data": {"cash": summary["cash"], "message": f"Withdrew ₹{req.amount:,.2f}"}}
@@ -441,6 +455,232 @@ async def set_auto_trial_strategies(req: StrategyModesRequest, auth: bool = Depe
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return trial_desk.review()
+
+
+class StrategyConfigUpdate(BaseModel):
+    label: Optional[str] = None
+    enabled: Optional[bool] = None
+    mode: Optional[str] = None
+    direction: Optional[str] = None
+    timeframe: Optional[str] = None
+    htf_timeframe: Optional[str] = None
+    min_alignment_score: Optional[float] = None
+    exit_alignment_threshold: Optional[float] = None
+    entry_conditions: Optional[list[dict]] = None
+    exit_conditions: Optional[list[str]] = None
+    stop_loss_type: Optional[str] = None
+    stop_loss_atr_mult: Optional[float] = None
+    reward_risk: Optional[float] = None
+    trailing_stop_enabled: Optional[bool] = None
+    trailing_stop_atr_mult: Optional[float] = None
+    max_holding_minutes: Optional[int] = None
+    risk_per_trade_pct: Optional[float] = None
+    max_positions: Optional[int] = None
+    max_trades_per_day: Optional[int] = None
+
+
+class RiskConfigUpdate(BaseModel):
+    selection_mode: Optional[str] = None
+    fixed_strategy_id: Optional[str] = None
+    risk_config: Optional[dict] = None
+
+
+class KillSwitchRequest(BaseModel):
+    active: bool
+    reason: Optional[str] = "Manual emergency kill switch"
+    close_existing: Optional[bool] = None
+
+
+class IndicatorBacktestRequest(BaseModel):
+    strategy_id: str
+    symbol: str = "RELIANCE"
+    interval: str = "5minute"
+    initial_capital: float = 50000.0
+
+
+@router.get("/auto-trial/indicators/catalog")
+async def get_indicator_catalog(auth: bool = Depends(verify_api_key)):
+    """Return available indicators, exit conditions, and market regimes for the strategy builder."""
+    from core.intraday.indicator_rules import (
+        CONDITION_CATALOG,
+        EXIT_CONDITION_CATALOG,
+        MARKET_REGIMES,
+        REGIME_STRATEGY_MAP,
+        SELECTION_MODES,
+    )
+    return {
+        "entry_conditions": CONDITION_CATALOG,
+        "exit_conditions": EXIT_CONDITION_CATALOG,
+        "market_regimes": list(MARKET_REGIMES),
+        "regime_strategy_map": REGIME_STRATEGY_MAP,
+        "selection_modes": list(SELECTION_MODES),
+    }
+
+
+@router.get("/auto-trial/strategies/configs")
+async def get_strategy_configs(auth: bool = Depends(verify_api_key)):
+    """Return all configurable indicator-driven strategies and their versions."""
+    return {
+        "selection_mode": trial_desk.selection_mode,
+        "fixed_strategy_id": trial_desk.fixed_strategy_id,
+        "strategies": trial_desk.strategy_configs,
+    }
+
+
+@router.put("/auto-trial/strategies/{strategy_id}")
+async def update_strategy_config(
+    strategy_id: str,
+    req: StrategyConfigUpdate,
+    auth: bool = Depends(verify_api_key),
+):
+    """Update and version a configurable indicator strategy."""
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "mode" in updates and updates["mode"] not in ("shadow", "live"):
+        raise HTTPException(400, "mode must be 'shadow' or 'live'")
+    try:
+        updated = trial_desk.update_strategy_config(strategy_id, updates)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"status": "success", "strategy": updated}
+
+
+@router.get("/auto-trial/risk-config")
+async def get_risk_config(auth: bool = Depends(verify_api_key)):
+    return {
+        "selection_mode": trial_desk.selection_mode,
+        "fixed_strategy_id": trial_desk.fixed_strategy_id,
+        "risk_config": trial_desk.risk_config,
+        "kill_switch": trial_desk.kill_switch,
+    }
+
+
+@router.put("/auto-trial/risk-config")
+async def update_risk_config(req: RiskConfigUpdate, auth: bool = Depends(verify_api_key)):
+    try:
+        if req.selection_mode is not None:
+            trial_desk.set_selection_mode(req.selection_mode, req.fixed_strategy_id)
+        if req.risk_config is not None:
+            trial_desk.set_risk_config(req.risk_config)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {
+        "status": "success",
+        "selection_mode": trial_desk.selection_mode,
+        "fixed_strategy_id": trial_desk.fixed_strategy_id,
+        "risk_config": trial_desk.risk_config,
+    }
+
+
+@router.post("/auto-trial/kill-switch")
+async def set_kill_switch(req: KillSwitchRequest, auth: bool = Depends(verify_api_key)):
+    if req.active:
+        state = trial_desk.trigger_kill_switch(
+            reason=req.reason or "Manual emergency kill switch",
+            close_existing=req.close_existing,
+        )
+    else:
+        state = trial_desk.reset_kill_switch()
+    return {"status": "success", "kill_switch": state, "engine_status": trial_desk.status}
+
+
+@router.get("/auto-trial/decisions")
+async def get_trade_decisions(
+    symbol: Optional[str] = None,
+    strategy: Optional[str] = None,
+    action: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=200),
+    auth: bool = Depends(verify_api_key),
+):
+    """Return explainable decision transparency history for generated, rejected, and closed trades."""
+    rows = list(reversed(trial_desk.decision_log))
+    if symbol:
+        clean = symbol.upper().removesuffix(".NS")
+        rows = [r for r in rows if str(r.get("symbol", "")).upper() == clean]
+    if strategy:
+        rows = [r for r in rows if r.get("strategy") == strategy]
+    if action:
+        rows = [r for r in rows if r.get("action") == action.upper()]
+    return {"count": len(rows[:limit]), "decisions": rows[:limit]}
+
+
+@router.get("/auto-trial/analytics/strategies")
+async def get_strategy_analytics(auth: bool = Depends(verify_api_key)):
+    """Compare performance metrics across all strategies in the auto paper trial."""
+    from core.intraday.replay import trade_costs
+
+    by_strategy: dict[str, list[dict]] = {}
+    for pos in trial_desk.positions:
+        if pos.get("status") != "CLOSED":
+            continue
+        strat = pos.get("strategy") or "unknown"
+        by_strategy.setdefault(strat, []).append(pos)
+
+    summary = []
+    for strat, trades in sorted(by_strategy.items()):
+        pnls = [float(t.get("realized_pnl") or 0.0) for t in trades]
+        costs = [
+            trade_costs(
+                float(t.get("entry_price") or 0.0),
+                float(t.get("exit_price") or t.get("entry_price") or 0.0),
+                int(t.get("quantity") or 0),
+                str(t.get("session_day") or str(t.get("closed_at") or "")[:10] or "2026-01-01"),
+            )
+            for t in trades
+        ]
+        wins = [p for p in pnls if p > 0]
+        losses = [p for p in pnls if p < 0]
+        gross_profit = sum(wins)
+        gross_loss = abs(sum(losses))
+        pf = (gross_profit / gross_loss) if gross_loss > 0 else ("inf" if gross_profit > 0 else 0.0)
+        win_rate = (len(wins) / len(trades) * 100.0) if trades else 0.0
+        avg_win = (gross_profit / len(wins)) if wins else 0.0
+        avg_loss = (gross_loss / len(losses)) if losses else 0.0
+        expectancy = (win_rate / 100.0 * avg_win) - ((100.0 - win_rate) / 100.0 * avg_loss)
+        by_regime: dict[str, dict] = {}
+        for t, p in zip(trades, pnls):
+            reg = t.get("market_regime") or "UNKNOWN"
+            b = by_regime.setdefault(reg, {"trades": 0, "net_pnl": 0.0})
+            b["trades"] += 1
+            b["net_pnl"] = round(b["net_pnl"] + p, 2)
+        summary.append({
+            "strategy": strat,
+            "total_trades": len(trades),
+            "winning_trades": len(wins),
+            "losing_trades": len(losses),
+            "win_rate": round(win_rate, 2),
+            "gross_pnl": round(sum(pnls), 2),
+            "estimated_costs": round(sum(costs), 2),
+            "net_pnl": round(sum(pnls) - sum(costs), 2),
+            "profit_factor": round(pf, 2) if isinstance(pf, float) else pf,
+            "expectancy": round(expectancy, 2),
+            "avg_win": round(avg_win, 2),
+            "avg_loss": round(avg_loss, 2),
+            "by_regime": by_regime,
+        })
+    return {"strategies": summary}
+
+
+@router.post("/auto-trial/backtest")
+async def run_indicator_strategy_backtest(
+    req: IndicatorBacktestRequest,
+    auth: bool = Depends(verify_api_key),
+):
+    """Backtest an indicator strategy using the exact same shared rule engine."""
+    clean_sym = req.symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+    candles = []
+    try:
+        candles = await upstox_client.get_candles(clean_sym, interval=req.interval)
+    except Exception:
+        candles = []
+    if not candles or len(candles) < 20:
+        candles = upstox_engine.get_5m_candles(clean_sym)
+    try:
+        result = trial_desk.backtest_indicator_strategy(
+            req.strategy_id, clean_sym, candles, initial_capital=req.initial_capital
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"status": "success", "data": result}
 
 
 async def paper_discovery_loop():

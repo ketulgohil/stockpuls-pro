@@ -5,11 +5,29 @@ import math
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from core.indicators import compute_indicator_snapshot
 from core.intraday.confirmations import REWARD_RISK, eligible_adapters, is_watch_only
 from core.intraday.daily_discovery import DailyDiscovery, preceding_session
+from core.intraday.indicator_rules import (
+    DEFAULT_STRATEGY_TEMPLATES,
+    SELECTION_MODES,
+    compute_trailing_stop,
+    default_strategy_configs,
+    detect_market_regime,
+    evaluate_indicator_exits,
+    evaluate_strategy_entry,
+    select_strategies_for_regime,
+)
 from core.intraday.orb import ORBScanner
 from core.intraday.paper_trading import PaperTradingDesk
+from core.intraday.replay import trade_costs
 from core.intraday.review_history import ReviewHistory
+from core.intraday.risk_engine import (
+    apply_slippage,
+    calculate_position_size,
+    default_risk_config,
+    validate_risk_checks,
+)
 from core.intraday.signals import ConfluenceSignalEngine
 from core.strategy_lab.indicators import compute_agp123r_approx, compute_atr
 from core.trader_core.calendar import IST
@@ -19,6 +37,8 @@ STARTING_CAPITAL = 50_000
 MAX_ENTRIES = 5
 POSITION_CAP = STARTING_CAPITAL * 0.15
 BAR = timedelta(minutes=5)
+MIN_STOP_PCT = 0.0025  # 0.25% minimum stop distance to avoid noise-tight setups
+MIN_TARGET_COST_MULTIPLE = 2.5  # expected gross target profit must exceed 2.5x estimated costs
 
 STRATEGY_LABELS = {
     "orb": "Opening range breakout",
@@ -28,9 +48,10 @@ STRATEGY_LABELS = {
     "bull_flag": "Bull flag",
     "oversold_bounce": "Oversold bounce",
     "agp123r": "AGP123R 1-2-3 Reversal Map (Approx)",
+    **{k: v["label"] for k, v in DEFAULT_STRATEGY_TEMPLATES.items()},
 }
-# The baseline rules have a live track record. New daily-confirmation rules stay
-# on the watchlist until their replay and review are signed off.
+# The baseline rules have a live track record. New daily-confirmation and
+# indicator-driven strategies stay on shadow mode until reviewed and enabled.
 DEFAULT_STRATEGY_MODES = {
     "orb": "live",
     "confluence": "live",
@@ -39,8 +60,10 @@ DEFAULT_STRATEGY_MODES = {
     "bull_flag": "shadow",
     "oversold_bounce": "shadow",
     "agp123r": "shadow",
+    **{k: "shadow" for k in DEFAULT_STRATEGY_TEMPLATES},
 }
 STRATEGY_MODES = ("shadow", "live")
+MAX_DECISION_LOG = 200
 
 
 def _load_video_watchlist():
@@ -236,6 +259,14 @@ class PaperTrialDesk(PaperTradingDesk):
         self.discovery_session_day = None
         self.last_confirmation_bar = {}
         self.strategy_modes = dict(DEFAULT_STRATEGY_MODES)
+        self.strategy_configs = default_strategy_configs()
+        self.risk_config = default_risk_config()
+        self.selection_mode = "multi"
+        self.fixed_strategy_id = None
+        self.kill_switch = {"active": False, "reason": None, "triggered_at": None}
+        self.decision_log = []
+        self.market_regimes = {}
+        self.cooldowns = {}
         self.discovery = DailyDiscovery(Path(storage_file).with_name("paper_trial_discovery.json"))
         self.review_history = ReviewHistory(Path(storage_file).with_name("paper_trial_review.json"))
         super().__init__(initial_capital=STARTING_CAPITAL, storage_file=str(storage_file))
@@ -259,6 +290,32 @@ class PaperTrialDesk(PaperTradingDesk):
                 if key in STRATEGY_LABELS and mode in STRATEGY_MODES
             },
         }
+        saved_cfgs = data.get("strategy_configs") or {}
+        merged_cfgs = default_strategy_configs()
+        for key, cfg in saved_cfgs.items():
+            if isinstance(cfg, dict):
+                base = merged_cfgs.get(key, {})
+                merged_cfgs[key] = {**base, **cfg}
+        self.strategy_configs = merged_cfgs
+        saved_risk = data.get("risk_config") or {}
+        if isinstance(saved_risk, dict):
+            self.risk_config = {**default_risk_config(), **saved_risk}
+        mode = data.get("selection_mode")
+        if mode in SELECTION_MODES:
+            self.selection_mode = mode
+        self.fixed_strategy_id = data.get("fixed_strategy_id")
+        if isinstance(data.get("kill_switch"), dict):
+            self.kill_switch = {
+                "active": bool(data["kill_switch"].get("active")),
+                "reason": data["kill_switch"].get("reason"),
+                "triggered_at": data["kill_switch"].get("triggered_at"),
+            }
+        if isinstance(data.get("decision_log"), list):
+            self.decision_log = data["decision_log"][-MAX_DECISION_LOG:]
+        if isinstance(data.get("market_regimes"), dict):
+            self.market_regimes = data["market_regimes"]
+        if isinstance(data.get("cooldowns"), dict):
+            self.cooldowns = data["cooldowns"]
 
     def _save_state(self):
         path = Path(self.storage_file)
@@ -270,6 +327,14 @@ class PaperTrialDesk(PaperTradingDesk):
             "status": self.status, "candidates": self.candidates,
             "last_confirmation_bar": self.last_confirmation_bar,
             "strategy_modes": self.strategy_modes,
+            "strategy_configs": self.strategy_configs,
+            "risk_config": self.risk_config,
+            "selection_mode": self.selection_mode,
+            "fixed_strategy_id": self.fixed_strategy_id,
+            "kill_switch": self.kill_switch,
+            "decision_log": self.decision_log[-MAX_DECISION_LOG:],
+            "market_regimes": self.market_regimes,
+            "cooldowns": self.cooldowns,
         }, indent=2))
         temp.replace(path)
 
@@ -278,10 +343,76 @@ class PaperTrialDesk(PaperTradingDesk):
         self.status = "waiting" if enabled else "paused"
         self._save_state()
 
+    def set_selection_mode(self, mode: str, fixed_strategy_id: str | None = None):
+        if mode not in SELECTION_MODES:
+            raise ValueError(f"selection_mode must be one of {SELECTION_MODES}")
+        self.selection_mode = mode
+        if fixed_strategy_id is not None:
+            self.fixed_strategy_id = fixed_strategy_id
+        self._save_state()
+        return {"selection_mode": self.selection_mode, "fixed_strategy_id": self.fixed_strategy_id}
+
+    def set_risk_config(self, updates: dict):
+        if not isinstance(updates, dict):
+            raise ValueError("risk_config updates must be a dict")
+        allowed = set(default_risk_config().keys())
+        for k, v in updates.items():
+            if k in allowed:
+                self.risk_config[k] = v
+        self._save_state()
+        return self.risk_config
+
+    def update_strategy_config(self, strategy_id: str, updates: dict):
+        if not strategy_id or not isinstance(updates, dict):
+            raise ValueError("Valid strategy_id and updates dict required")
+        existing = self.strategy_configs.get(strategy_id, {"strategy_id": strategy_id, "version": 0})
+        new_version = int(existing.get("version", 0)) + 1
+        merged = {**existing, **updates, "strategy_id": strategy_id, "version": new_version}
+        self.strategy_configs[strategy_id] = merged
+        if "mode" in updates and updates["mode"] in STRATEGY_MODES:
+            self.strategy_modes[strategy_id] = updates["mode"]
+        if "label" in updates:
+            STRATEGY_LABELS[strategy_id] = str(updates["label"])
+        self._save_state()
+        return merged
+
+    def trigger_kill_switch(self, reason: str, close_existing: bool | None = None, now: datetime | None = None):
+        ts = (now or datetime.now(IST)).isoformat()
+        self.kill_switch = {"active": True, "reason": reason, "triggered_at": ts}
+        self.auto_trade_enabled = False
+        self.status = "kill_switch_active"
+        should_close = self.risk_config.get("kill_switch_close_existing", False) if close_existing is None else close_existing
+        if should_close:
+            for pos in self.positions:
+                if pos["status"] == "OPEN":
+                    self.close_position(pos["id"], reason="KILL_SWITCH_EXIT", exit_time=ts)
+                    pos["exit_explanation"] = f"Kill switch triggered: {reason}"
+        self._save_state()
+        return self.kill_switch
+
+    def reset_kill_switch(self):
+        self.kill_switch = {"active": False, "reason": None, "triggered_at": None}
+        if self.status == "kill_switch_active":
+            self.status = "paused"
+        self._save_state()
+        return self.kill_switch
+
+    def _record_decision(self, record: dict):
+        self.decision_log.append(record)
+        if len(self.decision_log) > MAX_DECISION_LOG:
+            self.decision_log = self.decision_log[-MAX_DECISION_LOG:]
+
     def review(self):
         return {**self.get_summary(), "enabled": self.auto_trade_enabled, "status": self.status,
                 "last_scan": self.last_scan, "candidates": self.candidates,
                 "max_entries": MAX_ENTRIES, "position_cap": POSITION_CAP,
+                "selection_mode": self.selection_mode,
+                "fixed_strategy_id": self.fixed_strategy_id,
+                "kill_switch": self.kill_switch,
+                "risk_config": self.risk_config,
+                "market_regimes": self.market_regimes,
+                "strategy_configs": self.strategy_configs,
+                "decision_log_count": len(self.decision_log),
                 "strategies": [
                     {"key": key, "label": label, "mode": self.strategy_modes.get(key, "shadow")}
                     for key, label in STRATEGY_LABELS.items()
@@ -302,6 +433,9 @@ class PaperTrialDesk(PaperTradingDesk):
             raise ValueError("mode must be one of %s, not %s" % (
                 ", ".join(STRATEGY_MODES), ", ".join(invalid)))
         self.strategy_modes.update(modes)
+        for key, mode in modes.items():
+            if key in self.strategy_configs:
+                self.strategy_configs[key]["mode"] = mode
         self._save_state()
         return self.strategy_modes
 
@@ -342,6 +476,7 @@ class PaperTrialDesk(PaperTradingDesk):
         tape.record(quotes, now)
         if self.positions:
             self.update_mtm(quotes, exit_time=now.isoformat())
+            self._manage_open_positions(tape, quotes, now)
         if end - now <= BAR:
             for position in self.positions:
                 quote = quotes.get(position["symbol"])
@@ -349,12 +484,72 @@ class PaperTrialDesk(PaperTradingDesk):
                     self.close_position(position["id"], exit_price=quote["last_price"], reason="SESSION_EXIT",
                                         exit_time=now.isoformat())
             self.status = "entries_closed" if self.auto_trade_enabled else "paused"
+        elif self.kill_switch.get("active"):
+            self.status = "kill_switch_active"
         elif not self.auto_trade_enabled:
             self.status = "paused"
         else:
             self._scan_entries(tape, now)
         self._record_review()
         self._save_state()
+
+    def _manage_open_positions(self, tape, quotes, now):
+        """Apply dynamic ATR trailing stops and indicator-based exits to open positions."""
+        for pos in self.positions:
+            if pos["status"] != "OPEN":
+                continue
+            symbol = pos["symbol"]
+            quote = quotes.get(symbol)
+            if not quote:
+                continue
+            ltp = float(quote["last_price"])
+            bars = tape.get_5m_candles(symbol)
+            strat_id = pos.get("strategy")
+            strat_cfg = self.strategy_configs.get(strat_id) if strat_id else None
+            if not bars:
+                continue
+            snapshot = compute_indicator_snapshot(bars, quote_vwap=float(quote.get("vwap") or 0.0))
+            if not snapshot.get("valid"):
+                continue
+
+            # 1. Trailing stop-loss (only tightens, never widens)
+            if strat_cfg and strat_cfg.get("trailing_stop_enabled", True):
+                new_sl = compute_trailing_stop(
+                    pos,
+                    ltp=ltp,
+                    atr_value=snapshot.get("atr_14"),
+                    atr_mult=float(strat_cfg.get("trailing_stop_atr_mult", 2.0)),
+                )
+                if new_sl is not None and new_sl > float(pos.get("stop_loss") or 0.0):
+                    pos["stop_loss"] = new_sl
+                    pos["trailing_stop_updated_at"] = now.isoformat()
+
+            # 2. Indicator-based exit rules (hard SL/target already checked in update_mtm)
+            if strat_cfg:
+                exit_sig = evaluate_indicator_exits(pos, strat_cfg, snapshot, now=now)
+                if exit_sig:
+                    slip = float(self.risk_config.get("slippage_rate", 0.0))
+                    fill_price = apply_slippage(ltp, side="SELL", slippage_rate=slip) if slip > 0 else ltp
+                    self.close_position(
+                        pos["id"],
+                        exit_price=fill_price,
+                        reason=exit_sig["reason"],
+                        exit_time=now.isoformat(),
+                    )
+                    pos["exit_explanation"] = exit_sig["explanation"]
+                    pos["exit_indicators"] = exit_sig["indicator_values"]
+                    self._record_decision({
+                        "timestamp": now.isoformat(),
+                        "symbol": symbol,
+                        "strategy": strat_id,
+                        "strategy_version": pos.get("strategy_version"),
+                        "action": "EXIT",
+                        "decision": exit_sig["reason"],
+                        "explanation": exit_sig["explanation"],
+                        "exit_price": fill_price,
+                        "realized_pnl": pos.get("realized_pnl"),
+                        "indicator_values": exit_sig["indicator_values"],
+                    })
 
     def _record_review(self):
         """Persist fills and exits once per position id, by entry session."""
@@ -410,6 +605,34 @@ class PaperTrialDesk(PaperTradingDesk):
             if agp_signal:
                 candidates.append((0, is_video_watch, vol_ratio, symbol, "agp123r", STRATEGY_LABELS["agp123r"], agp_signal))
 
+            # Unified indicator snapshot, market regime, and configurable indicator strategies
+            if len(bars) >= 15:
+                q_vwap = float(tape.quotes[symbol].get("vwap") or 0.0)
+                snapshot = compute_indicator_snapshot(
+                    bars, quote_vwap=q_vwap, orb_range=tape.get_opening_range(symbol)
+                )
+                if snapshot.get("valid"):
+                    regime_info = detect_market_regime(snapshot)
+                    self.market_regimes[symbol] = regime_info
+                    active_strats = select_strategies_for_regime(
+                        self.strategy_configs,
+                        regime_info["regime"],
+                        selection_mode=self.selection_mode,
+                        fixed_strategy_id=self.fixed_strategy_id,
+                    )
+                    for strat_cfg in active_strats:
+                        ev = evaluate_strategy_entry(strat_cfg, snapshot)
+                        if ev["qualified"]:
+                            candidates.append((
+                                ev["alignment_score"],
+                                is_video_watch,
+                                vol_ratio,
+                                symbol,
+                                strat_cfg["strategy_id"],
+                                strat_cfg.get("label", strat_cfg["strategy_id"]),
+                                ev,
+                            ))
+
             record = watchlist.get(symbol)
             if record is None:
                 continue
@@ -443,31 +666,103 @@ class PaperTrialDesk(PaperTradingDesk):
                 # Re-base target on the observed fill using the strategy's reward:risk ratio.
                 rr = float(signal.get("reward_risk") or REWARD_RISK)
                 target = price + rr * (price - stop)
-            proposed = int(min(self.cash, POSITION_CAP) / price) if price > 0 else 0
+            is_indicator_strategy = strategy in self.strategy_configs
+            risk_check_result = None
+            today_realized_pnl = sum(
+                float(p.get("realized_pnl") or 0.0)
+                for p in self.positions
+                if p.get("status") == "CLOSED" and str(p.get("closed_at") or "")[:10] == today
+            )
+            current_invested = sum(
+                float(p.get("entry_price") or 0.0) * int(p.get("quantity") or 0)
+                for p in self.positions
+                if p.get("status") == "OPEN"
+            )
+            total_equity = self.cash + sum(
+                float(p.get("current_price") or p.get("entry_price") or 0.0) * int(p.get("quantity") or 0)
+                for p in self.positions
+                if p.get("status") == "OPEN"
+            )
+            if is_indicator_strategy:
+                strat_cfg = self.strategy_configs[strategy]
+                slip = float(self.risk_config.get("slippage_rate", 0.0005))
+                fill_price = apply_slippage(price, side="BUY", slippage_rate=slip) if slip > 0 else price
+                sizing = calculate_position_size(
+                    available_cash=self.cash,
+                    total_capital=self.initial_capital,
+                    entry_price=fill_price,
+                    stop_loss=stop,
+                    risk_per_trade_pct=float(strat_cfg.get("risk_per_trade_pct", self.risk_config.get("risk_per_trade_pct", 1.0))),
+                    max_exposure_pct=float(self.risk_config.get("max_exposure_per_instrument_pct", 15.0)),
+                    max_utilization_pct=float(self.risk_config.get("max_capital_utilization_pct", 80.0)),
+                    current_invested=current_invested,
+                    cost_fn=lambda e, s, q: trade_costs(e, s, q, today),
+                )
+                proposed = sizing["quantity"]
+                est_costs = trade_costs(fill_price, target, max(proposed, 1), today) if proposed > 0 else 0.0
+                risk_check_result = validate_risk_checks(
+                    symbol=symbol,
+                    entry_price=fill_price,
+                    stop_loss=stop,
+                    target=target,
+                    quantity=proposed,
+                    available_cash=self.cash,
+                    initial_capital=self.initial_capital,
+                    total_equity=total_equity,
+                    today_realized_pnl=today_realized_pnl,
+                    open_positions_count=open_count,
+                    today_entries_count=len(entries),
+                    positions=self.positions,
+                    risk_config=self.risk_config,
+                    kill_switch_active=bool(self.kill_switch.get("active")),
+                    estimated_costs=est_costs,
+                )
+                if risk_check_result.get("kill_switch_triggered") and not self.kill_switch.get("active"):
+                    self.trigger_kill_switch(risk_check_result["explanation"], now=now)
+                price_to_fill = fill_price
+            else:
+                proposed = int(min(self.cash, POSITION_CAP) / price) if price > 0 else 0
+                price_to_fill = price
+
             mode = self.strategy_mode(strategy)
             result, reason, approved = "Opened", None, proposed
             if symbol in seen:
                 result, reason, approved = "Already traded or open this session", "duplicate_symbol", 0
             elif mode == "shadow":
                 result, reason, approved = "Shadow mode: candidate recorded, not filled", "shadow_mode", 0
+            elif self.kill_switch.get("active"):
+                result, reason, approved = "Kill switch active: new entries blocked", "kill_switch", 0
             elif len(entries) >= MAX_ENTRIES or open_count >= MAX_ENTRIES:
                 result, reason, approved = "Daily or open position limit reached", "daily_limit", 0
             elif proposed < 1:
                 result, reason, approved = "Above available position budget", "budget", 0
+            elif risk_check_result is not None and not risk_check_result["passed"]:
+                result, reason, approved = risk_check_result["explanation"], risk_check_result["rejection_reason"], 0
             elif signal.get("level") and price < signal["level"]:
                 result, reason, approved = "Price fell back below the confirmation level", "below_level", 0
-            elif not 0 < stop < price < target:
+            elif not 0 < stop < price_to_fill < target:
                 result, reason, approved = "Price outside the signal’s entry range", "invalid_entry_range", 0
+            elif (price_to_fill - stop) / price_to_fill < MIN_STOP_PCT:
+                result, reason, approved = "Stop distance too tight for intraday noise", "stop_too_tight", 0
+            elif (target - price_to_fill) * proposed < MIN_TARGET_COST_MULTIPLE * trade_costs(price_to_fill, target, proposed, today):
+                result, reason, approved = "Expected target profit too small after costs", "reward_below_costs", 0
             else:
                 position = self.execute_buy(
-                    symbol, proposed, stop, target, notes=source, entry_price=price,
+                    symbol, proposed, stop, target, notes=source, entry_price=price_to_fill,
                     entry_time=now.isoformat(), metadata=dict(
                         session_day=today, strategy=strategy, signal_source=source,
+                        direction=signal.get("direction", "LONG"),
                         session_end=tape.end.isoformat() if tape.end else None,
                         signal_score=score or None,
                         signal_bar=signal.get("bar_time") or signal.get("timestamp"),
                         signal_entry=signal.get("entry_price"), signal_level=signal.get("level"),
                         strategy_version=signal.get("strategy_version"),
+                        market_regime=signal.get("market_regime"),
+                        entry_explanation=signal.get("explanation"),
+                        passed_conditions=signal.get("passed_conditions"),
+                        failed_conditions=signal.get("failed_conditions"),
+                        indicator_values=signal.get("indicator_values"),
+                        risk_checks=risk_check_result["checks"] if risk_check_result else None,
                         proposed_quantity=proposed, approved_quantity=proposed,
                         signal_evidence=signal.get("evidence"),
                     ),
@@ -475,9 +770,9 @@ class PaperTrialDesk(PaperTradingDesk):
                 entries.append(position)
                 open_count += 1
                 seen.add(symbol)
-            self.candidates.append({
+            candidate_row = {
                 "symbol": symbol, "strategy": strategy, "source": source, "mode": mode,
-                "score": score or None, "entry_price": price, "stop_loss": stop, "target": target,
+                "score": score or None, "entry_price": price_to_fill, "stop_loss": stop, "target": target,
                 "proposed_quantity": proposed, "approved_quantity": approved,
                 "rejection_reason": reason, "result": result,
                 "signal_bar": signal.get("bar_time") or signal.get("timestamp"),
@@ -485,6 +780,33 @@ class PaperTrialDesk(PaperTradingDesk):
                 "fill_id": position["id"] if approved else None,
                 "signal_evidence": signal.get("evidence"),
                 "video_watch": bool(is_video_watch),
+                "market_regime": signal.get("market_regime"),
+                "explanation": signal.get("explanation"),
+                "passed_conditions": signal.get("passed_conditions"),
+                "failed_conditions": signal.get("failed_conditions"),
+                "risk_checks": risk_check_result["checks"] if risk_check_result else None,
+            }
+            self.candidates.append(candidate_row)
+            self._record_decision({
+                "timestamp": now.isoformat(),
+                "symbol": symbol,
+                "strategy": strategy,
+                "strategy_version": signal.get("strategy_version"),
+                "action": "ENTRY",
+                "direction": signal.get("direction", "LONG"),
+                "mode": mode,
+                "decision": "APPROVED" if approved else (reason or "REJECTED"),
+                "alignment_score": score or None,
+                "market_regime": signal.get("market_regime"),
+                "explanation": signal.get("explanation") or result,
+                "passed_conditions": signal.get("passed_conditions"),
+                "failed_conditions": signal.get("failed_conditions"),
+                "risk_checks": risk_check_result["checks"] if risk_check_result else None,
+                "indicator_values": signal.get("indicator_values"),
+                "entry_price": price_to_fill,
+                "stop_loss": stop,
+                "target": target,
+                "quantity": approved,
             })
 
         for record in watch_only:
@@ -496,3 +818,166 @@ class PaperTrialDesk(PaperTradingDesk):
                 "signal_bar": None, "strategy_version": None,
             })
         self.review_history.record_candidates(today, self.candidates, now.isoformat())
+
+    def backtest_indicator_strategy(
+        self,
+        strategy_id: str,
+        symbol: str,
+        candles_5m: list,
+        initial_capital: float = STARTING_CAPITAL,
+    ) -> dict:
+        """Backtest any indicator strategy using the exact same shared rule engine."""
+        if strategy_id not in self.strategy_configs:
+            raise ValueError(f"Unknown indicator strategy: {strategy_id}")
+        strategy = self.strategy_configs[strategy_id]
+        if not candles_5m or len(candles_5m) < 20:
+            return {
+                "symbol": symbol,
+                "strategy_id": strategy_id,
+                "strategy_version": f"{strategy_id}-v{strategy.get('version', 1)}",
+                "total_trades": 0,
+                "winning_trades": 0,
+                "losing_trades": 0,
+                "win_rate": 0.0,
+                "net_pnl": 0.0,
+                "total_costs": 0.0,
+                "profit_factor": 0.0,
+                "max_drawdown_pct": 0.0,
+                "trades": [],
+            }
+
+        slip = float(self.risk_config.get("slippage_rate", 0.0005))
+        cash = float(initial_capital)
+        equity = [cash]
+        trades = []
+        open_pos = None
+
+        for i in range(19, len(candles_5m)):
+            bar = candles_5m[i]
+            hist = candles_5m[: i + 1]
+            bar_time = str(bar.get("timestamp") or bar.get("time") or "")
+            session_day = bar_time[:10] if len(bar_time) >= 10 else "2026-01-01"
+            try:
+                now_dt = datetime.fromisoformat(bar_time.replace("Z", "+00:00"))
+            except ValueError:
+                now_dt = None
+
+            if open_pos is not None:
+                high = float(bar.get("high", bar["close"]))
+                low = float(bar.get("low", bar["close"]))
+                close = float(bar["close"])
+                exit_price = None
+                exit_reason = None
+                exit_explanation = None
+
+                # Conservative stop-first resolution when both hit on the same bar
+                if low <= open_pos["stop_loss"]:
+                    exit_price = apply_slippage(open_pos["stop_loss"], "SELL", slip)
+                    exit_reason = "STOP_LOSS_HIT"
+                    exit_explanation = f"Low {low:.2f} breached SL {open_pos['stop_loss']:.2f}"
+                elif high >= open_pos["target"]:
+                    exit_price = apply_slippage(open_pos["target"], "SELL", slip)
+                    exit_reason = "TARGET_HIT"
+                    exit_explanation = f"High {high:.2f} reached target {open_pos['target']:.2f}"
+                else:
+                    snap = compute_indicator_snapshot(hist)
+                    if strategy.get("trailing_stop_enabled", True):
+                        new_sl = compute_trailing_stop(
+                            open_pos, close, snap.get("atr_14"),
+                            atr_mult=float(strategy.get("trailing_stop_atr_mult", 2.0)),
+                        )
+                        if new_sl is not None and new_sl > open_pos["stop_loss"]:
+                            open_pos["stop_loss"] = new_sl
+                    ex = evaluate_indicator_exits(open_pos, strategy, snap, now=now_dt)
+                    if ex:
+                        exit_price = apply_slippage(close, "SELL", slip)
+                        exit_reason = ex["reason"]
+                        exit_explanation = ex["explanation"]
+
+                if exit_price is not None:
+                    qty = open_pos["quantity"]
+                    gross = (exit_price - open_pos["entry_price"]) * qty
+                    costs = trade_costs(open_pos["entry_price"], exit_price, qty, session_day)
+                    net = gross - costs
+                    cash += qty * exit_price - costs
+                    trades.append({
+                        **open_pos,
+                        "exit_time": bar_time,
+                        "exit_price": round(exit_price, 4),
+                        "exit_reason": exit_reason,
+                        "exit_explanation": exit_explanation,
+                        "gross_pnl": round(gross, 2),
+                        "estimated_costs": round(costs, 2),
+                        "net_pnl": round(net, 2),
+                    })
+                    open_pos = None
+            else:
+                snap = compute_indicator_snapshot(hist)
+                ev = evaluate_strategy_entry(strategy, snap)
+                if ev["qualified"] and ev["direction"] == "LONG":
+                    # Fill on next bar open when available to avoid close-fill lookahead
+                    if i + 1 < len(candles_5m):
+                        raw_entry = float(candles_5m[i + 1].get("open", candles_5m[i + 1]["close"]))
+                    else:
+                        raw_entry = float(bar["close"])
+                    fill_entry = apply_slippage(raw_entry, "BUY", slip)
+                    sizing = calculate_position_size(
+                        available_cash=cash,
+                        total_capital=initial_capital,
+                        entry_price=fill_entry,
+                        stop_loss=ev["stop_loss"],
+                        risk_per_trade_pct=float(strategy.get("risk_per_trade_pct", 1.0)),
+                        max_exposure_pct=float(self.risk_config.get("max_exposure_per_instrument_pct", 15.0)),
+                        max_utilization_pct=float(self.risk_config.get("max_capital_utilization_pct", 80.0)),
+                        cost_fn=lambda e, s, q: trade_costs(e, s, q, session_day),
+                    )
+                    qty = sizing["quantity"]
+                    if qty > 0 and ev["stop_loss"] < fill_entry < ev["target_1"]:
+                        cash -= qty * fill_entry
+                        open_pos = {
+                            "symbol": symbol,
+                            "strategy": strategy_id,
+                            "strategy_version": ev["strategy_version"],
+                            "direction": "LONG",
+                            "entry_time": bar_time,
+                            "created_at": bar_time,
+                            "entry_price": round(fill_entry, 4),
+                            "stop_loss": ev["stop_loss"],
+                            "target": ev["target_1"],
+                            "quantity": qty,
+                            "alignment_score": ev["alignment_score"],
+                            "market_regime": ev["market_regime"],
+                            "entry_explanation": ev["explanation"],
+                        }
+
+            mark = cash + (open_pos["quantity"] * float(bar["close"]) if open_pos else 0.0)
+            equity.append(mark)
+
+        wins = [t for t in trades if t["net_pnl"] > 0]
+        losses = [t for t in trades if t["net_pnl"] < 0]
+        gross_profit = sum(t["net_pnl"] for t in wins)
+        gross_loss = abs(sum(t["net_pnl"] for t in losses))
+        pf = (gross_profit / gross_loss) if gross_loss > 0 else (float("inf") if gross_profit > 0 else 0.0)
+        peak = equity[0]
+        max_dd = 0.0
+        for val in equity:
+            if val > peak:
+                peak = val
+            dd = ((peak - val) / peak * 100.0) if peak > 0 else 0.0
+            if dd > max_dd:
+                max_dd = dd
+
+        return {
+            "symbol": symbol,
+            "strategy_id": strategy_id,
+            "strategy_version": f"{strategy_id}-v{strategy.get('version', 1)}",
+            "total_trades": len(trades),
+            "winning_trades": len(wins),
+            "losing_trades": len(losses),
+            "win_rate": round((len(wins) / len(trades) * 100.0) if trades else 0.0, 2),
+            "net_pnl": round(sum(t["net_pnl"] for t in trades), 2),
+            "total_costs": round(sum(t["estimated_costs"] for t in trades), 2),
+            "profit_factor": round(pf, 2) if pf != float("inf") else "inf",
+            "max_drawdown_pct": round(max_dd, 2),
+            "trades": trades,
+        }

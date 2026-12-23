@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
+from core.auth import verify_api_key
 from typing import Optional
 import csv
 import io
@@ -48,7 +49,7 @@ def export_screener_csv(
 
 
 @router.get("/portfolio/csv")
-def export_portfolio_csv():
+def export_portfolio_csv(auth: bool = Depends(verify_api_key)):
     from core.portfolio import get_portfolio
     
     holdings = get_portfolio()

@@ -11,6 +11,7 @@ data/experiment/*.log
 .DS_Store
 server.log
 data/gemini_config.json
+data/telegram_config.json
 data/auth_config.json
 data/portfolio.json
 data/watchlist.json

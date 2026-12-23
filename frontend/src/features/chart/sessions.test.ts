@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { UTCTimestamp } from 'lightweight-charts';
 import { chartHistoryOptions } from './history';
-import { chartWatchlistExchange, exchangeSessionState, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote } from './sessions';
+import { chartWatchlistExchange, exchangeSessionState, indianSessionRange, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote } from './sessions';
 import { chartInstrumentKey, sanitizePaneSymbols } from './workspace';
 
 const seconds = (iso: string) => (Date.parse(iso) / 1000) as UTCTimestamp;
@@ -89,5 +89,21 @@ describe('quote and market status', () => {
     expect(exchangeSessionState(schedule, chartWatchlistExchange('RELIANCE.NS'), now)).toBe('Market open');
     expect(exchangeSessionState(schedule, chartWatchlistExchange('RELIANCE.BO'), now)).toBe('Market closed');
     expect(exchangeSessionState(undefined, chartWatchlistExchange('SENSEX'), now)).toBe('Schedule unavailable');
+  });
+});
+
+describe('indianSessionRange', () => {
+  it('computes logical ranges for Indian session segments on the latest intraday date', () => {
+    const day = '2026-12-23';
+    const times = ['09:05', '09:15', '09:20', '09:25', '10:30', '12:00', '14:45', '15:25'];
+    const bars = times.map(hm => ({ time: seconds(`${day}T${hm}:00+05:30`) }));
+
+    expect(indianSessionRange(bars, 'pre-open')).toEqual({ from: 0, to: 2 });
+    expect(indianSessionRange(bars, 'first-15m')).toEqual({ from: 0, to: 4 });
+    expect(indianSessionRange(bars, 'morning')).toEqual({ from: 0, to: 5 });
+    expect(indianSessionRange(bars, 'lunch')).toEqual({ from: 4, to: 6 });
+    expect(indianSessionRange(bars, 'last-hour')).toEqual({ from: 5, to: 7 });
+    expect(indianSessionRange(bars, 'full-day')).toEqual({ from: 0, to: 7 });
+    expect(indianSessionRange([{ time: '2026-12-23' }], 'morning')).toBeNull();
   });
 });

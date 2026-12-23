@@ -1,287 +1,179 @@
-# 📈 StockPulse Pro v5.0
+# 📈 StockPulse Pro
 
-A full-featured **Indian Stock Market Analytics Platform** built with FastAPI, featuring real-time WebSocket streaming, technical analysis, AI-powered insights, and 20+ modules.
+An **Indian Stock Market Analytics & Automated Paper Trading Platform** built with **FastAPI**, **React 19 + Vite + TypeScript + Tailwind CSS**, and **TradingView Lightweight Charts**.
 
-![Python](https://img.shields.io/badge/Python-3.11-blue)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.104.1-green)
+![Python](https://img.shields.io/badge/Python-3.11+-blue)
+![FastAPI](https://img.shields.io/badge/FastAPI-Backend-green)
+![React](https://img.shields.io/badge/React_19-Vite_+_TS-61dafb)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ---
 
-## ✨ Features
+## ✨ Key Features
 
-### 🔴 Live Market Features
-- **WebSocket Live Prices** — Real-time streaming for NIFTY 50, SENSEX, BANKNIFTY, NIFTY IT, MIDCAP 100
-- **Market Status Bar** — Auto-detect market OPEN/CLOSED/PRE-OPEN with live clock
-- **Market Pulse Gauge** — Visual sentiment indicator (-100 to +100)
-- **Volume Alerts** — Unusual volume detection with BUY/SELL/WATCH signals
-- **Option Chain** — NIFTY calls/puts with OI, IV, PCR ratio
-- **Market Depth** — 5-level order book simulation
+### 🤖 Automated Indicator-Driven Paper Trading
+- **Shared Indicator & Rule Engine** (`core/intraday/indicator_rules.py`) powering live auto paper trading, screening, signal generation, and backtesting from a single source of truth.
+- **8 Configurable, Versioned Indicator Strategies** (plus `orb`, `confluence`, `agp123r`, and daily confirmation setups):
+  - `vwap_ema_trend` — VWAP + EMA 9/21 + RSI + Supertrend + ADX + RVOL + HTF trend
+  - `supertrend_trend` — Supertrend + ADX + RVOL + HTF
+  - `rsi_macd_momentum` — RSI + MACD + EMA 9/21 + MFI
+  - `bb_squeeze_breakout` — Bollinger Band squeeze breakout + RVOL + OBV
+  - `mean_reversion_bb` — Mean reversion (Bollinger Bands + RSI + Stochastic)
+  - `cpr_breakout` — Central Pivot Range breakout + VWAP + RVOL + Supertrend
+  - `volume_breakout` — High-volume breakout + trend confirmation
+  - `mtf_trend` — Multi-timeframe (5m / 15m) trend alignment
+- **Market-Regime Strategy Selection** (`multi`, `fixed`, `regime_auto`) detecting trending, sideways, consolidation, breakout, high-volatility, and conflicting regimes.
+- **Indicator-Based Exits & Trailing Stops**: Supertrend reversal, EMA 9/21 crossover, VWAP breakdown/breakout, RSI deterioration, MACD reversal, HTF trend reversal, regime shift, alignment decay, max holding period, and strictly tightening ATR trailing stops.
+- **Risk Management & Kill Switch** (`core/intraday/risk_engine.py`): dynamic risk-based position sizing, daily loss limit, max drawdown, consecutive losing streak, max open/daily positions, min R:R, min stop distance, slippage simulation, Indian statutory intraday charges, and emergency kill switch.
+- **Trade Decision Transparency**: every generated, rejected, filled, and closed trade records alignment score, market regime, passed/failed indicator conditions, risk checklist, indicator snapshot, and human-readable explanation.
+- **Multi-Lot Weighted-Average Cost Basis** & atomic JSON persistence (`.tmp` + `os.replace`) with UUID-based journal order IDs.
+- **No real-money orders are submitted** — paper trading is strictly simulated.
 
-### 📊 Dashboard & Analysis
-- Interactive **candlestick charts** (TradingView Lightweight Charts)
-- **20+ Technical Indicators** — RSI, MACD, SMA, EMA, Bollinger Bands, ATR, ADX, VWAP, Ichimoku, Fibonacci
-- **Stock Screener** — Custom filters + pre-built strategies
-- **Trading Signals** — Automated BUY/SELL from RSI, MACD, Bollinger, MFI crossovers
-- **Sector Analysis** — Performance breakdown by sector
-- **Stock Comparison** — Side-by-side comparison of up to 3 stocks
+### 📊 Interactive React Chart (`/chart`)
+- **TradingView Lightweight Charts** with live Upstox WebSocket candles, stale-quote detection, and IST timestamps.
+- **25 Built-In Indicators**:
+  - Overlays: `VWAP`, `EMA`, `SMA`, `Bands`, `Supertrend`, `Pivot Points`, `CPR`, `ORB`, `Fibonacci Retracement`, `Ichimoku Cloud`, `Volume Profile`, `Volume`, `AGP123R 1-2-3`
+  - Separate oscillator panes: `RSI`, `MACD`, `ATR`, `ADX`, `Relative Volume` (with 1.5× surge line), `OBV`, `MFI`, `Stochastic`, `Stochastic RSI`, `BB Width`, `Open Interest`, `MSFG Bubble V1`
+- **Indian Session Navigator** in the chart footer: one-click zoom to **Pre-open** (`09:00–09:15`), **First 15m** (`09:15–09:30`), **Morning** (`09:15–11:30`), **Lunch** (`11:30–13:30`), **Last hr** (`14:30–15:30`), and **Full day** (`09:00–15:30 IST`).
+- **Drawings, Replay, Comparison Panes & Paper Risk Overlays** with responsive bottom-sheet drawing tools on narrow screens.
+- **Authenticated Server-Side Workspace Persistence & Unified Audit History** (`/api/chart/workspace`, `/api/chart/audit`) tracking alerts, drawings, layouts, and trading actions.
+- **Light & Dark Theme Toggle** in the Topbar that syncs cleanly with the chart canvas (`Follow terminal`, plus manual `Dark chart` / `Light chart` overrides).
 
-### 🤖 AI-Powered Features
-- **Gemini AI Analysis** — Deep stock analysis with target prices & stop losses
-- **AI Chat Assistant** — Ask anything about stocks
-- **Market Mood** — Rule-based sentiment analysis
-- **Trending Stocks** — AI-driven trending detection
-
-### 💰 Portfolio & Tracking
-- **Portfolio Tracking** — Live P&L with portfolio analytics
-- **Watchlist** — Track favorite stocks with live prices
-- **Price Alerts** — Price, RSI, and multi-condition Smart Alerts
-- **Telegram Integration** — Get alerts on Telegram
-
-### 📈 Advanced Features
-- **Backtesting** — Test RSI, MACD, SMA strategies on historical data
-- **Correlation Matrix** — Cross-stock correlation analysis
-- **Market Breadth** — A/D ratio, SMA breadth indicators
-- **Global Markets** — US, Asian, European indices + commodities *(temporarily unavailable — Upstox does not supply global indices/FX/spot metals)*
-- **IPO Dashboard** — Upcoming IPOs with GMP data
-- **Financial Calculators** — SIP, Tax, Position Size, Fibonacci, Gold Value
-
-### 📊 Market Data
-- **Top Gainers/Losers** — Auto-refresh every 60 seconds
-- **FII/DII Activity** — Institutional money flow
-- **Block Deals** — Bulk/block deal tracking
-- **Earnings Calendar** — Quarterly results tracker
-- **Mutual Funds** — Top Indian mutual funds with returns (Downstox AMFI data)
+### 🔍 Market Analysis, AI & Monitoring
+- **Live Market Data**: Upstox WebSocket streaming, market session schedule, pulse gauge, volume alerts, depth, and option chain.
+- **Sentinel AI Desk**: multi-desk market intelligence and alerts.
+- **Strategy Lab**: indicator registry, video/document ingestion, analysis, reporting, and shadow-mode strategy testing.
+- **Screener, Signals, Backtest, Heatmap, Compare, Watchlist, Portfolio & Tools (incl. IPO scorecard)**.
+- **Telegram & Browser Alerts**: opt-in paper trade notifications and price alerts with env-var credential precedence.
+- **PWA**: network-first navigation with offline fallback (API responses are never cached by the service worker).
 
 ---
 
 ## 🚀 Quick Start
 
-### Prerequisites
-- Python 3.11+
-- pip
-
-### Installation
+### Backend (FastAPI)
 
 ```bash
-# Clone the repository
-git clone https://github.com/ketulgohil/stockpuls-pro.git
-cd stockpuls-pro
-
-# Create virtual environment
+# 1. Create and activate virtual environment
 python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+source venv/bin/activate
 
-# Install dependencies
+# 2. Install dependencies
 pip install -r requirements.txt
 
-# Run the server
+# 3. Configure environment variables in .env
+#    APP_API_KEY=...          # Required for protected routes
+#    UPSTOX_ACCESS_TOKEN=...  # For live quotes & candles
+#    TELEGRAM_BOT_TOKEN=...   # Optional, takes precedence over data/telegram_config.json
+#    GEMINI_API_KEY=...       # Optional, for AI analysis & chat
+
+# 4. Run the API server
 python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### Access the App
-Open your browser and go to:
-```
-http://localhost:8000
-```
-
----
-
-## 🐳 Docker Deployment
+### Frontend (React 19 + Vite)
 
 ```bash
-# Build the image
-docker build -t stockpulse .
-
-# Run the container
-docker run -p 8000:8000 stockpulse
+cd frontend
+npm install
+npm run dev
 ```
+
+Open `http://localhost:5173` (dev) or `http://localhost:8000` (backend API / docs at `/docs`).
 
 ---
 
 ## 📁 Project Structure
 
-```
+```text
 stockpuls-pro/
-├── api/                    # API route handlers
-│   ├── stocks.py          # Stock data endpoints
-│   ├── market.py          # Market overview endpoints
-│   ├── screener.py        # Stock screener
-│   ├── signals.py         # Trading signals
-│   ├── sector.py          # Sector analysis
-│   ├── portfolio.py       # Portfolio management
-│   ├── alerts.py          # Price alerts
-│   ├── gemini.py          # Gemini AI integration
+├── api/                         # FastAPI route handlers
+│   ├── paper_trading.py         # Auto paper trial, strategies, risk, decisions, backtest
+│   ├── chart_workspace.py       # Authenticated chart workspace persistence & audit history
+│   ├── alerts.py                # Price/indicator alerts & Telegram delivery
+│   ├── export.py                # Authenticated CSV exports
+│   ├── gemini.py                # Protected & bounded Gemini AI endpoints
 │   └── ...
-├── core/                   # Business logic
-│   ├── data_fetcher.py    # Upstox/Downstox data access layer
-│   ├── upstox_data.py     # Upstox-backed market data layer
-│   ├── indicators.py      # Technical indicator calculations
-│   ├── cache.py           # In-memory caching
-│   ├── signals.py         # Signal generation logic
-│   └── ...
-├── db/                     # Database layer
-│   └── database.py        # SQLite database
-├── data/                   # Data storage
-│   ├── portfolio.json     # Portfolio holdings
-│   ├── watchlist.json     # Watchlist stocks
-│   └── alerts.json        # Price alerts
-├── static/                 # Frontend files
-│   ├── index.html         # Main HTML (SPA)
-│   ├── js/app.js          # JavaScript application
-│   ├── css/style.css      # Styling
-│   ├── manifest.json      # PWA manifest
-│   └── sw.js              # Service worker
-├── main.py                 # FastAPI application entry
-├── requirements.txt        # Python dependencies
-├── Dockerfile              # Docker configuration
-├── fly.toml               # Fly.io deployment config
-└── run.sh                 # Quick start script
+├── core/                        # Core engines
+│   ├── indicators.py            # Unified indicators (EMA, RSI, MACD, Supertrend, ADX, CPR, RVOL, BB squeeze, etc.)
+│   ├── intraday/
+│   │   ├── indicator_rules.py   # Shared strategy rules, regime detector, exits, trailing stop
+│   │   ├── risk_engine.py       # Dynamic sizing, risk checks, slippage, kill switch
+│   │   ├── paper_trial.py       # Automated intraday paper trading engine
+│   │   ├── paper_trading.py     # Base paper trading desk (atomic persistence)
+│   │   └── replay.py            # Strategy replay & statutory Indian intraday costs
+│   ├── strategy_lab/            # Strategy Lab modules & isolated SQLite DB
+│   ├── upstox/                  # Upstox REST client & WebSocket stream
+│   ├── auth.py                  # API key authentication
+│   └── telegram.py              # Telegram Bot API (env vars take precedence)
+├── frontend/                    # React 19 + Vite + TypeScript + Tailwind CSS app
+│   ├── public/sw.js             # PWA service worker (never caches /api/*)
+│   └── src/
+│       ├── components/layout/   # AppShell, Sidebar, Topbar (with light/dark theme toggle)
+│       ├── components/paper-trading/  # AutoTradeConfig (Control Panel, Risk, Decision Log)
+│       ├── features/chart/      # Indicators, overlays, Indian session navigator, workspace sync
+│       └── pages/               # Dashboard, Chart, PaperTrading, Backtest, Sentinel, etc.
+├── tests/                       # Backend pytest suites
+├── docs/                        # Feature specs, Strategy Lab docs, architecture notes
+├── main.py                      # FastAPI entry point & background loops
+├── Dockerfile
+├── fly.toml                     # Fly.io config with /health HTTP check
+└── requirements.txt
 ```
 
 ---
 
-## 🔌 API Endpoints
+## 🔌 Key API Endpoints
 
-### Market Data
+### Auto Paper Trading (`/api/paper/auto-trial`)
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/market/overview` | GET | Market overview with indices |
-| `/api/market/top-gainers` | GET | Top gaining stocks |
-| `/api/market/top-losers` | GET | Top losing stocks |
-| `/api/market/status` | GET | Market open/closed status |
-| `/api/market/pulse` | GET | Market sentiment score |
-| `/api/market/volume-alerts` | GET | Unusual volume stocks |
-| `/api/market/depth/{symbol}` | GET | Order book simulation |
+| `/api/paper/auto-trial` | GET / PUT | Review status / enable or pause new entries |
+| `/api/paper/auto-trial/strategies` | PUT | Switch strategies between `shadow` and `live` |
+| `/api/paper/auto-trial/indicators/catalog` | GET | Entry/exit conditions, market regimes & selection modes |
+| `/api/paper/auto-trial/strategies/configs` | GET | All configurable indicator strategy definitions |
+| `/api/paper/auto-trial/strategies/{id}` | PUT | Update & version an indicator strategy |
+| `/api/paper/auto-trial/risk-config` | GET / PUT | Risk limits, slippage & regime selection mode |
+| `/api/paper/auto-trial/kill-switch` | POST | Trigger or reset emergency kill switch |
+| `/api/paper/auto-trial/decisions` | GET | Filterable trade decision transparency log |
+| `/api/paper/auto-trial/analytics/strategies` | GET | Strategy-wise performance & regime breakdown |
+| `/api/paper/auto-trial/backtest` | POST | Backtest using the shared indicator rule engine |
 
-### Stock Data
+### Chart Persistence & Health
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/stocks` | GET | List all stocks |
-| `/api/stocks/{symbol}` | GET | Stock details |
-| `/api/stocks/{symbol}/history` | GET | Historical price data |
-| `/api/stocks/{symbol}/live` | GET | Live price |
-| `/api/stocks/{symbol}/analyze` | GET | AI analysis |
-
-### WebSocket
-| Endpoint | Description |
-|----------|-------------|
-| `ws://host:8000/ws/live-prices` | Real-time price streaming |
-
-### Analysis
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/screen` | GET | Stock screener |
-| `/api/signals` | GET | Trading signals |
-| `/api/backtest` | POST | Strategy backtesting |
-| `/api/correlation` | GET | Correlation matrix |
-| `/api/breadth` | GET | Market breadth |
-| `/api/options/chain` | GET | Option chain data |
-
-### Portfolio
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/portfolio/holdings` | GET | Get holdings |
-| `/api/portfolio/holdings` | POST | Add holding |
-| `/api/portfolio/live-pnl` | GET | Live P&L |
-| `/api/watchlist` | GET | Get watchlist |
-
-### AI & Analysis
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/gemini/analyze` | POST | AI stock analysis |
-| `/api/gemini/chat` | POST | AI chat |
-| `/api/ai/market-mood` | GET | Market sentiment |
-| `/api/ai/trending` | GET | Trending stocks |
+| `/api/chart/workspace` | GET / PUT | Authenticated server-side chart workspace storage |
+| `/api/chart/audit` | GET / POST | Unified audit history (`alert`, `drawing`, `layout`, `trading`) |
+| `/health` | GET | Dependency-aware health check (`upstox_engine_running`, `paper_trial_status`) |
+| `/metrics` | GET | Prometheus metrics |
 
 ---
 
-## 🛠️ Tech Stack
+## 🔐 Security Notes
 
-| Layer | Technology |
-|-------|------------|
-| **Backend** | Python 3.11, FastAPI, Uvicorn |
-| **Frontend** | Vanilla JavaScript, HTML5, CSS3 |
-| **Charts** | TradingView Lightweight Charts v4.1.3 |
-| **Data Source** | Upstox API (quotes, candles, depth, options, news), Downstox API (fundamentals, market news, mutual funds, FII/DII) |
-| **Database** | SQLite |
-| **AI** | Google Gemini API |
-| **Caching** | In-memory (30s - 10min TTL) |
-| **Deployment** | Docker, Fly.io, Replit |
+- Set `APP_API_KEY` in `.env` before deployment. In `ENVIRONMENT=production`, public `/api/auth/setup` is disabled.
+- Secrets (`data/telegram_config.json`, `data/gemini_config.json`, `data/auth_config.json`, `.env`) are gitignored; `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `GEMINI_API_KEY` env vars take precedence over local config files.
+- Ephemeral generated API keys are never logged in plaintext.
+- Protected endpoints (including `/api/export/portfolio/csv`, `/api/experiment/export`, `/api/gemini/analyze`, `/api/gemini/chat`, `/api/chart/workspace`, `/api/chart/audit`, and `/api/paper/auto-trial/*`) require `X-API-Key` or `Authorization: Bearer <key>`.
 
 ---
 
-## 📦 Dependencies
+## 🧪 Testing
 
+```bash
+# Backend tests (paper trading, indicators, Telegram, chart workspace)
+./venv/bin/python -m pytest tests/test_paper_trading.py tests/test_paper_trial.py tests/test_paper_trading_analytics.py tests/test_indicator_paper_trading.py tests/test_paper_telegram.py tests/test_chart_workspace.py -v
+
+# Frontend type check & unit tests
+cd frontend
+npx tsc --noEmit
+npx vitest run
 ```
-fastapi>=0.104.0
-uvicorn[standard]>=0.24.0
-pandas>=2.1.0
-numpy>=1.25.0
-aiofiles>=23.2.0
-python-multipart>=0.0.6
-requests>=2.31.0
-```
-
----
-
-## 🔧 Configuration
-
-### Gemini AI (Optional)
-1. Get API key from [Google AI Studio](https://makersuite.google.com/app/apikey)
-2. Add via Settings → Gemini API Configuration in the app
-
-### Telegram Alerts (Optional)
-1. Create a Telegram bot via [@BotFather](https://t.me/BotFather)
-2. Configure in the app's Alerts section
-
----
-
-## 🌐 Deployment Options
-
-| Platform | Credit Card? | Free Tier | Always-On |
-|----------|--------------|-----------|-----------|
-| **Replit** | ❌ No | ✅ Yes | ⚠️ Limited |
-| **Fly.io** | ✅ Yes | ✅ Yes | ✅ Yes |
-| **Render** | ✅ Yes | ✅ Yes | ⚠️ Spins down |
-| **Oracle Cloud** | ✅ Yes | ✅ Yes | ✅ Yes |
-| **Docker (Local)** | ❌ No | ✅ Yes | ✅ Yes |
-
-### Deploy to Replit
-1. Import from GitHub
-2. Set run command: `python3 -m uvicorn main:app --host 0.0.0.0 --port 8000`
-3. Click Run
 
 ---
 
 ## ⚠️ Important Notes
 
-- **Market Hours**: Indian market operates 9:15 AM - 3:30 PM IST (Mon-Fri)
-- **Data Delay**: Upstox provides real-time quotes during market hours
-- **Caching**: In-memory caching (30s - 10min TTL) helps reduce API calls
-- **Not Financial Advice**: This tool is for educational purposes only
-- **Disabled modules**: Global Markets, Currency, and Gold & Silver tabs are shown with an unavailability notice because Upstox does not supply global indices, FX, or spot metals data.
-
----
-
-## 📄 License
-
-MIT License - See [LICENSE](LICENSE) for details.
-
----
-
-## 👨‍💻 Author
-
-**Ketul Gohil** - [@ketulgohil](https://github.com/ketulgohil)
-
----
-
-## 🤝 Contributing
-
-Contributions welcome! Please feel free to submit a Pull Request.
-
----
-
-## ⭐ Star History
-
-If you find this useful, give it a ⭐ on GitHub!
+- **Market Hours**: NSE regular session runs `09:15–15:30 IST` (Mon–Fri).
+- **Educational Use Only**: Not financial advice. All automated trading runs in simulated paper trading mode only.
+- **License**: MIT — see [LICENSE](LICENSE) if included.

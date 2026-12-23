@@ -22,7 +22,8 @@ in StockPulse Pro. The tab uses the main StockPulse API. The experiment ledger
 remains separate from manual paper trading. Closing the browser does not stop
 the worker or watchdog.
 
-Exports stream the full selected CSV dataset or the complete JSON journal.
+Exports stream the full selected CSV dataset or the complete JSON journal and
+require API-key authentication (`X-API-Key` or `Authorization: Bearer <key>`).
 `date=YYYY-MM-DD` selects an IST date. Positions use their entry session;
 orders use creation time, fills execution time and controls the change time.
 

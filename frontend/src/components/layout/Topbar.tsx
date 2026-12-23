@@ -17,6 +17,8 @@ import {
   Shield,
   Keyboard,
   ExternalLink,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { cn } from '@/components/ui/cn';
 import { Button } from '@/components/ui/button';
@@ -157,10 +159,13 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    theme,
+    setTheme,
     density,
     setDensity,
     chartIndexTicker,
   } = useAppStore();
+  const isLight = theme === 'light';
 
   const currentNavItem = NAV_ITEMS.find(
     (item) => item.path === location.pathname || (item.path !== '/' && location.pathname.startsWith(item.path + '/'))
@@ -240,6 +245,33 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
             className="h-8 w-8 text-muted-foreground hover:text-foreground"
           >
             <Sliders className="h-4 w-4" />
+          </Button>
+        </Tooltip>
+
+        {/* Theme Toggle */}
+        <Tooltip content={isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme'} side="bottom">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              const next = isLight ? 'dark' : 'light';
+              setTheme(next);
+              try {
+                const raw = localStorage.getItem('stockpulse-react-chart-v1');
+                if (raw) {
+                  const saved = JSON.parse(raw);
+                  if (saved && saved.theme !== 'inherit') {
+                    localStorage.setItem('stockpulse-react-chart-v1', JSON.stringify({ ...saved, theme: 'inherit' }));
+                  }
+                }
+              } catch {
+                // ignore storage errors
+              }
+            }}
+            aria-label={isLight ? 'Switch to dark theme' : 'Switch to light theme'}
+            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+          >
+            {isLight ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </Button>
         </Tooltip>
 

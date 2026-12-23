@@ -21,8 +21,8 @@ class AnalyzeRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(..., example="What do you think of Nifty IT sector today?", description="User query for market AI assistant")
-    context: Optional[str] = Field("", description="Optional market context to provide better answers")
+    message: str = Field(..., min_length=1, max_length=4000, example="What do you think of Nifty IT sector today?", description="User query for market AI assistant")
+    context: Optional[str] = Field("", max_length=8000, description="Optional market context to provide better answers")
 
 
 class ConfigRequest(BaseModel):
@@ -67,7 +67,7 @@ def get_config(auth: bool = Depends(verify_api_key)):
     summary="AI Stock Analysis",
     description="Generates a deep-dive AI analysis of a stock including technical sentiment and recommendations."
 )
-def analyze_stock(request: AnalyzeRequest):
+def analyze_stock(request: AnalyzeRequest, auth: bool = Depends(verify_api_key)):
     api_key = _load_gemini_api_key()
     if not api_key:
         return {"error": "Gemini API key not configured. Set GEMINI_API_KEY env var or go to AI tab → Settings."}
@@ -84,7 +84,7 @@ def analyze_stock(request: AnalyzeRequest):
     summary="AI Market Assistant",
     description="Chat with an AI assistant that has access to current market context."
 )
-def chat(request: ChatRequest):
+def chat(request: ChatRequest, auth: bool = Depends(verify_api_key)):
     api_key = _load_gemini_api_key()
     if not api_key:
         return {"error": "Gemini API key not configured. Set GEMINI_API_KEY env var or go to AI tab → Settings."}

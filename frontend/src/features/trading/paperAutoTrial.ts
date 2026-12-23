@@ -40,6 +40,45 @@ interface TrialStrategy {
   mode: 'shadow' | 'live';
 }
 
+export interface TrialKillSwitch {
+  active: boolean;
+  reason: string | null;
+  triggered_at: string | null;
+}
+
+export interface TrialRiskConfig {
+  risk_per_trade_pct: number;
+  max_daily_loss_pct: number;
+  max_total_drawdown_pct: number;
+  max_open_positions: number;
+  max_trades_per_day: number;
+  max_exposure_per_instrument_pct: number;
+  max_capital_utilization_pct: number;
+  max_consecutive_losses: number;
+  min_risk_reward: number;
+  min_stop_pct: number;
+  min_target_cost_multiple: number;
+  slippage_rate: number;
+  cooldown_minutes: number;
+  kill_switch_close_existing: boolean;
+}
+
+export interface TrialStrategyConfig {
+  strategy_id: string;
+  label: string;
+  version: number;
+  enabled: boolean;
+  mode: 'shadow' | 'live';
+  direction: 'LONG' | 'SHORT' | 'BOTH';
+  min_alignment_score: number;
+  trailing_stop_enabled: boolean;
+  trailing_stop_atr_mult: number;
+  reward_risk: number;
+  risk_per_trade_pct: number;
+  exit_conditions: string[];
+  entry_conditions: Array<{ id: string; enabled: boolean; weight: number; params?: Record<string, number> }>;
+}
+
 export interface Trial {
   enabled: boolean;
   status: string;
@@ -51,6 +90,12 @@ export interface Trial {
   last_scan: string | null;
   max_entries: number;
   position_cap: number;
+  selection_mode?: 'fixed' | 'multi' | 'regime_auto';
+  fixed_strategy_id?: string | null;
+  kill_switch?: TrialKillSwitch;
+  risk_config?: TrialRiskConfig;
+  strategy_configs?: Record<string, TrialStrategyConfig>;
+  decision_log_count?: number;
   candidates: TrialCandidate[];
   positions: TrialPosition[];
   strategies?: TrialStrategy[];
@@ -76,6 +121,7 @@ export const PAPER_TRIAL_STATUS: Record<string, string> = {
   warming_up: 'Collecting complete five-minute candles',
   scanning: 'Scanning the current session',
   entries_closed: 'Closing positions before the session ends',
+  kill_switch_active: 'Emergency kill switch active — new entries blocked',
   scan_error: 'Scan failed. The server will retry.',
 };
 

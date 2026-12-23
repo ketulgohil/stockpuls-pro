@@ -67,7 +67,7 @@ def get_api_key() -> str:
         _API_KEY = os.environ.get("APP_API_KEY") or load_auth_config().get("api_key")
         if not _API_KEY:
             _API_KEY = secrets.token_urlsafe(32)
-            print(f"⚠️  No APP_API_KEY set. Generated default API key: {_API_KEY}")
+            print("⚠️  No APP_API_KEY set. Generated an ephemeral API key (not logged for security).")
             print("   Set APP_API_KEY in .env to use a fixed key.")
     return _API_KEY
 

@@ -28,7 +28,8 @@ export interface ChartBar {
 }
 export const INDICATOR_KINDS = [
   'VWAP', 'RSI', 'EMA', 'MACD', 'Supertrend', 'Volume', 'Bands', 'ATR', 'ADX',
-  'Pivot Points', 'Fibonacci Retracement', 'Open Interest', 'Volume Profile', 'Stochastic RSI', 'Ichimoku Cloud', 'SMA',
+  'Pivot Points', 'CPR', 'ORB', 'Relative Volume', 'OBV', 'MFI', 'Stochastic', 'BB Width',
+  'Fibonacci Retracement', 'Open Interest', 'Volume Profile', 'Stochastic RSI', 'Ichimoku Cloud', 'SMA',
   'AGP123R 1-2-3',
   'MSFG Bubble V1',
 ] as const;
@@ -167,6 +168,30 @@ export function loadWorkspace(): Workspace {
     return sanitizeWorkspace(saved, chartResolution(localStorage.getItem('chart-timeframe')));
   } catch {
     return DEFAULT_WORKSPACE;
+  }
+}
+
+export async function loadWorkspaceFromServer(apiGet: <T>(path: string) => Promise<T>): Promise<Workspace | null> {
+  try {
+    const res = await apiGet<{ workspace: Partial<Workspace> | null }>('/chart/workspace');
+    if (res?.workspace && res.workspace.version === 1) {
+      return sanitizeWorkspace(res.workspace);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveWorkspaceToServer(
+  workspace: Workspace,
+  apiPut: <T>(path: string, body: unknown) => Promise<T>,
+): Promise<boolean> {
+  try {
+    await apiPut('/chart/workspace', { workspace });
+    return true;
+  } catch {
+    return false;
   }
 }
 

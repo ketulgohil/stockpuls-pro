@@ -95,7 +95,11 @@ class PaperTradingRepo:
                         if buy_qty == 0:
                             buy_price = o.price
                             buy_date = o.filled_at.date()
-                        buy_qty += o.quantity
+                            buy_qty = o.quantity
+                        else:
+                            total_qty = buy_qty + o.quantity
+                            buy_price = ((buy_price * buy_qty) + (o.price * o.quantity)) / total_qty
+                            buy_qty = total_qty
                     elif o.side == "SELL" and buy_qty > 0:
                         qty = min(o.quantity, buy_qty)
                         pnl = (o.price - buy_price) * qty

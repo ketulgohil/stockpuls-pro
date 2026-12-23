@@ -42,7 +42,7 @@ from api import (
     correlation, breadth, fundamentals, analysis, alerts, export, ai, gemini, advanced, more, features,
     mutual_funds, block_deals, quarterly_results, screener_strategies, downstox, sentinel, upstox_trading,
     exit, budget, risk, scanner, entry, timemachine, analyst, alerts, broker, institutional, news, dashboard, auth,
-    portfolio_recommendations, paper_trading, gold, experiment, strategy_lab, strategy_lab_analysis, creator_monitoring, strategy_lab_indicators, strategy_lab_strategies, strategy_lab_paper, strategy_lab_reports
+    portfolio_recommendations, paper_trading, gold, experiment, strategy_lab, strategy_lab_analysis, creator_monitoring, strategy_lab_indicators, strategy_lab_strategies, strategy_lab_paper, strategy_lab_reports, chart_workspace
 )
 from core.auth import verify_api_key
 import inngest.fast_api
@@ -258,6 +258,7 @@ app.include_router(auth.router)
 app.include_router(portfolio_recommendations.router)
 app.include_router(paper_trading.router)
 app.include_router(experiment.router)
+app.include_router(chart_workspace.router)
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -718,7 +719,14 @@ async def get_market_pulse():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "version": "5.0.0"}
+    return {
+        "status": "ok",
+        "version": "5.0.0",
+        "timestamp": datetime.now(IST).isoformat(),
+        "upstox_engine_running": bool(getattr(upstox_engine, "is_running", False)),
+        "paper_trial_status": getattr(paper_trading.trial_desk, "status", "unknown"),
+        "paper_trial_kill_switch": bool(getattr(paper_trading.trial_desk, "kill_switch", {}).get("active")),
+    }
 
 
 @app.get("/api/market/volume-alerts")

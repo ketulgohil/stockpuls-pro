@@ -53,7 +53,7 @@ import { ChartPriceMenu, type ChartPriceMenuPosition } from '@/features/chart/Ch
 import { ComparisonPane } from '@/features/chart/ComparisonPane';
 import { SymbolChartPane } from '@/features/chart/SymbolChartPane';
 import { createPaneCrosshair } from '@/features/chart/paneCrosshair';
-import { exchangeDate, exchangeScheduleOptions, exchangeSessionState, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote } from '@/features/chart/sessions';
+import { exchangeDate, exchangeScheduleOptions, exchangeSessionState, INDIAN_SESSION_SEGMENTS, indianSessionRange, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote, type IndianSessionSegmentId } from '@/features/chart/sessions';
 import { chartHistoryOptions, reconcileVisibleRange } from '@/features/chart/history';
 import { useOrdersStore } from '@/stores/paper-trading/useOrdersStore';
 import { usePositionsStore } from '@/stores/paper-trading/usePositionsStore';
@@ -63,7 +63,7 @@ import { drawingPrimitive } from '@/features/chart/drawingPrimitive';
 import { agp123rSignals, configurableIndicators, indicatorData, indicatorLabels, indicatorName, indicatorPeriod, separatePaneIndicators } from '@/features/chart/indicators';
 import { cloudOverlay, profileOverlay } from '@/features/chart/studyOverlays';
 import {
-  applyQuoteToBar, chartInstrumentKey, chartResolution, drawingSymbolKey, DRAWING_POINTS, INDICATOR_KINDS, loadWorkspace, MAX_COMPANION_PANES, normalizeChartSymbol, sanitizePaneSymbols, sanitizeWorkspace,
+  applyQuoteToBar, chartInstrumentKey, chartResolution, drawingSymbolKey, DRAWING_POINTS, INDICATOR_KINDS, loadWorkspace, loadWorkspaceFromServer, MAX_COMPANION_PANES, normalizeChartSymbol, sanitizePaneSymbols, sanitizeWorkspace, saveWorkspaceToServer,
   RESOLUTIONS, WORKSPACE_KEY,
   type ChartBar as CandleData, type ChartType, type DrawKind, type DrawPoint,
   type Drawing, type Indicator, type IndicatorKind,
@@ -324,6 +324,26 @@ export function Chart() {
     }
   }, [workspace]);
   React.useLayoutEffect(persistWorkspace, [persistWorkspace]);
+  const serverHydrated = React.useRef(false);
+  React.useEffect(() => {
+    if (!localStorage.getItem('auth_token')) return;
+    let active = true;
+    void loadWorkspaceFromServer(path => api.get(path)).then(remote => {
+      if (!active) return;
+      serverHydrated.current = true;
+      if (remote) {
+        setWorkspace(remote);
+      }
+    });
+    return () => { active = false; };
+  }, []);
+  React.useEffect(() => {
+    if (!serverHydrated.current || !localStorage.getItem('auth_token')) return;
+    const timer = window.setTimeout(() => {
+      void saveWorkspaceToServer(workspace, (path, body) => api.put(path, body));
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [workspace]);
   React.useEffect(() => {
     setSymbolInput(formatStockSymbol(symbol));
     setWorkspace(previous => previous.symbol === symbol && previous.resolution === timeframe ? previous : { ...previous, symbol, resolution: timeframe });
@@ -565,13 +585,23 @@ export function Chart() {
   chartDataRef.current = chartData;
 
   const terminalTheme = useAppStore(state => state.theme);
+  const prevTerminalTheme = useRef(terminalTheme);
+  React.useEffect(() => {
+    if (prevTerminalTheme.current !== terminalTheme) {
+      prevTerminalTheme.current = terminalTheme;
+      setWorkspace(previous => previous.theme === 'inherit' ? previous : { ...previous, theme: 'inherit' });
+    }
+  }, [terminalTheme]);
   const chartTheme = workspace.theme === 'dark' || workspace.theme === 'light' ? workspace.theme : terminalTheme === 'light' ? 'light' : 'dark';
   const palette = chartPalette(chartTheme);
   const studyColors: Record<IndicatorKind, string> = {
     EMA: palette.primary, SMA: palette.warning, VWAP: palette.info, RSI: palette.rising,
     MACD: palette.falling, Bands: palette.info, Volume: palette.secondary,
     Supertrend: palette.rising, ATR: palette.warning, ADX: palette.primary,
-    'Pivot Points': palette.info, 'Fibonacci Retracement': palette.warning,
+    'Pivot Points': palette.info, CPR: palette.primary, ORB: palette.warning,
+    'Relative Volume': palette.info, OBV: palette.primary, MFI: palette.rising,
+    Stochastic: palette.warning, 'BB Width': palette.secondary,
+    'Fibonacci Retracement': palette.warning,
     'Open Interest': palette.info, 'Volume Profile': palette.primary,
     'Stochastic RSI': palette.rising, 'Ichimoku Cloud': palette.info,
     'AGP123R 1-2-3': palette.primary,
@@ -847,7 +877,7 @@ export function Chart() {
       studySeries.forEach((points, index) => {
         const options = { color: indicator.color, priceScaleId: pane ? indicator.id : 'right', priceLineVisible: false, lastValueVisible: false };
         const series = indicator.kind === 'Volume' ? chart.addHistogramSeries(options) : chart.addLineSeries({ ...options, lineWidth: 1, lineStyle: index ? 2 : 0,
-          lineType: indicator.kind === 'Pivot Points' || indicator.kind === 'Fibonacci Retracement' || indicator.kind === 'AGP123R 1-2-3' ? 1 : 0,
+          lineType: indicator.kind === 'Pivot Points' || indicator.kind === 'CPR' || indicator.kind === 'ORB' || indicator.kind === 'Fibonacci Retracement' || indicator.kind === 'AGP123R 1-2-3' ? 1 : 0,
         });
         series.setData(indicator.kind === 'Volume' ? points.map((point, barIndex) => ({
           ...point, color: `${chartData[barIndex].close >= chartData[barIndex].open ? palette.rising : palette.falling}CC`,
@@ -2119,6 +2149,24 @@ export function Chart() {
           <option value={0}>All bars</option><option value={30}>30 bars</option><option value={100}>100 bars</option><option value={250}>250 bars</option>
         </select>
         <Button size="sm" variant="ghost" onClick={fitChart}>Fit chart</Button>
+        {RESOLUTIONS[resolution].minutes > 0 && chartData.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Indian session navigator">
+            {INDIAN_SESSION_SEGMENTS.map(seg => (
+              <Button
+                key={seg.id}
+                size="sm"
+                variant="ghost"
+                title={seg.title}
+                onClick={() => {
+                  const next = indianSessionRange(chartData, seg.id as IndianSessionSegmentId);
+                  if (next) chartRef.current?.timeScale().setVisibleLogicalRange(next);
+                }}
+              >
+                {seg.label}
+              </Button>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-1" data-candle-navigation
           onBlur={event => {
             if (event.relatedTarget !== containerRef.current && !event.currentTarget.contains(event.relatedTarget)) stopInspection();

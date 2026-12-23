@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, Bell, ChevronRight, Settings2, Zap } from 'lucide-react';
+import { Activity, Bell, ChevronRight, ShieldAlert, Settings2, Zap, FileText } from 'lucide-react';
 import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions, TRIAL_KEY, TRIAL_PATH, type Trial } from '@/features/trading/paperAutoTrial';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '@/api/client';
@@ -77,17 +77,63 @@ interface Review {
 }
 
 
+interface DecisionEntry {
+  timestamp: string;
+  symbol: string;
+  strategy: string;
+  strategy_version?: string;
+  action: 'ENTRY' | 'EXIT';
+  decision: string;
+  alignment_score?: number | null;
+  market_regime?: string | null;
+  explanation?: string | null;
+  passed_conditions?: Array<{ id: string; detail: string }>;
+  failed_conditions?: Array<{ id: string; detail: string }>;
+}
+
+interface DecisionsResponse {
+  count: number;
+  decisions: DecisionEntry[];
+}
+
 export function AutoTradeConfig() {
   const client = useQueryClient();
   const [key, setKey] = useState('');
-  const [view, setView] = useState<'overview' | 'setup' | 'review' | 'notifications'>('overview');
+  const [view, setView] = useState<'overview' | 'setup' | 'risk' | 'decisions' | 'review' | 'notifications'>('overview');
   const [draft, setDraft] = useState<Record<string, 'shadow' | 'live'>>({});
   const [feedback, setFeedback] = useState('');
   const [sessionFilter, setSessionFilter] = useState('');
   const [strategyFilter, setStrategyFilter] = useState('');
+  const [riskDraft, setRiskDraft] = useState<Record<string, string>>({});
   const trial = useQuery({
     ...paperAutoTrialOptions,
     refetchInterval: query => query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 5000,
+  });
+  const decisions = useQuery({
+    queryKey: ['paper-auto-trial-decisions'],
+    queryFn: ({ signal }) => api.get<DecisionsResponse>(`${TRIAL_PATH}/decisions`, { signal, params: { limit: 100 } }),
+    enabled: view === 'decisions' && Boolean(trial.data),
+    refetchInterval: 10000,
+    retry: false,
+  });
+  const killSwitchMutation = useMutation({
+    mutationFn: (active: boolean) => api.post(`${TRIAL_PATH}/kill-switch`, {
+      active,
+      reason: active ? 'Manual emergency kill switch from dashboard' : 'Reset by user',
+    }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: TRIAL_KEY });
+      setFeedback('Kill switch updated.');
+    },
+  });
+  const riskMutation = useMutation({
+    mutationFn: (payload: { selection_mode?: string; risk_config?: Record<string, number | boolean> }) =>
+      api.put(`${TRIAL_PATH}/risk-config`, payload),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: TRIAL_KEY });
+      setRiskDraft({});
+      setFeedback('Risk & regime settings saved.');
+    },
   });
   const review = useQuery({
     queryKey: ['paper-auto-trial-review', sessionFilter, strategyFilter],
@@ -155,12 +201,21 @@ export function AutoTradeConfig() {
             {data && <p className="text-sm text-muted-foreground">{!data.enabled ? 'New entries paused' : shadowOnly ? 'Shadow scanning enabled' : 'New entries enabled'} · NSE · Long only</p>}
           </div>
         </div>
-        {data && <Button variant={data.enabled ? 'outline' : 'primary'}
-          onClick={() => change.mutate(!data.enabled)}
-          disabled={busy || needsKey || (!data.enabled && hasChanges)}>
-          {change.isPending ? 'Updating…' : data.enabled ? (shadowOnly ? 'Pause scanning' : 'Pause entries')
-            : shadowOnly ? 'Start shadow scan' : 'Enable paper entries'}
-        </Button>}
+        {data && <div className="flex flex-wrap items-center gap-2">
+          <Button variant={data.kill_switch?.active ? 'outline' : 'outline'}
+            size="sm"
+            onClick={() => killSwitchMutation.mutate(!data.kill_switch?.active)}
+            disabled={killSwitchMutation.isPending || needsKey}>
+            <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+            {data.kill_switch?.active ? 'Reset Kill Switch' : 'Kill Switch'}
+          </Button>
+          <Button variant={data.enabled ? 'outline' : 'primary'}
+            onClick={() => change.mutate(!data.enabled)}
+            disabled={busy || needsKey || (!data.enabled && hasChanges)}>
+            {change.isPending ? 'Updating…' : data.enabled ? (shadowOnly ? 'Pause scanning' : 'Pause entries')
+              : shadowOnly ? 'Start shadow scan' : 'Enable paper entries'}
+          </Button>
+        </div>}
       </div>
       {needsKey && <form aria-label="Connect paper trial" className="flex flex-wrap items-end gap-2" onSubmit={event => {
         event.preventDefault();
@@ -178,7 +233,11 @@ export function AutoTradeConfig() {
       {data && <>
         <nav className="flex flex-wrap gap-2" aria-label="Auto trade views">
           {([
-            ['overview', 'Overview', Activity], ['setup', 'Strategy setup', Settings2], ['review', 'Session review', ChevronRight],
+            ['overview', 'Overview', Activity],
+            ['setup', 'Strategy setup', Settings2],
+            ['risk', 'Indicators & Risk', ShieldAlert],
+            ['decisions', 'Decision log', FileText],
+            ['review', 'Session review', ChevronRight],
             ['notifications', 'Notifications', Bell],
           ] as const).map(([id, label, Icon]) => <Button key={id} size="sm" variant={view === id ? 'primary' : 'outline'}
             aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}>
@@ -281,6 +340,111 @@ export function AutoTradeConfig() {
               </div>
               {setMode.isError && <p role="alert" className="text-sm text-warning">Could not save strategy settings. Your changes are still here.</p>}
             </form>}
+        </div>}
+        {view === 'risk' && <div className="space-y-4">
+          <div className="rounded-lg border border-border bg-card p-4 sm:p-5">
+            <h3 className="font-semibold">Market-Regime Selection Mode</h3>
+            <p className="text-sm text-muted-foreground">Choose how indicator-driven strategies are selected during each scan.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {([
+                ['multi', 'Multiple concurrent strategies'],
+                ['regime_auto', 'Automatic regime-based selection'],
+                ['fixed', 'Fixed strategy mode'],
+              ] as const).map(([mode, label]) => (
+                <Button key={mode} size="sm"
+                  variant={(data.selection_mode ?? 'multi') === mode ? 'primary' : 'outline'}
+                  disabled={riskMutation.isPending || needsKey}
+                  onClick={() => riskMutation.mutate({ selection_mode: mode })}>
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-border bg-card p-4 sm:p-5">
+            <h3 className="font-semibold">Portfolio Risk Limits & Execution Simulation</h3>
+            <p className="text-sm text-muted-foreground">Mandatory checks run before every automated indicator entry.</p>
+            {data.risk_config && <form className="mt-3 space-y-3" onSubmit={event => {
+              event.preventDefault();
+              const parsed: Record<string, number> = {};
+              for (const [k, v] of Object.entries(riskDraft)) {
+                const n = Number(v);
+                if (Number.isFinite(n)) parsed[k] = n;
+              }
+              if (Object.keys(parsed).length) riskMutation.mutate({ risk_config: parsed });
+            }}>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {([
+                  ['risk_per_trade_pct', 'Risk / trade (%)'],
+                  ['max_daily_loss_pct', 'Max daily loss (%)'],
+                  ['max_total_drawdown_pct', 'Max drawdown (%)'],
+                  ['max_open_positions', 'Max open positions'],
+                  ['max_trades_per_day', 'Max trades / day'],
+                  ['max_consecutive_losses', 'Max losing streak'],
+                  ['min_risk_reward', 'Min R:R ratio'],
+                  ['slippage_rate', 'Slippage rate'],
+                ] as const).map(([field, label]) => (
+                  <Input key={field} label={label} type="number" step="any"
+                    value={riskDraft[field] ?? String(data.risk_config?.[field] ?? '')}
+                    onChange={event => setRiskDraft(prev => ({ ...prev, [field]: event.target.value }))} />
+                ))}
+              </div>
+              <Button type="submit" disabled={!Object.keys(riskDraft).length || riskMutation.isPending || needsKey}>
+                {riskMutation.isPending ? 'Saving…' : 'Save risk limits'}
+              </Button>
+            </form>}
+          </div>
+
+          {data.strategy_configs && <div className="rounded-lg border border-border bg-card p-4 sm:p-5">
+            <h3 className="font-semibold">Indicator Strategy Templates</h3>
+            <p className="text-sm text-muted-foreground">Shared by auto paper trading, screening, and backtesting.</p>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              {Object.values(data.strategy_configs).map(cfg => (
+                <div key={cfg.strategy_id} className="rounded-lg border border-border bg-muted/20 p-3 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <strong>{cfg.label}</strong>
+                    <span className="text-xs text-muted-foreground">v{cfg.version} · {cfg.mode}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {cfg.direction} · Min score {cfg.min_alignment_score}/100 · R:R {cfg.reward_risk} · Risk {cfg.risk_per_trade_pct}%
+                    {cfg.trailing_stop_enabled ? ` · Trail ${cfg.trailing_stop_atr_mult}x ATR` : ''}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Exits: {(cfg.exit_conditions ?? []).map(x => x.replaceAll('_', ' ')).join(', ') || 'Fixed SL/Target only'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>}
+        </div>}
+        {view === 'decisions' && <div className="rounded-lg border border-border bg-card p-4 sm:p-5">
+          <h3 className="font-semibold">Trade Decision Transparency Log</h3>
+          <p className="text-sm text-muted-foreground">Every generated, rejected, executed, and closed trade with indicator values, regime, and exact reason.</p>
+          {decisions.isPending && <p role="status" className="mt-2 text-sm text-muted-foreground">Loading decisions…</p>}
+          {decisions.isError && <p role="status" className="mt-2 text-sm text-warning">Could not load decision log.</p>}
+          {decisions.data && !decisions.data.decisions.length && <p className="mt-3 text-sm text-muted-foreground">No decisions logged yet.</p>}
+          {decisions.data && !!decisions.data.decisions.length && <ul className="mt-3 space-y-2 text-sm">
+            {decisions.data.decisions.map((entry, idx) => (
+              <li key={`${entry.timestamp}-${entry.symbol}-${idx}`} className="rounded border border-border bg-muted/10 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong>{formatStockSymbol(entry.symbol)} · {entry.action} · {entry.decision}</strong>
+                  <span className="text-xs text-muted-foreground">{formatTrialTime(entry.timestamp)} IST</span>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {entry.strategy}{entry.strategy_version ? ` (${entry.strategy_version})` : ''}
+                  {entry.market_regime ? ` · Regime: ${entry.market_regime}` : ''}
+                  {entry.alignment_score != null ? ` · Score: ${entry.alignment_score}/100` : ''}
+                </p>
+                {entry.explanation && <p className="mt-1 text-xs">{entry.explanation}</p>}
+                {!!entry.passed_conditions?.length && <p className="mt-1 text-xs text-muted-foreground">
+                  Passed: {entry.passed_conditions.map(c => c.id).join(', ')}
+                </p>}
+                {!!entry.failed_conditions?.length && <p className="text-xs text-warning">
+                  Failed: {entry.failed_conditions.map(c => c.id).join(', ')}
+                </p>}
+              </li>
+            ))}
+          </ul>}
         </div>}
         {view === 'notifications' && <PaperTelegramSettings />}
         {view === 'review' &&         <div className="rounded-lg border border-border bg-card p-4">

@@ -345,7 +345,7 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
   return (
     <aside
       className={cn(
-        'fixed inset-y-0 left-0 z-[var(--z-sticky)] bg-background border-r border-border',
+        'fixed inset-y-0 left-0 z-[calc(var(--z-sticky)+1)] bg-background border-r border-border',
         'flex flex-col transition-[width] duration-base ease-out',
         sidebarCollapsed ? 'w-14' : 'w-64',
       )}

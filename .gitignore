@@ -8,6 +8,8 @@ venv/
 *.db-wal
 .DS_Store
 server.log
+*.log
+.playwright-mcp/
 frontend/bundle-analysis.html
 # Runtime state from IDT merge (not committed)
 graphify-out/

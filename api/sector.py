@@ -54,12 +54,6 @@ def list_sectors():
             top_loser = {"symbol": worst_sym, "changePct": round(worst_pct, 2)}
 
         result.append({
-            # Legacy keys (used by static/js/app.js)
-            "name": sector,
-            "stockCount": len(stocks),
-            "symbols": stocks[:5],
-            "change": avg_change,
-            # Frontend SectorPerformance keys
             "sector": sector,
             "changePct": avg_change,
             "stocks": len(stocks),
@@ -69,7 +63,7 @@ def list_sectors():
             "topGainer": top_gainer,
             "topLoser": top_loser,
         })
-    return sorted(result, key=lambda x: x["stockCount"], reverse=True)
+    return sorted(result, key=lambda x: x["stocks"], reverse=True)
 
 
 @router.get("/{sector}")

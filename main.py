@@ -1,4 +1,4 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Depends
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,6 +7,7 @@ import json
 import asyncio
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
@@ -262,7 +263,9 @@ app.include_router(chart_workspace.router)
 app.include_router(nse_mcp.router)
 app.include_router(users.router)
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
+if (FRONTEND_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
 inngest.fast_api.serve(app, inngest_client, inngest_functions)
 
@@ -600,10 +603,12 @@ async def get_market_depth(symbol: str):
 
 @app.get("/")
 def root():
-    # The app shell is not content-hashed, so never let the browser reuse a
-    # stale copy (this used to hide live-price updates behind cached HTML).
+    # index.html is not content-hashed, so never let the browser reuse a stale copy.
+    index_file = FRONTEND_DIST / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=503, detail="Frontend build missing. Run: cd frontend && npm run build")
     return FileResponse(
-        "static/index.html",
+        str(index_file),
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
@@ -864,6 +869,23 @@ async def get_portfolio_live_pnl(auth: bool = Depends(verify_api_key)):
 
     except Exception as e:
         return {"holdings": [], "summary": {}, "error": str(e)}
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str):
+    if full_path.startswith(("api/", "ws/", "docs", "redoc", "openapi.json", "inngest")):
+        raise HTTPException(status_code=404, detail="Not found")
+    dist_root = FRONTEND_DIST.resolve()
+    candidate = (dist_root / full_path).resolve()
+    if full_path and candidate.is_file() and candidate.is_relative_to(dist_root):
+        return FileResponse(str(candidate))
+    index_file = dist_root / "index.html"
+    if index_file.is_file():
+        return FileResponse(
+            str(index_file),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+    raise HTTPException(status_code=404, detail="Frontend build not found")
 
 
 if __name__ == "__main__":

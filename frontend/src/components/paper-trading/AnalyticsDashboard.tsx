@@ -1,4 +1,7 @@
 
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import {
   AreaChart,
   Area,
@@ -16,7 +19,11 @@ import {
   ReferenceLine,
 } from 'recharts';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { usePaperTradingStore } from '@/stores/usePaperTradingStore';
+import { paperAutoTrialOptions } from '@/features/trading/paperAutoTrial';
+import { ApiError } from '@/api/client';
 import { TrendingUp, Target, Award, AlertTriangle } from 'lucide-react';
 import { cn, formatCurrency, formatNumber, formatPercent } from '@/components/ui/cn';
 
@@ -71,8 +78,8 @@ const formatTooltipValue = (value: number, name: string) => {
 
 export function AnalyticsDashboard() {
   const {
-    trades,
-    equityCurve,
+    trades: manualTrades,
+    equityCurve: manualEquityCurve,
     getTotalPnl,
     getTotalPnlPct,
     getWinRate,
@@ -82,22 +89,119 @@ export function AnalyticsDashboard() {
     getAvgWin,
     getAvgLoss,
     getExpectancy,
-    initialCapital,
-    cash,
+    initialCapital: manualInitialCapital,
+    cash: manualCash,
   } = usePaperTradingStore();
 
-  const totalPnl = getTotalPnl();
-  const totalPnlPct = getTotalPnlPct();
-  const winRate = getWinRate();
-  const profitFactor = getProfitFactor();
-  const sharpeRatio = getSharpeRatio();
-  const maxDrawdown = getMaxDrawdown();
-  const avgWin = getAvgWin();
-  const avgLoss = getAvgLoss();
-  const expectancy = getExpectancy();
+  const autoTrial = useQuery({
+    ...paperAutoTrialOptions,
+    refetchInterval: query => query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 15000,
+  });
 
-  const currentEquity = equityCurve[equityCurve.length - 1]?.equity || initialCapital;
-  const peakEquity = Math.max(...equityCurve.map(e => e.equity), initialCapital);
+  const [sourceChoice, setSourceChoice] = useState<'auto' | 'manual' | null>(null);
+  const autoNeedsKey = autoTrial.error instanceof ApiError && autoTrial.error.status === 401;
+  const hasAutoTrades = Boolean(autoTrial.data && autoTrial.data.positions.length > 0);
+  const activeSource: 'auto' | 'manual' =
+    sourceChoice ?? (hasAutoTrades || (manualTrades.length === 0 && Boolean(autoTrial.data)) ? 'auto' : 'manual');
+
+  const autoMetrics = useMemo(() => {
+    const trial = autoTrial.data;
+    if (!trial) return null;
+    const closed = trial.positions
+      .filter(p => p.status === 'CLOSED')
+      .sort((a, b) => Date.parse(a.closed_at ?? a.created_at ?? '') - Date.parse(b.closed_at ?? b.created_at ?? ''));
+    const wins = closed.filter(p => p.realized_pnl > 0);
+    const losses = closed.filter(p => p.realized_pnl < 0);
+    const grossWins = wins.reduce((sum, p) => sum + p.realized_pnl, 0);
+    const grossLosses = Math.abs(losses.reduce((sum, p) => sum + p.realized_pnl, 0));
+    const totalPnl = trial.realized_pnl + trial.unrealized_pnl;
+    const totalPnlPct = trial.initial_capital > 0 ? (totalPnl / trial.initial_capital) * 100 : 0;
+    const winRate = closed.length > 0 ? (wins.length / closed.length) * 100 : 0;
+    const profitFactor = grossLosses > 0 ? grossWins / grossLosses : grossWins > 0 ? Infinity : 0;
+    const avgWin = wins.length > 0 ? grossWins / wins.length : 0;
+    const avgLoss = losses.length > 0 ? losses.reduce((sum, p) => sum + p.realized_pnl, 0) / losses.length : 0;
+    const expectancy = closed.length > 0 ? closed.reduce((sum, p) => sum + p.realized_pnl, 0) / closed.length : 0;
+
+    let runningEquity = trial.initial_capital;
+    let peak = trial.initial_capital;
+    let maxDrawdown = 0;
+    const curve: { timestamp: number; equity: number; cash: number; drawdown: number; drawdownPct: number }[] = [
+      { timestamp: Date.parse(closed[0]?.created_at ?? trial.last_scan ?? new Date().toISOString()) || Date.now(), equity: runningEquity, cash: runningEquity, drawdown: 0, drawdownPct: 0 },
+    ];
+    for (const pos of closed) {
+      runningEquity += pos.realized_pnl;
+      if (runningEquity > peak) peak = runningEquity;
+      const drawdown = runningEquity - peak;
+      const drawdownPct = peak > 0 ? (drawdown / peak) * 100 : 0;
+      if (Math.abs(drawdownPct) > maxDrawdown) maxDrawdown = Math.abs(drawdownPct);
+      curve.push({
+        timestamp: Date.parse(pos.closed_at ?? pos.created_at ?? '') || Date.now(),
+        equity: runningEquity,
+        cash: runningEquity,
+        drawdown,
+        drawdownPct,
+      });
+    }
+    const currentEquity = trial.total_portfolio_value;
+    if (currentEquity > peak) peak = currentEquity;
+    const endDrawdown = currentEquity - peak;
+    const endDrawdownPct = peak > 0 ? (endDrawdown / peak) * 100 : 0;
+    if (Math.abs(endDrawdownPct) > maxDrawdown) maxDrawdown = Math.abs(endDrawdownPct);
+    curve.push({
+      timestamp: Date.parse(trial.last_scan ?? '') || Date.now(),
+      equity: currentEquity,
+      cash: trial.cash,
+      drawdown: endDrawdown,
+      drawdownPct: endDrawdownPct,
+    });
+
+    const tradeReturns = closed.map(p => (trial.initial_capital > 0 ? p.realized_pnl / trial.initial_capital : 0));
+    let sharpeRatio = 0;
+    if (tradeReturns.length > 1) {
+      const mean = tradeReturns.reduce((a, b) => a + b, 0) / tradeReturns.length;
+      const variance = tradeReturns.reduce((a, b) => a + (b - mean) ** 2, 0) / tradeReturns.length;
+      const std = Math.sqrt(variance);
+      sharpeRatio = std > 0 ? (mean / std) * Math.sqrt(tradeReturns.length) : 0;
+    }
+
+    return {
+      trades: closed.map(p => ({ pnl: p.realized_pnl, symbol: p.symbol })),
+      openCount: trial.positions.filter(p => p.status === 'OPEN').length,
+      equityCurve: curve,
+      totalPnl,
+      totalPnlPct,
+      winRate,
+      profitFactor,
+      sharpeRatio,
+      maxDrawdown,
+      avgWin,
+      avgLoss,
+      expectancy,
+      initialCapital: trial.initial_capital,
+      cash: trial.cash,
+      currentEquity,
+      peakEquity: peak,
+    };
+  }, [autoTrial.data]);
+
+  const useAuto = activeSource === 'auto' && autoMetrics !== null;
+  const trades = useAuto ? autoMetrics.trades : manualTrades;
+  const equityCurve = useAuto ? autoMetrics.equityCurve : manualEquityCurve;
+  const initialCapital = useAuto ? autoMetrics.initialCapital : manualInitialCapital;
+  const cash = useAuto ? autoMetrics.cash : manualCash;
+
+  const totalPnl = useAuto ? autoMetrics.totalPnl : getTotalPnl();
+  const totalPnlPct = useAuto ? autoMetrics.totalPnlPct : getTotalPnlPct();
+  const winRate = useAuto ? autoMetrics.winRate : getWinRate();
+  const profitFactor = useAuto ? autoMetrics.profitFactor : getProfitFactor();
+  const sharpeRatio = useAuto ? autoMetrics.sharpeRatio : getSharpeRatio();
+  const maxDrawdown = useAuto ? autoMetrics.maxDrawdown : getMaxDrawdown();
+  const avgWin = useAuto ? autoMetrics.avgWin : getAvgWin();
+  const avgLoss = useAuto ? autoMetrics.avgLoss : getAvgLoss();
+  const expectancy = useAuto ? autoMetrics.expectancy : getExpectancy();
+
+  const currentEquity = useAuto ? autoMetrics.currentEquity : (equityCurve[equityCurve.length - 1]?.equity || initialCapital);
+  const peakEquity = useAuto ? autoMetrics.peakEquity : Math.max(...equityCurve.map(e => e.equity), initialCapital);
 
   // Prepare data for charts
   const equityData = equityCurve.map((point) => ({
@@ -114,7 +218,7 @@ export function AnalyticsDashboard() {
       const prev = arr[i - 1] || { equity: initialCapital };
       return {
         month: new Date(point.timestamp).toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }),
-        return: ((point.equity - prev.equity) / prev.equity) * 100,
+        return: prev.equity > 0 ? ((point.equity - prev.equity) / prev.equity) * 100 : 0,
       };
     });
 
@@ -176,6 +280,28 @@ export function AnalyticsDashboard() {
 
   return (
     <div className="space-y-4">
+      {/* Source Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant={useAuto ? 'primary' : 'outline'} disabled={!autoMetrics} onClick={() => setSourceChoice('auto')}>
+            Auto Trade
+          </Button>
+          <Button size="sm" variant={!useAuto ? 'primary' : 'outline'} onClick={() => setSourceChoice('manual')}>
+            Manual
+          </Button>
+          <Badge variant={useAuto ? 'info' : 'default'} size="sm">
+            {useAuto
+              ? `${autoMetrics.trades.length} closed · ${autoMetrics.openCount} open`
+              : `${manualTrades.length} closed`}
+          </Badge>
+        </div>
+        {autoNeedsKey && (
+          <Link to="/paper-trading/auto-trade" className="text-xs text-primary underline">
+            Connect Auto Trade to view auto analytics
+          </Link>
+        )}
+      </div>
+
       {/* Stat Cards Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
         {statCards.map((stat, i) => (
@@ -242,7 +368,7 @@ export function AnalyticsDashboard() {
                   tick={{ fill: COLORS.textMuted, fontSize: 10, fontFamily: 'Fira Code' }}
                   axisLine={{ stroke: COLORS.grid }}
                   tickLine={{ stroke: COLORS.grid }}
-                  tickFormatter={(value) => `₹${(value / 100000).toFixed(1)}L`}
+                  tickFormatter={(value) => initialCapital < 100000 ? `₹${(value / 1000).toFixed(1)}k` : `₹${(value / 100000).toFixed(1)}L`}
                   orientation="right"
                 />
                 <Tooltip content={<CustomTooltip />} />
@@ -343,7 +469,8 @@ export function AnalyticsDashboard() {
                   iconSize={8}
                   formatter={(value) => {
                     const entry = winLossData.find(d => d.name === value);
-                    return entry ? `${entry.name}: ${entry.value} (${((entry.value / trades.length) * 100).toFixed(1)}%)` : value;
+                    const pct = trades.length > 0 && entry ? ((entry.value / trades.length) * 100).toFixed(1) : '0.0';
+                    return entry ? `${entry.name}: ${entry.value} (${pct}%)` : value;
                   }}
                 />
               </PieChart>

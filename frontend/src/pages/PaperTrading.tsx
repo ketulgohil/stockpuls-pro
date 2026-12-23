@@ -99,7 +99,7 @@ export function PaperTrading() {
           <TabContent value="eligible" className="h-full overflow-y-auto" role="tabpanel">
             <EligibleStocks />
           </TabContent>
-          <TabContent value="analytics" className="h-full" role="tabpanel">
+          <TabContent value="analytics" className="h-full overflow-y-auto pr-1" role="tabpanel">
             <AnalyticsDashboard />
           </TabContent>
           <TabContent value="journal" className="h-full" role="tabpanel">

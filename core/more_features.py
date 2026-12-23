@@ -28,12 +28,18 @@ def _normalize_company_key(name: str) -> str:
 
 
 def _format_gmp(gmp) -> str:
+    if isinstance(gmp, dict):
+        gmp = gmp.get("gmp")
     if gmp is None:
         return "-"
-    if gmp > 0:
-        return f"+₹{gmp}"
-    if gmp < 0:
-        return f"-₹{abs(gmp)}"
+    try:
+        value = float(gmp)
+    except (TypeError, ValueError):
+        return "-"
+    if value > 0:
+        return f"+₹{int(value) if value.is_integer() else value}"
+    if value < 0:
+        return f"-₹{int(abs(value)) if abs(value).is_integer() else abs(value)}"
     return "₹0"
 
 
@@ -79,9 +85,13 @@ def get_ipo_data() -> list[dict]:
                 key = _normalize_company_key(row.get("company") or row.get("symbol") or "")
                 if key:
                     seen_keys.add(key)
-                gmp_row = gmp_by_key.get(key, {})
+                raw_gmp = row.get("gmp")
+                nested_gmp = raw_gmp if isinstance(raw_gmp, dict) else {}
+                gmp_row = {**gmp_by_key.get(key, {}), **{k: v for k, v in nested_gmp.items() if v is not None}}
 
-                gmp = row.get("gmp") if row.get("gmp") is not None else gmp_row.get("gmp")
+                gmp = nested_gmp.get("gmp") if isinstance(raw_gmp, dict) else raw_gmp
+                if gmp is None:
+                    gmp = gmp_row.get("gmp")
                 gain_pct = gmp_row.get("gainPct")
                 est_listing = gmp_row.get("estListing")
                 open_date = row.get("openDate")

@@ -56,6 +56,8 @@ export function Watchlist() {
   const [lookup, setLookup] = useState('');
   const [term, setTerm] = useState('');
   const [selected, setSelected] = useState<string>();
+  const [confirmRemove, setConfirmRemove] = useState<string>();
+  const [syncMessage, setSyncMessage] = useState('');
 
   const saved = useQuery({
     queryKey: LIST,
@@ -121,6 +123,16 @@ export function Watchlist() {
     mutationFn: (symbol: string) => api.delete(`/watchlist/${encodeURIComponent(symbol)}`),
     onSuccess: (_, symbol) => {
       if (selected === symbol) setSelected(undefined);
+      setConfirmRemove(undefined);
+      return client.invalidateQueries({ queryKey: LIST });
+    },
+  });
+  const syncNifty = useMutation({
+    mutationFn: () => api.post<{ added_count: number; total_watchlist: number; source: string }>('/portfolio/watchlist/sync-nifty50'),
+    onSuccess: data => {
+      setSyncMessage(data.added_count > 0
+        ? `Added ${data.added_count} NIFTY 50 stocks (${data.source}). Total: ${data.total_watchlist}.`
+        : `All NIFTY 50 stocks already saved (${data.source}).`);
       return client.invalidateQueries({ queryKey: LIST });
     },
   });
@@ -162,7 +174,13 @@ export function Watchlist() {
             </div>
           )}
         </div>
-        <Button variant="outline" size="sm" disabled={saved.isFetching} onClick={() => {
+        <div className="flex flex-wrap items-center gap-2">
+          {!protectedFeed && (
+            <Button variant="outline" size="sm" disabled={syncNifty.isPending} onClick={() => syncNifty.mutate()}>
+              {syncNifty.isPending ? 'Syncing…' : 'Sync NIFTY 50'}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" disabled={saved.isFetching} onClick={() => {
           void saved.refetch();
           if (rows.length) {
             void quotes.refetch();
@@ -175,7 +193,9 @@ export function Watchlist() {
         }}>
           <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh
         </Button>
+        </div>
       </div>
+      {syncMessage && <p role="status" className="text-xs text-muted-foreground">{syncMessage}</p>}
       <div className="text-sm text-muted-foreground" role="status">
         {protectedFeed ? <span>
           Connect your StockPulse API key in <Link className="underline" to="/paper-trading/auto-trade">Paper Trading → Auto Trade</Link>.
@@ -242,7 +262,7 @@ export function Watchlist() {
                     </li>)}
                   </ul> : <p>No stocks match that search.</p>;
             }
-            const pool = (allStocks.data ?? []).filter(stock => !rows.some(row => nseKey(row.symbol) === nseKey(stock.symbol)));
+            const pool = (Array.isArray(allStocks.data) ? allStocks.data : []).filter(stock => !rows.some(row => nseKey(row.symbol) === nseKey(stock.symbol)));
             const suggestions = (q
               ? pool.filter(stock => `${stock.symbol} ${stock.name ?? ''}`.toLowerCase().includes(q))
               : pool
@@ -314,9 +334,18 @@ export function Watchlist() {
                               note.reset();
                               alert.reset();
                             }} aria-expanded={selected === row.symbol}>Notes and alerts</Button>
-                            <Button size="sm" variant="ghost" disabled={remove.isPending}
-                              onClick={() => remove.mutate(row.symbol)}
-                              aria-label={`Remove ${formatStockSymbol(row.symbol)}`}>Remove</Button>
+                            {confirmRemove === row.symbol ? (
+                              <>
+                                <Button size="sm" variant="primary" disabled={remove.isPending}
+                                  onClick={() => remove.mutate(row.symbol)}
+                                  aria-label="Confirm removal">Confirm removal</Button>
+                                <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(undefined)}>Cancel</Button>
+                              </>
+                            ) : (
+                              <Button size="sm" variant="ghost" disabled={remove.isPending}
+                                onClick={() => setConfirmRemove(row.symbol)}
+                                aria-label={`Remove ${formatStockSymbol(row.symbol)}`}>Remove</Button>
+                            )}
                           </div>
                         </td>
                       </tr>;

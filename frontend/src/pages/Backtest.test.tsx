@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import Backtest from './Backtest';
 
 function openBacktest() {
   const client = new QueryClient();
-  render(<QueryClientProvider client={client}><Backtest /></QueryClientProvider>);
+  render(<MemoryRouter><QueryClientProvider client={client}><Backtest /></QueryClientProvider></MemoryRouter>);
 }
 
 afterEach(() => {

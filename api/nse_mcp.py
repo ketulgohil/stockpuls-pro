@@ -39,14 +39,20 @@ def get_nse_data_status(refresh: bool = False):
     return _safe_call("cm-market", "cm_get_data_status", ttl=30, refresh=refresh)
 
 
-@router.get("/gainers", summary="Get live NSE top gainers")
-def get_nse_gainers(limit: int = Query(10, ge=1, le=50), refresh: bool = False):
-    return _safe_call("cm-market", "nse_get_gainers", {"limit": limit}, ttl=45, refresh=refresh)
+@router.get("/gainers", summary="Get NSE top gainers")
+def get_nse_gainers(limit: int = Query(10, ge=1, le=50), date: Optional[str] = None, refresh: bool = False):
+    from datetime import datetime
+    from core.trader_core import IST
+    target_date = date or datetime.now(IST).date().isoformat()
+    return _safe_call("bhavcopy", "get_top_movers", {"date": target_date, "n": limit, "direction": "gain"}, ttl=60, refresh=refresh)
 
 
-@router.get("/losers", summary="Get live NSE top losers")
-def get_nse_losers(limit: int = Query(10, ge=1, le=50), refresh: bool = False):
-    return _safe_call("cm-market", "nse_get_losers", {"limit": limit}, ttl=45, refresh=refresh)
+@router.get("/losers", summary="Get NSE top losers")
+def get_nse_losers(limit: int = Query(10, ge=1, le=50), date: Optional[str] = None, refresh: bool = False):
+    from datetime import datetime
+    from core.trader_core import IST
+    target_date = date or datetime.now(IST).date().isoformat()
+    return _safe_call("bhavcopy", "get_top_movers", {"date": target_date, "n": limit, "direction": "loss"}, ttl=60, refresh=refresh)
 
 
 @router.get("/quote/{symbol}", summary="Get live NSE equity quote")
@@ -83,8 +89,14 @@ def get_nse_market_mood(date: Optional[str] = None, refresh: bool = False):
 
 
 @router.get("/valuation/{index_name}", summary="Get official NSE index P/E, P/B, dividend yield")
-def get_nse_index_valuation(index_name: str, refresh: bool = False):
-    return _safe_call("bhavcopy", "get_index_valuation", {"index": index_name}, ttl=900, refresh=refresh)
+def get_nse_index_valuation(index_name: str, months: int = Query(0, ge=0, le=60), refresh: bool = False):
+    return _safe_call(
+        "bhavcopy",
+        "get_index_valuation",
+        {"indexName": index_name, "months": months, "date": "today"},
+        ttl=900,
+        refresh=refresh,
+    )
 
 
 @router.get("/corporate-actions/{symbol}", summary="Get NSE corporate actions for a stock")

@@ -122,6 +122,31 @@ export function Market() {
     if (activeTab === 'flows') void flows.refetch();
   };
   const vix = quotes.data?.['^INDIAVIX'];
+  const nseMood = useQuery({
+    queryKey: ['nse-mcp', 'mood'],
+    queryFn: ({ signal }) => api.get<{
+      data?: {
+        date?: string;
+        india_vix?: { level?: number; change_1d_pct?: number };
+        index_breadth?: { up?: number; down?: number; reading?: string; equity_indices?: number };
+        stock_breadth?: { up?: number; down?: number; reading?: string; stocks?: number; up_pct?: number };
+      };
+    }>('/nse-mcp/mood', { signal }),
+    staleTime: 300_000,
+    retry: 1,
+  });
+  const nseValuation = useQuery({
+    queryKey: ['nse-mcp', 'valuation-nifty50'],
+    queryFn: ({ signal }) => api.get<{
+      data?: {
+        current?: { pe?: number; pb?: number; div_yield?: number };
+        pe?: number; pb?: number; div_yield?: number;
+        date?: string;
+      };
+    }>('/nse-mcp/valuation/Nifty%2050', { signal }),
+    staleTime: 900_000,
+    retry: 1,
+  });
 
   return (
     <div className="research-workspace space-y-4 md:space-y-6">
@@ -482,6 +507,52 @@ export function Market() {
             ))}
           </div>}
         </div>
+      )}
+      {nseMood.data?.data && (
+        <Card>
+          <CardHeader className="p-4 pb-2">
+            <CardTitle className="text-base font-semibold">
+              NSE Official Market Mood &amp; Valuation
+              {nseMood.data.data.date && <span className="ml-2 text-xs font-normal text-muted-foreground">({nseMood.data.data.date})</span>}
+            </CardTitle>
+          </CardHeader>
+          <CardBody className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4">
+            <div className="rounded-lg bg-muted/40 p-3">
+              <p className="text-xs text-muted-foreground">India VIX</p>
+              <p className="font-mono text-lg font-bold tabular-nums">{nseMood.data.data.india_vix?.level ?? '—'}</p>
+              {nseMood.data.data.india_vix?.change_1d_pct != null && (
+                <p className={cn('font-mono text-xs', nseMood.data.data.india_vix.change_1d_pct <= 0 ? 'text-bullish' : 'text-destructive')}>
+                  {nseMood.data.data.india_vix.change_1d_pct >= 0 ? '+' : ''}{nseMood.data.data.india_vix.change_1d_pct}% (1D)
+                </p>
+              )}
+            </div>
+            <div className="rounded-lg bg-muted/40 p-3">
+              <p className="text-xs text-muted-foreground">Index Breadth</p>
+              <p className="font-mono text-sm font-semibold">
+                {nseMood.data.data.index_breadth?.up ?? 0} up / {nseMood.data.data.index_breadth?.down ?? 0} down
+              </p>
+              <p className="text-xs capitalize text-muted-foreground">{nseMood.data.data.index_breadth?.reading ?? '—'}</p>
+            </div>
+            <div className="rounded-lg bg-muted/40 p-3">
+              <p className="text-xs text-muted-foreground">NSE Equity Breadth</p>
+              <p className="font-mono text-sm font-semibold">
+                {nseMood.data.data.stock_breadth?.up ?? 0} up / {nseMood.data.data.stock_breadth?.down ?? 0} down
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {nseMood.data.data.stock_breadth?.up_pct ?? 0}% advancing · {nseMood.data.data.stock_breadth?.stocks ?? 0} stocks
+              </p>
+            </div>
+            <div className="rounded-lg bg-muted/40 p-3">
+              <p className="text-xs text-muted-foreground">Nifty 50 Valuation</p>
+              <p className="font-mono text-sm font-semibold">
+                P/E {nseValuation.data?.data?.current?.pe ?? nseValuation.data?.data?.pe ?? '—'} · P/B {nseValuation.data?.data?.current?.pb ?? nseValuation.data?.data?.pb ?? '—'}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Div Yield {nseValuation.data?.data?.current?.div_yield ?? nseValuation.data?.data?.div_yield ?? '—'}%
+              </p>
+            </div>
+          </CardBody>
+        </Card>
       )}
     </div>
   );

@@ -31,7 +31,21 @@ interface FeedIssue {
   registrar?: string;
   issue_size_text?: string;
   last_updated?: number | string;
+  assessment?: {
+    verdict: 'APPLY' | 'WATCH' | 'AVOID' | 'PENDING';
+    score: number;
+    issue_structure: string;
+    issue_size_cr: number | null;
+    reasons: string[];
+  };
 }
+
+const VERDICT_BADGE: Record<'APPLY' | 'WATCH' | 'AVOID' | 'PENDING', { label: string; variant: BadgeProps['variant'] }> = {
+  APPLY: { label: 'Apply', variant: 'success' },
+  WATCH: { label: 'Watch', variant: 'warning' },
+  AVOID: { label: 'Avoid', variant: 'destructive' },
+  PENDING: { label: 'Pending', variant: 'default' },
+};
 
 const STATUS: Record<IPOStatus, { label: string; variant: BadgeProps['variant']; priority: number }> = {
   open: { label: 'Open', variant: 'success', priority: 0 },
@@ -119,6 +133,9 @@ function IssueRow({ issue }: { issue: Issue }) {
   const status = STATUS[issue.status];
   const details = [
     ['Symbol', display(issue.symbol)],
+    ['Verdict score', issue.assessment ? `${issue.assessment.verdict} (${issue.assessment.score}/100)` : '—'],
+    ['Issue structure', issue.assessment?.issue_structure || '—'],
+    ['Est. issue size', issue.assessment?.issue_size_cr != null ? `₹${money.format(issue.assessment.issue_size_cr)} Cr` : '—'],
     ['Opens', issue.openDate],
     ['Closes', issue.closeDate],
     ['Face value', issue.face_value == null ? '—' : `₹${money.format(issue.face_value)} per share`],
@@ -176,15 +193,42 @@ function IssueRow({ issue }: { issue: Issue }) {
         <span className="ipo-mobile-label">Subscription</span>
         <span className="ipo-value">{issue.subscription === undefined ? '—' : `${issue.subscription.toFixed(1)}x`}</span>
       </td>
+      <td role="cell">
+        <span className="ipo-mobile-label">Verdict (no GMP)</span>
+        {issue.assessment ? (
+          <div className="flex flex-col items-start gap-0.5">
+            <Badge variant={VERDICT_BADGE[issue.assessment.verdict].variant} size="sm" dot>
+              {VERDICT_BADGE[issue.assessment.verdict].label} · {issue.assessment.score}
+            </Badge>
+            {issue.assessment.issue_structure !== 'Unknown' && (
+              <span className="ipo-note">{issue.assessment.issue_structure}</span>
+            )}
+          </div>
+        ) : '—'}
+      </td>
     </tr>
     <tr id={detailsId} className="ipo-details-row" role="row" hidden={!expanded}>
-      <td role="cell" colSpan={7}>
-        {expanded && <dl className="ipo-details-grid" aria-label={`Issue details for ${issue.name}`}>
-          {details.map(([label, value]) => <div key={label}>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>)}
-        </dl>}
+      <td role="cell" colSpan={8}>
+        {expanded && (
+          <div className="space-y-3">
+            {issue.assessment?.reasons && issue.assessment.reasons.length > 0 && (
+              <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
+                <p className="font-semibold mb-1">
+                  Why {VERDICT_BADGE[issue.assessment.verdict].label}? ({issue.assessment.score}/100 · GMP-free rule score)
+                </p>
+                <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
+                  {issue.assessment.reasons.map((reason, idx) => <li key={idx}>{reason}</li>)}
+                </ul>
+              </div>
+            )}
+            <dl className="ipo-details-grid" aria-label={`Issue details for ${issue.name}`}>
+              {details.map(([label, value]) => <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>)}
+            </dl>
+          </div>
+        )}
       </td>
     </tr>
     </>
@@ -290,7 +334,7 @@ export function IPO() {
             <div className="ipo-table-region" role="region" aria-label="IPO comparison" tabIndex={0}>
               <table className="ipo-table" role="table" aria-label="IPO issues">
                 <thead role="rowgroup"><tr role="row">
-                  {['Company', 'Status', 'Application window', 'Price band', 'Lot / min. investment', 'GMP / est. listing', 'Subscription'].map(label =>
+                  {['Company', 'Status', 'Application window', 'Price band', 'Lot / min. investment', 'GMP / est. listing', 'Subscription', 'Verdict'].map(label =>
                     <th key={label} scope="col" role="columnheader">{label}</th>)}
                 </tr></thead>
                 <tbody role="rowgroup">{filtered.map(issue =>
@@ -300,7 +344,7 @@ export function IPO() {
           )}
         {feed.data && <footer className="ipo-panel-footer">
           <span role="status">Showing {filtered.length} of {issues.length} issues</span>
-          <span>GMP is unofficial. Estimated listing prices are indicative.</span>
+          <span>Verdict is an educational rule-based score (subscription, Fresh vs OFS, segment &amp; size) — does not rely on unofficial GMP. Not SEBI-registered advice.</span>
         </footer>}
       </section>
 

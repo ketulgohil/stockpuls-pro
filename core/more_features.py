@@ -43,6 +43,120 @@ def _format_gmp(gmp) -> str:
     return "₹0"
 
 
+def _classify_issue_structure(text: str) -> str:
+    lower = (text or "").lower()
+    has_fresh = "fresh issue" in lower or "fresh equity" in lower
+    has_ofs = "offer for sale" in lower or "ofs" in lower
+    if has_fresh and has_ofs:
+        return "Fresh + OFS"
+    if has_fresh:
+        return "Fresh Issue"
+    if has_ofs:
+        return "Offer for Sale"
+    return "Unknown"
+
+
+def _evaluate_ipo(
+    *,
+    segment: str,
+    status: str,
+    sub_x: Optional[float],
+    issue_size_shares: int,
+    price_max: Optional[float],
+    issue_size_text: str,
+) -> dict:
+    """Transparent, GMP-free rule-based IPO scorecard (0-100)."""
+    reasons: list[str] = []
+    score = 0
+    max_score = 0
+
+    # 1. Segment & liquidity (20 pts)
+    is_sme = "sme" in (segment or "").lower()
+    max_score += 20
+    if is_sme:
+        score += 8
+        reasons.append("SME issue (higher volatility & lower liquidity)")
+    else:
+        score += 20
+        reasons.append("Mainboard issue (stronger liquidity & institutional depth)")
+
+    # 2. Issue structure: Fresh vs OFS (25 pts)
+    structure = _classify_issue_structure(issue_size_text)
+    max_score += 25
+    if structure == "Fresh Issue":
+        score += 25
+        reasons.append("100% Fresh Issue (proceeds fund company growth)")
+    elif structure == "Fresh + OFS":
+        score += 15
+        reasons.append("Mixed Fresh Issue + OFS (partial promoter/investor exit)")
+    elif structure == "Offer for Sale":
+        score += 5
+        reasons.append("Offer for Sale only (no fresh capital enters company)")
+    else:
+        score += 12
+        reasons.append("Issue structure not specified")
+
+    # 3. Issue size in ₹ Cr (15 pts)
+    issue_size_cr: Optional[float] = None
+    if issue_size_shares and price_max and price_max > 0:
+        issue_size_cr = round((issue_size_shares * float(price_max)) / 1e7, 1)
+    max_score += 15
+    if issue_size_cr is None:
+        score += 7
+    elif issue_size_cr >= 500:
+        score += 15
+        reasons.append(f"Large issue (~₹{issue_size_cr:,.0f} Cr, institutional scale)")
+    elif issue_size_cr >= 100:
+        score += 12
+        reasons.append(f"Solid mid-size issue (~₹{issue_size_cr:,.0f} Cr)")
+    elif issue_size_cr >= 50:
+        score += 8
+        reasons.append(f"Small issue (~₹{issue_size_cr:,.0f} Cr)")
+    else:
+        score += 4
+        reasons.append(f"Very small issue (~₹{issue_size_cr:,.0f} Cr, higher risk)")
+
+    # 4. Live subscription demand (40 pts when available)
+    if sub_x is not None:
+        max_score += 40
+        sub_val = float(sub_x)
+        if sub_val >= 5.0:
+            score += 40
+            reasons.append(f"Strong demand ({sub_val:.2f}x subscribed)")
+        elif sub_val >= 2.0:
+            score += 30
+            reasons.append(f"Healthy oversubscription ({sub_val:.2f}x)")
+        elif sub_val >= 1.0:
+            score += 20
+            reasons.append(f"Fully subscribed ({sub_val:.2f}x)")
+        elif sub_val >= 0.5:
+            score += 10
+            reasons.append(f"Early/moderate demand ({sub_val:.2f}x)")
+        else:
+            score += 0
+            reasons.append(f"Weak subscription ({sub_val:.2f}x)")
+    else:
+        reasons.append("Subscription data not available yet")
+
+    normalized = round((score / max_score) * 100) if max_score else 0
+    if sub_x is None and (status or "").lower() == "upcoming":
+        verdict = "PENDING"
+    elif normalized >= 70:
+        verdict = "APPLY"
+    elif normalized >= 45:
+        verdict = "WATCH"
+    else:
+        verdict = "AVOID"
+
+    return {
+        "verdict": verdict,
+        "score": normalized,
+        "issue_structure": structure,
+        "issue_size_cr": issue_size_cr,
+        "reasons": reasons,
+    }
+
+
 def _format_price_band(price_band) -> str:
     if price_band is None or price_band == "":
         return "TBA"
@@ -98,6 +212,20 @@ def get_ipo_data() -> list[dict]:
                 close_date = row.get("closeDate")
                 date_str = f"{open_date} - {close_date}" if open_date and close_date else (open_date or close_date or "TBA")
                 sub_x = row.get("subscriptionX")
+                sub_val = float(sub_x) if sub_x is not None else None
+                seg = row.get("segment") or gmp_row.get("type") or "Mainboard"
+                st_label = row.get("status") or default_status
+                issue_size_shares = int(row.get("issueSizeShares") or 0)
+                issue_text = (row.get("issueSizeText") or "").strip('"')
+                price_max = row.get("priceMax")
+                assessment = _evaluate_ipo(
+                    segment=seg,
+                    status=st_label,
+                    sub_x=sub_val,
+                    issue_size_shares=issue_size_shares,
+                    price_max=float(price_max) if price_max is not None else None,
+                    issue_size_text=issue_text,
+                )
 
                 ipos.append({
                     "name": row.get("company", "Unknown"),
@@ -106,17 +234,18 @@ def get_ipo_data() -> list[dict]:
                     "lot_size": row.get("lotSize") or 0,
                     "min_investment": row.get("minInvestment"),
                     "face_value": row.get("faceValue"),
-                    "issue_size": row.get("issueSizeShares") or 0,
-                    "issue_size_text": (row.get("issueSizeText") or "").strip('"'),
+                    "issue_size": issue_size_shares,
+                    "issue_size_text": issue_text,
                     "gmp": _format_gmp(gmp),
                     "gmp_pct": f"{gain_pct}%" if gain_pct is not None else "-",
                     "est_listing": f"₹{est_listing}" if est_listing is not None else "-",
                     "date": date_str,
-                    "type": row.get("segment") or gmp_row.get("type") or "Mainboard",
-                    "status": row.get("status") or default_status,
+                    "type": seg,
+                    "status": st_label,
                     "registrar": row.get("registrar") or "TBA",
-                    "last_updated": updated_at or row.get("status") or default_status,
-                    "subscription": {"total": float(sub_x)} if sub_x is not None else None,
+                    "last_updated": updated_at or st_label,
+                    "subscription": {"total": sub_val} if sub_val is not None else None,
+                    "assessment": assessment,
                 })
 
     for row in gmp_rows or []:
@@ -146,6 +275,14 @@ def get_ipo_data() -> list[dict]:
             "registrar": "TBA",
             "last_updated": gmp_data.get("updatedAt") or status,
             "subscription": None,
+            "assessment": _evaluate_ipo(
+                segment=row.get("type") or "Mainboard",
+                status=status,
+                sub_x=None,
+                issue_size_shares=0,
+                price_max=None,
+                issue_size_text="",
+            ),
         })
 
     return ipos

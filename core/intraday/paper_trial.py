@@ -263,6 +263,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self.risk_config = default_risk_config()
         self.selection_mode = "multi"
         self.fixed_strategy_id = None
+        self.product_type = "MIS"
         self.kill_switch = {"active": False, "reason": None, "triggered_at": None}
         self.decision_log = []
         self.market_regimes = {}
@@ -304,6 +305,9 @@ class PaperTrialDesk(PaperTradingDesk):
         if mode in SELECTION_MODES:
             self.selection_mode = mode
         self.fixed_strategy_id = data.get("fixed_strategy_id")
+        pt = str(data.get("product_type") or "MIS").upper()
+        if pt in ("MIS", "CNC"):
+            self.product_type = pt
         if isinstance(data.get("kill_switch"), dict):
             self.kill_switch = {
                 "active": bool(data["kill_switch"].get("active")),
@@ -331,6 +335,7 @@ class PaperTrialDesk(PaperTradingDesk):
             "risk_config": self.risk_config,
             "selection_mode": self.selection_mode,
             "fixed_strategy_id": self.fixed_strategy_id,
+            "product_type": self.product_type,
             "kill_switch": self.kill_switch,
             "decision_log": self.decision_log[-MAX_DECISION_LOG:],
             "market_regimes": self.market_regimes,
@@ -351,6 +356,14 @@ class PaperTrialDesk(PaperTradingDesk):
             self.fixed_strategy_id = fixed_strategy_id
         self._save_state()
         return {"selection_mode": self.selection_mode, "fixed_strategy_id": self.fixed_strategy_id}
+
+    def set_product_type(self, product_type: str):
+        pt = str(product_type or "").upper().strip()
+        if pt not in ("MIS", "CNC"):
+            raise ValueError("product_type must be 'MIS' or 'CNC'")
+        self.product_type = pt
+        self._save_state()
+        return self.product_type
 
     def set_risk_config(self, updates: dict):
         if not isinstance(updates, dict):
@@ -408,6 +421,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 "max_entries": MAX_ENTRIES, "position_cap": POSITION_CAP,
                 "selection_mode": self.selection_mode,
                 "fixed_strategy_id": self.fixed_strategy_id,
+                "product_type": self.product_type,
                 "kill_switch": self.kill_switch,
                 "risk_config": self.risk_config,
                 "market_regimes": self.market_regimes,
@@ -452,6 +466,8 @@ class PaperTrialDesk(PaperTradingDesk):
         for position in self.positions:
             if position["status"] != "OPEN":
                 continue
+            if str(position.get("product_type") or "MIS").upper() == "CNC":
+                continue
             entry_day = position.get("session_day") or position["created_at"][:10]
             end = session_end or quote_trade_time(position.get("session_end"))
             if entry_day < today or (entry_day == today and end and now >= end):
@@ -479,6 +495,8 @@ class PaperTrialDesk(PaperTradingDesk):
             self._manage_open_positions(tape, quotes, now)
         if end - now <= BAR:
             for position in self.positions:
+                if str(position.get("product_type") or "MIS").upper() == "CNC":
+                    continue
                 quote = quotes.get(position["symbol"])
                 if position["status"] == "OPEN" and quote:
                     self.close_position(position["id"], exit_price=quote["last_price"], reason="SESSION_EXIT",
@@ -752,6 +770,7 @@ class PaperTrialDesk(PaperTradingDesk):
                     entry_time=now.isoformat(), metadata=dict(
                         session_day=today, strategy=strategy, signal_source=source,
                         direction=signal.get("direction", "LONG"),
+                        product_type=self.product_type,
                         session_end=tape.end.isoformat() if tape.end else None,
                         signal_score=score or None,
                         signal_bar=signal.get("bar_time") or signal.get("timestamp"),
@@ -772,6 +791,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 seen.add(symbol)
             candidate_row = {
                 "symbol": symbol, "strategy": strategy, "source": source, "mode": mode,
+                "product_type": self.product_type,
                 "score": score or None, "entry_price": price_to_fill, "stop_loss": stop, "target": target,
                 "proposed_quantity": proposed, "approved_quantity": approved,
                 "rejection_reason": reason, "result": result,
@@ -794,6 +814,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 "strategy_version": signal.get("strategy_version"),
                 "action": "ENTRY",
                 "direction": signal.get("direction", "LONG"),
+                "product_type": self.product_type,
                 "mode": mode,
                 "decision": "APPROVED" if approved else (reason or "REJECTED"),
                 "alignment_score": score or None,

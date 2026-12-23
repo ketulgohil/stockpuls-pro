@@ -266,6 +266,7 @@ class AutoTradeConfig(BaseModel):
     min_confluence_score: int = 7
     max_positions: int = 5
     position_size_pct: float = 0.15
+    product_type: str = "MIS"
 
 @router.get("/auto-trade/config")
 async def get_auto_trade_config(auth: bool = Depends(verify_api_key)):
@@ -482,6 +483,7 @@ class StrategyConfigUpdate(BaseModel):
 class RiskConfigUpdate(BaseModel):
     selection_mode: Optional[str] = None
     fixed_strategy_id: Optional[str] = None
+    product_type: Optional[str] = None
     risk_config: Optional[dict] = None
 
 
@@ -549,6 +551,7 @@ async def get_risk_config(auth: bool = Depends(verify_api_key)):
     return {
         "selection_mode": trial_desk.selection_mode,
         "fixed_strategy_id": trial_desk.fixed_strategy_id,
+        "product_type": trial_desk.product_type,
         "risk_config": trial_desk.risk_config,
         "kill_switch": trial_desk.kill_switch,
     }
@@ -559,6 +562,8 @@ async def update_risk_config(req: RiskConfigUpdate, auth: bool = Depends(verify_
     try:
         if req.selection_mode is not None:
             trial_desk.set_selection_mode(req.selection_mode, req.fixed_strategy_id)
+        if req.product_type is not None:
+            trial_desk.set_product_type(req.product_type)
         if req.risk_config is not None:
             trial_desk.set_risk_config(req.risk_config)
     except ValueError as exc:
@@ -567,6 +572,7 @@ async def update_risk_config(req: RiskConfigUpdate, auth: bool = Depends(verify_
         "status": "success",
         "selection_mode": trial_desk.selection_mode,
         "fixed_strategy_id": trial_desk.fixed_strategy_id,
+        "product_type": trial_desk.product_type,
         "risk_config": trial_desk.risk_config,
     }
 

@@ -568,13 +568,48 @@ def get_stock_info(symbol: str) -> Optional[dict]:
 # Search
 # ---------------------------------------------------------------------------
 
+SEARCHABLE_INDICES: List[dict] = [
+    {"symbol": "^NSEI", "name": "NIFTY 50", "exchange": "NSE", "aliases": ("NIFTY", "NIFTY50", "NIFTY 50", "^NSEI", "^NIFTY")},
+    {"symbol": "^NSEBANK", "name": "NIFTY BANK", "exchange": "NSE", "aliases": ("BANKNIFTY", "BANK NIFTY", "NIFTY BANK", "^NSEBANK", "^BANKNIFTY")},
+    {"symbol": "^BSESN", "name": "SENSEX", "exchange": "BSE", "aliases": ("SENSEX", "BSE SENSEX", "^BSESN")},
+    {"symbol": "^INDIAVIX", "name": "INDIA VIX", "exchange": "NSE", "aliases": ("INDIA VIX", "INDIAVIX", "VIX", "^INDIAVIX")},
+    {"symbol": "^CNXIT", "name": "NIFTY IT", "exchange": "NSE", "aliases": ("NIFTY IT", "NIFTYIT", "^CNXIT")},
+    {"symbol": "^NSEMDCP50", "name": "NIFTY MIDCAP 50", "exchange": "NSE", "aliases": ("NIFTY MIDCAP 50", "NIFTY MIDCAP 100", "MIDCAP", "^NSEMDCP50", "^NSEMDCP100")},
+]
+
+
 def search_stocks(query: str) -> List[dict]:
     query = (query or "").upper().strip()
     if not query:
         return []
 
-    instruments = ensure_instruments()
     scored: List[tuple] = []
+
+    # Include major market indices so they appear in chart and symbol search.
+    for idx in SEARCHABLE_INDICES:
+        sym = idx["symbol"]
+        name_u = idx["name"].upper()
+        aliases = idx["aliases"]
+        if query == sym or query in aliases:
+            score = 0
+        elif sym.startswith(query) or name_u.startswith(query) or any(a.startswith(query) for a in aliases):
+            score = 1
+        elif query in sym or query in name_u or any(query in a for a in aliases):
+            score = 2
+        else:
+            continue
+        scored.append((
+            score,
+            sym,
+            {
+                "symbol": sym,
+                "name": idx["name"],
+                "exchange": idx["exchange"],
+                "sector": "Index",
+            },
+        ))
+
+    instruments = ensure_instruments()
     for sym, entry in instruments.items():
         name = entry.get("name", sym)
         short = entry.get("short_name", "")
@@ -593,18 +628,19 @@ def search_stocks(query: str) -> List[dict]:
             score = 4
         else:
             continue
-        scored.append((score, sym, entry))
+        scored.append((
+            score,
+            sym,
+            {
+                "symbol": f"{sym}.NS",
+                "name": entry.get("name", sym),
+                "exchange": "NSE",
+                "sector": "Unknown",
+            },
+        ))
 
     scored.sort(key=lambda row: (row[0], row[1]))
-    return [
-        {
-            "symbol": f"{sym}.NS",
-            "name": entry.get("name", sym),
-            "exchange": "NSE",
-            "sector": "Unknown",
-        }
-        for _, sym, entry in scored[:15]
-    ]
+    return [row[2] for row in scored[:15]]
 
 
 # ---------------------------------------------------------------------------

@@ -83,6 +83,7 @@ interface DecisionEntry {
   strategy: string;
   strategy_version?: string;
   action: 'ENTRY' | 'EXIT';
+  product_type?: 'MIS' | 'CNC';
   decision: string;
   alignment_score?: number | null;
   market_regime?: string | null;
@@ -127,7 +128,7 @@ export function AutoTradeConfig() {
     },
   });
   const riskMutation = useMutation({
-    mutationFn: (payload: { selection_mode?: string; risk_config?: Record<string, number | boolean> }) =>
+    mutationFn: (payload: { selection_mode?: string; product_type?: 'MIS' | 'CNC'; risk_config?: Record<string, number | boolean> }) =>
       api.put(`${TRIAL_PATH}/risk-config`, payload),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: TRIAL_KEY });
@@ -252,7 +253,7 @@ export function AutoTradeConfig() {
         <div className="rounded-lg border border-border bg-card p-4">
           <p role="status" className="font-medium">{PAPER_TRIAL_STATUS[data.status] ?? data.status}</p>
           <p className="text-sm text-muted-foreground">
-            {data.max_entries} entries per day · {formatQuotePrice(data.position_cap)} maximum per position · Long-only
+            {data.max_entries} entries per day · {formatQuotePrice(data.position_cap)} maximum per position · Long-only · {(data.product_type ?? 'MIS') === 'CNC' ? 'CNC (Delivery — holds overnight)' : 'MIS (Intraday — session exit)'}
           </p>
           {data.last_scan && <p className="text-sm text-muted-foreground">Last scan {formatTrialTime(data.last_scan)} IST</p>}
           <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -272,7 +273,7 @@ export function AutoTradeConfig() {
             {data.candidates.map(candidate => <li key={`${candidate.symbol}-${candidate.strategy}-${candidate.source}`}>
               <strong>{formatStockSymbol(candidate.symbol)}</strong> · {candidate.source}{candidate.score === null ? '' : ` (${candidate.score}/100)`} · {candidate.result}
               <span className="block text-xs text-muted-foreground">
-                {candidate.mode} · proposed {candidate.proposed_quantity} · approved {candidate.approved_quantity}
+                {candidate.mode} · {candidate.product_type ?? data.product_type ?? 'MIS'} · proposed {candidate.proposed_quantity} · approved {candidate.approved_quantity}
                 {candidate.rejection_reason ? ` · ${candidate.rejection_reason.replaceAll('_', ' ')}` : ''}
               </span>
             </li>)}
@@ -284,10 +285,11 @@ export function AutoTradeConfig() {
           {!data.positions.length ? <p className="mt-2 text-sm text-muted-foreground">No simulated trades yet.</p> :
             <div className="trading-table mt-2" role="region" aria-label="Paper trial positions" tabIndex={0}>
               <table className="w-full text-left text-sm">
-                <thead><tr>{['Stock', 'Strategy', 'Proposed', 'Approved', 'Entry', 'Stop', 'Target', 'Exit or last mark', 'Gross P&L', 'Status'].map(label =>
+                <thead><tr>{['Stock', 'Product', 'Strategy', 'Proposed', 'Approved', 'Entry', 'Stop', 'Target', 'Exit or last mark', 'Gross P&L', 'Status'].map(label =>
                   <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
                 <tbody>{[...data.positions].reverse().map(position => <tr key={position.id} className="border-t border-border">
                   <th scope="row" className="p-2">{formatStockSymbol(position.symbol)}</th>
+                  <td className="p-2">{position.product_type ?? 'MIS'}</td>
                   <td className="p-2">{position.signal_source}</td>
                   <td className="p-2">{position.proposed_quantity ?? position.quantity}</td>
                   <td className="p-2">{position.approved_quantity ?? position.quantity}</td>
@@ -342,6 +344,24 @@ export function AutoTradeConfig() {
             </form>}
         </div>}
         {view === 'risk' && <div className="space-y-4">
+          <div className="rounded-lg border border-border bg-card p-4 sm:p-5">
+            <h3 className="font-semibold">Product Type (Session Exit Behavior)</h3>
+            <p className="text-sm text-muted-foreground">Choose whether auto-traded long positions are closed at session end (MIS) or allowed to carry overnight (CNC).</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {([
+                ['MIS', 'MIS — Intraday (session exit active)'],
+                ['CNC', 'CNC — Delivery (skip session exit)'],
+              ] as const).map(([pt, label]) => (
+                <Button key={pt} size="sm"
+                  variant={(data.product_type ?? 'MIS') === pt ? 'primary' : 'outline'}
+                  disabled={riskMutation.isPending || needsKey}
+                  onClick={() => riskMutation.mutate({ product_type: pt })}>
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
           <div className="rounded-lg border border-border bg-card p-4 sm:p-5">
             <h3 className="font-semibold">Market-Regime Selection Mode</h3>
             <p className="text-sm text-muted-foreground">Choose how indicator-driven strategies are selected during each scan.</p>
@@ -432,6 +452,7 @@ export function AutoTradeConfig() {
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {entry.strategy}{entry.strategy_version ? ` (${entry.strategy_version})` : ''}
+                  {entry.product_type ? ` · ${entry.product_type}` : ''}
                   {entry.market_regime ? ` · Regime: ${entry.market_regime}` : ''}
                   {entry.alignment_score != null ? ` · Score: ${entry.alignment_score}/100` : ''}
                 </p>

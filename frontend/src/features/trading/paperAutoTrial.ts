@@ -7,6 +7,7 @@ interface TrialPosition {
   quantity: number;
   strategy?: string;
   signal_source: string;
+  product_type?: 'MIS' | 'CNC';
   status: 'OPEN' | 'CLOSED';
   entry_price: number;
   current_price: number;
@@ -27,6 +28,7 @@ interface TrialCandidate {
   strategy: string;
   source: string;
   mode: 'shadow' | 'live';
+  product_type?: 'MIS' | 'CNC';
   score: number | null;
   result: string;
   proposed_quantity: number;
@@ -92,6 +94,7 @@ export interface Trial {
   position_cap: number;
   selection_mode?: 'fixed' | 'multi' | 'regime_auto';
   fixed_strategy_id?: string | null;
+  product_type?: 'MIS' | 'CNC';
   kill_switch?: TrialKillSwitch;
   risk_config?: TrialRiskConfig;
   strategy_configs?: Record<string, TrialStrategyConfig>;

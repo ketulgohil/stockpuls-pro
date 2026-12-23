@@ -208,6 +208,8 @@ function computeIndicators(candles: CandleData[]) {
 }
 
 const WATCHLIST_SYMBOLS = [
+  { symbol: '^NSEI', name: 'NIFTY 50' },
+  { symbol: '^NSEBANK', name: 'NIFTY BANK' },
   { symbol: 'RELIANCE', name: 'Reliance Industries' },
   { symbol: 'TCS', name: 'Tata Consultancy' },
   { symbol: 'HDFCBANK', name: 'HDFC Bank' },

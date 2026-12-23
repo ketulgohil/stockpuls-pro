@@ -128,12 +128,45 @@ function bandBackground(band: typeof CHANGE_BANDS[number]) {
   return `color-mix(in srgb, var(--color-${band.tone}) ${band.strength}%, var(--color-card))`;
 }
 
+interface Nifty50Response {
+  source: string;
+  count: number;
+  constituents: Array<{ symbol: string; name: string; industry: string; isin: string }>;
+}
+
+interface NseBreadthResponse {
+  data?: {
+    date?: string;
+    total_stocks?: number;
+    advances?: number;
+    declines?: number;
+    unchanged?: number;
+    ad_ratio?: number;
+  };
+}
+
+type SortMode = 'mcap' | 'gainers' | 'losers';
+
+const BANK_NIFTY_SYMBOLS = new Set([
+  'HDFCBANK', 'ICICIBANK', 'SBIN', 'KOTAKBANK', 'AXISBANK',
+  'INDUSINDBK', 'FEDERALBNK', 'BANKBARODA', 'PNB', 'IDFCFIRSTB', 'AUBANK', 'CANBK',
+]);
+
 export function Heatmap() {
   const [activeFilter, setActiveFilter] = useState<HeatmapFilter>('nifty50');
+  const [sectorFilter, setSectorFilter] = useState<string>('all');
+  const [sortMode, setSortMode] = useState<SortMode>('mcap');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const detailsDialog = useRef<HTMLDialogElement>(null);
   const selectedTile = useRef<HTMLButtonElement>(null);
+
+  const liveNifty = useQuery({
+    queryKey: ['live-nifty50'],
+    queryFn: () => api.get<Nifty50Response>('/portfolio/nifty50'),
+    staleTime: 300_000,
+    retry: 1,
+  });
 
   const { data, isLoading: loadingSymbols, refetch } = useQuery({
     queryKey: ['heatmap'],
@@ -145,7 +178,56 @@ export function Heatmap() {
     retry: 1,
   });
 
-  const quotes = useLiveQuotes((data?.length ? data : STOCK_METADATA).map(row => row.symbol));
+  const nseBreadth = useQuery({
+    queryKey: ['nse-mcp-breadth'],
+    queryFn: () => api.get<NseBreadthResponse>('/nse-mcp/breadth'),
+    staleTime: 300_000,
+    retry: 1,
+  });
+
+  // Merge live NSE NIFTY 50 constituents (with real industries) + legacy metadata
+  const universe = useMemo(() => {
+    const bySymbol = new Map<string, Omit<HeatmapStock, 'price' | 'change' | 'changePercent' | 'volume'>>();
+    for (const row of STOCK_METADATA) {
+      bySymbol.set(row.symbol, { ...row, isNifty50: false });
+    }
+    for (const row of data ?? []) {
+      const sym = row.symbol.replace(/\.(NS|BO)$/i, '').toUpperCase();
+      const prev = bySymbol.get(sym);
+      const cleanSector = row.sector && row.sector !== 'Others' ? row.sector : (prev?.sector ?? 'Others');
+      bySymbol.set(sym, {
+        symbol: sym,
+        name: prev?.name ?? row.name,
+        sector: cleanSector,
+        marketCap: prev?.marketCap ?? row.marketCap,
+        isNifty50: prev?.isNifty50 ?? false,
+        isBankNifty: prev?.isBankNifty ?? BANK_NIFTY_SYMBOLS.has(sym),
+      });
+    }
+    for (const c of liveNifty.data?.constituents ?? []) {
+      const sym = c.symbol.replace(/\.(NS|BO)$/i, '').toUpperCase();
+      const prev = bySymbol.get(sym);
+      bySymbol.set(sym, {
+        symbol: sym,
+        name: c.name || prev?.name || sym,
+        sector: c.industry || prev?.sector || 'Others',
+        marketCap: prev?.marketCap ?? 1_50_00_00_00_000,
+        isNifty50: true,
+        isBankNifty: BANK_NIFTY_SYMBOLS.has(sym) || Boolean(prev?.isBankNifty),
+      });
+    }
+    if (!liveNifty.data?.constituents?.length) {
+      for (const row of STOCK_METADATA) {
+        if (row.isNifty50) {
+          const prev = bySymbol.get(row.symbol);
+          if (prev) prev.isNifty50 = true;
+        }
+      }
+    }
+    return [...bySymbol.values()];
+  }, [liveNifty.data, data]);
+
+  const quotes = useLiveQuotes(universe.map(row => row.symbol));
   const eligible = useQuery({
     queryKey: ['paper-eligible-stocks'],
     queryFn: () => api.get<{
@@ -162,14 +244,24 @@ export function Heatmap() {
     [eligible.data],
   );
   const heatmapData = useMemo(() => {
-    return (data?.length ? data : STOCK_METADATA).flatMap(row => {
+    return universe.flatMap(row => {
       const quote = quotes.data?.[row.symbol];
       if (!quote) return [];
       return [{ ...row, price: quote.price, change: quote.change, changePercent: quote.changePercent, volume: quote.volume ?? 0 }];
     });
-  }, [data, quotes.data]);
+  }, [universe, quotes.data]);
 
-  const isLoading = loadingSymbols || quotes.isPending;
+  const sectors = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of heatmapData) {
+      if (activeFilter === 'nifty50' && !s.isNifty50) continue;
+      if (activeFilter === 'banknifty' && !s.isBankNifty) continue;
+      if (s.sector) set.add(s.sector);
+    }
+    return [...set].sort();
+  }, [heatmapData, activeFilter]);
+
+  const isLoading = (loadingSymbols && liveNifty.isLoading) || quotes.isPending;
   const error = quotes.error;
   const selectedStock = heatmapData.find(row => row.symbol === selectedSymbol);
   const detailsOpen = Boolean(selectedStock) && !error && !isLoading;
@@ -196,6 +288,10 @@ export function Heatmap() {
       result = result.filter(s => s.isBankNifty);
     }
 
+    if (sectorFilter !== 'all') {
+      result = result.filter(s => s.sector === sectorFilter);
+    }
+
     if (searchQuery) {
       const query = searchQuery.toLowerCase();
       result = result.filter(s =>
@@ -205,9 +301,10 @@ export function Heatmap() {
       );
     }
 
-    // Sort by market cap descending (largest tiles first)
+    if (sortMode === 'gainers') return result.sort((a, b) => b.changePercent - a.changePercent);
+    if (sortMode === 'losers') return result.sort((a, b) => a.changePercent - b.changePercent);
     return result.sort((a, b) => b.marketCap - a.marketCap);
-  }, [heatmapData, activeFilter, searchQuery]);
+  }, [heatmapData, activeFilter, sectorFilter, sortMode, searchQuery]);
 
   const advancers = filteredData.filter(s => s.changePercent > 0).length;
   const decliners = filteredData.filter(s => s.changePercent < 0).length;
@@ -251,13 +348,34 @@ export function Heatmap() {
                   key={filter.value}
                   variant={activeFilter === filter.value ? 'primary' : 'outline'}
                   size="sm"
-                  onClick={() => { setActiveFilter(filter.value); setSelectedSymbol(null); }}
+                  onClick={() => { setActiveFilter(filter.value); setSectorFilter('all'); setSelectedSymbol(null); }}
                   aria-pressed={activeFilter === filter.value}
                   className="transition-colors"
                 >
                   {filter.label}
                 </Button>
               ))}
+              <select
+                aria-label="Filter by sector"
+                value={sectorFilter}
+                onChange={e => { setSectorFilter(e.target.value); setSelectedSymbol(null); }}
+                className="h-9 rounded-md border border-border bg-card px-2 text-xs"
+              >
+                <option value="all">All sectors</option>
+                {sectors.map(sec => (
+                  <option key={sec} value={sec}>{sec}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Sort heatmap stocks"
+                value={sortMode}
+                onChange={e => setSortMode(e.target.value as SortMode)}
+                className="h-9 rounded-md border border-border bg-card px-2 text-xs"
+              >
+                <option value="mcap">Sort: Market Cap</option>
+                <option value="gainers">Sort: Top Gainers</option>
+                <option value="losers">Sort: Top Losers</option>
+              </select>
             </div>
             <div className="relative flex-1 max-w-md">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -453,9 +571,23 @@ export function Heatmap() {
               </div>
               <div className="text-center p-md bg-warning/5 rounded-lg border border-warning/10">
                 <div className="text-2xl font-bold font-mono text-warning">{advancers + decliners + unchanged}</div>
-                <div className="text-xs text-muted-foreground mt-xs">Total Stocks</div>
+                <div className="text-xs text-muted-foreground mt-xs">View Stocks</div>
               </div>
             </div>
+            {nseBreadth.data?.data?.total_stocks ? (
+              <div className="mt-md flex flex-wrap items-center justify-between gap-2 border-t border-border pt-md text-xs">
+                <span className="font-medium text-foreground">
+                  NSE Exchange Breadth ({nseBreadth.data.data.date ?? 'latest EOD'}):
+                </span>
+                <div className="flex flex-wrap items-center gap-3 font-mono">
+                  <span className="text-bullish">{nseBreadth.data.data.advances?.toLocaleString()} advancing</span>
+                  <span className="text-destructive">{nseBreadth.data.data.declines?.toLocaleString()} declining</span>
+                  <span className="text-muted-foreground">{nseBreadth.data.data.unchanged?.toLocaleString()} unchanged</span>
+                  <span className="text-info">A/D {nseBreadth.data.data.ad_ratio}</span>
+                  <span className="text-muted-foreground">{nseBreadth.data.data.total_stocks?.toLocaleString()} total</span>
+                </div>
+              </div>
+            ) : null}
           </CardBody>
         </Card>
       )}

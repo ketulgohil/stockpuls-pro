@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from core.intraday.portfolio_risk import (
     compute_pairwise_correlation,
+    compute_pairwise_correlations,
     compute_portfolio_risk_summary,
 )
 
@@ -56,6 +57,68 @@ def test_pairwise_correlation_handles_constant_and_insufficient_series():
     assert compute_pairwise_correlation([0.0] * 12, [0.01 * i for i in range(12)]) is None
     corr = compute_pairwise_correlation([float(i) for i in range(12)], [float(i * 2) for i in range(12)])
     assert corr == 1.0
+
+
+def test_portfolio_risk_classifies_stale_and_missing_mark_timestamps():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[
+            {"symbol": "STALE", "quantity": 1, "entry_price": 100, "current_price": 110,
+             "mark_timestamp": "2026-12-25T09:00:00+00:00"},
+            {"symbol": "UNTIMED", "quantity": 1, "entry_price": 100, "current_price": 110},
+        ],
+        mark_freshness_seconds=60,
+        now="2026-12-25T10:00:00+00:00",
+    )
+
+    assert result["stale_marks"] == ["STALE"]
+    assert result["mark_data_quality"]["status"] == "unavailable"
+    assert result["mark_data_quality"]["stale_symbols"] == ["STALE"]
+    assert result["mark_data_quality"]["missing_timestamp_symbols"] == ["UNTIMED"]
+    assert result["portfolio_data_quality"]["status"] == "degraded"
+
+
+def test_portfolio_risk_reports_unknown_sector_without_inferring_it():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[{"symbol": "BANKABC", "quantity": 1, "entry_price": 100, "current_price": 100}],
+        sector_map={},
+    )
+
+    assert result["sector_data_quality"] == {
+        "status": "unavailable",
+        "unknown_symbols": ["BANKABC"],
+    }
+
+
+def test_pairwise_correlations_are_deterministic_and_report_observations():
+    result = compute_pairwise_correlations(
+        {"TCS": [1, 2, 3, 4], "RELIANCE": [2, 4, 6, 8], "INFY": [1, 2]},
+        min_observations=4,
+    )
+
+    assert result == [
+        {"symbols": ["RELIANCE", "TCS"], "correlation": 1.0, "observation_count": 4},
+    ]
+
+
+def test_portfolio_risk_marks_correlation_unavailable_for_mismatched_or_short_series():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[],
+        correlation_returns={"A": [1, 2, 3], "B": [1, 2]},
+        correlation_min_observations=3,
+    )
+
+    assert result["correlation"]["status"] == "unavailable"
+    assert result["correlation"]["reason"] == "insufficient_or_unsynchronized_observations"
+    assert result["correlation"]["pairs"] == []
 
 
 def test_risk_summary_endpoint_isolates_accounts(monkeypatch):

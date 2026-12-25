@@ -48,6 +48,7 @@ def test_fresh_valid_quote_is_normalized_and_accepted():
         {"last_trade_time": "not-a-timestamp"},
         {"last_price": float("nan")},
         {"volume": -1},
+        {"volume": 0},
         {"bid": 2501.0, "ask": 2500.5},
     ],
 )
@@ -80,8 +81,8 @@ def test_execution_size_respects_cash_exposure_utilization_and_risk_budget():
         entry_price=100.0,
         stop_loss=90.0,
         risk_config={
-            "risk_per_trade_pct": 1.0,
-            "max_exposure_per_instrument_pct": 5.0,
+            "risk_per_trade_pct": 10.0,
+            "max_exposure_per_instrument_pct": 3.0,
             "max_capital_utilization_pct": 20.0,
             "fee_bps": 10.0,
             "slippage_bps": 50.0,
@@ -90,10 +91,21 @@ def test_execution_size_respects_cash_exposure_utilization_and_risk_budget():
     )
 
     assert result["quantity"] > 0
-    assert result["quantity"] * 100.0 <= 5_000.0
-    assert result["quantity"] * 100.0 <= 5_000.0  # remaining utilization
+    assert result["quantity"] * 100.0 <= 3_000.0  # exposure cap
+    assert result["quantity"] * 100.0 <= 5_000.0  # remaining utilization cap
     assert result["quantity"] * 100.0 <= 10_000.0
     assert result["quantity"] * 10.0 + result["estimated_cost"] <= result["risk_budget"]
+
+
+def test_fractional_lot_size_is_rejected():
+    with pytest.raises(ExecutionPolicyError, match="lot_size"):
+        calculate_execution_size(
+            available_cash=10_000.0,
+            total_capital=100_000.0,
+            entry_price=100.0,
+            stop_loss=90.0,
+            risk_config={"lot_size": 1.5},
+        )
 
 
 def test_invalid_execution_inputs_raise_policy_error():

@@ -64,7 +64,7 @@ def validate_quote(quote: Mapping[str, Any], now: datetime, max_age_seconds: flo
     last_price = _finite_number(quote.get("last_price"), "last_price", positive=True)
     bid = _finite_number(quote.get("bid"), "bid", positive=True)
     ask = _finite_number(quote.get("ask"), "ask", positive=True)
-    volume = _finite_number(quote.get("volume"), "volume", non_negative=True)
+    volume = _finite_number(quote.get("volume"), "volume", positive=True)
     if ask < bid:
         raise ExecutionPolicyError("crossed_quote")
     return {
@@ -151,7 +151,11 @@ def calculate_execution_size(
         "slippage_bps",
         float(risk_config.get("slippage_rate", 0.0)) * 10_000.0,
     )
-    lot_size = int(_finite_number(risk_config.get("lot_size", 1), "lot_size", positive=True))
+    raw_lot_size = risk_config.get("lot_size", 1)
+    lot_size_number = _finite_number(raw_lot_size, "lot_size", positive=True)
+    if isinstance(raw_lot_size, bool) or not lot_size_number.is_integer():
+        raise ExecutionPolicyError("invalid_lot_size")
+    lot_size = int(lot_size_number)
     if lot_size < 1:
         raise ExecutionPolicyError("invalid_lot_size")
 

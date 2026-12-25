@@ -148,6 +148,67 @@ def test_session_exit_does_not_use_none_or_stale_tape(tmp_path):
     assert position["exit_price"] == pytest.approx(109.945)
 
 
+def test_session_exit_defers_without_current_validated_quote(tmp_path):
+    path = tmp_path / "trial.json"
+    desk = paper_trial.PaperTrialDesk(path)
+    start = datetime.now(IST) - timedelta(minutes=5)
+    end = start + timedelta(hours=1)
+    position = desk.execute_buy(
+        "TEST", 1, 90.0, 120.0, entry_price=100.0,
+        metadata={"session_day": (start.date() - timedelta(days=1)).isoformat()},
+    )
+    desk.tape = paper_trial.SessionTape(start - timedelta(days=1), end)
+    stale = Quotes()
+    stale.quote("TEST", start - timedelta(minutes=5), 110.0)
+
+    desk.scan(stale, start, [(start, end)])
+
+    assert position["status"] == "OPEN"
+
+
+def test_trial_entry_and_paper_auto_buy_share_sizing_inputs(tmp_path, monkeypatch):
+    import asyncio
+    from core.intraday.paper_trading import PaperTradingDesk
+    from core.execution_policy import calculate_execution_size
+
+    now = datetime.now(IST)
+    broker = Quotes()
+    broker.quote("TEST", now, 100.0)
+    risk = {
+        "risk_per_trade_pct": 1.0,
+        "max_exposure_per_instrument_pct": 15.0,
+        "max_capital_utilization_pct": 80.0,
+        "fee_bps": 5.0,
+        "slippage_bps": 5.0,
+    }
+    expected = calculate_execution_size(50_000.0, 50_000.0, 100.0, 90.0, risk)["quantity"]
+
+    paper = PaperTradingDesk(50_000.0, str(tmp_path / "paper.json"))
+    paper.risk_config = risk
+    paper_result = asyncio.run(paper._execute_auto_buy(
+        "TEST", {"stop_loss": 90.0, "target": 110.0}, {}, broker.get_latest_quotes(), broker,
+    ))
+
+    trial = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    trial.risk_config = risk
+    trial.auto_trade_enabled = True
+    trial.strategy_mode = lambda _strategy: "live"
+    trial.tape = paper_trial.SessionTape(now - timedelta(minutes=5), now + timedelta(hours=1))
+    trial.tape.quotes = paper_trial._fresh_quotes(broker.get_latest_quotes(), now, now - timedelta(minutes=5))
+    trial.tape.get_5m_candles = lambda _symbol: [{
+        "timestamp": (now - timedelta(minutes=1)).isoformat(),
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000,
+    }] * 20
+    monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: {
+        "stop_loss": 90.0, "target_1": 110.0,
+    })
+    monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
+    trial._scan_entries(trial.tape, now)
+
+    assert paper_result["qty"] == expected
+    assert trial.candidates[0]["proposed_quantity"] == expected
+
+
 def test_explicit_slippage_bps_overrides_rate_in_trial_paths(tmp_path):
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     desk.set_risk_config({"slippage_rate": 0.1, "slippage_bps": 5.0})
@@ -231,6 +292,7 @@ def test_missed_close_reconciles_from_last_mark_after_restart(tmp_path):
     assert desk.positions[0]["status"] == "OPEN"
 
     desk = paper_trial.PaperTrialDesk(path)
+    broker.quote("TEST", end, 102)
     desk.scan(broker, end, [(start, end)])
     desk.scan(broker, end + timedelta(minutes=1), [(start, end)])
     assert desk.positions[0]["exit_reason"] == "SESSION_EXIT_LAST_MARK"

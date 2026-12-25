@@ -73,3 +73,23 @@
 - `venv/bin/python -m py_compile core/intraday/paper_trading.py
   core/intraday/paper_trial.py`: passed.
 - `git diff --check`: passed.
+
+## Round 2 fixes
+
+- Session exits now require a fresh, validated current quote. Missing or stale
+  quotes defer the exit without falling back to stored `current_price`; valid
+  quotes are fetched even when the scan is outside an active session window.
+- Added a cross-engine sizing regression that runs actual `PaperTrialDesk`
+  entry sizing and `PaperTradingDesk` auto-buy sizing against the same quote,
+  stop, capital, and risk inputs.
+
+### Round 2 verification
+
+- TDD red run: the new stale/no-quote exit regression failed before the guard
+  was added.
+- Round 2 focused tests: **6 passed**.
+- Full intraday files: **18 passed, 3 pre-existing strategy-eligibility
+  failures** (the same baseline-mode failures listed above).
+- `venv/bin/python -m py_compile core/intraday/paper_trading.py
+  core/intraday/paper_trial.py`: passed.
+- `git diff --check`: passed.

@@ -1,6 +1,7 @@
 """Isolated, long-only intraday paper trial driven by the existing signal engines."""
 
 import json
+import logging
 import math
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -71,6 +72,7 @@ DEFAULT_STRATEGY_MODES = {
 }
 STRATEGY_MODES = ("shadow", "live")
 MAX_DECISION_LOG = 200
+logger = logging.getLogger("paper_trial")
 
 
 def _load_video_watchlist():
@@ -730,6 +732,12 @@ class PaperTrialDesk(PaperTradingDesk):
                 if not tape or tape.start != start:
                     tape = self.tape = SessionTape(start, end)
                 tape.record(quotes, now)
+        else:
+            quotes = _fresh_quotes(
+                engine.get_latest_quotes(), now, now - timedelta(seconds=90)
+            )
+            if quotes and tape:
+                tape.quotes = quotes
         for position in self.positions:
             if position["status"] != "OPEN":
                 continue
@@ -739,9 +747,15 @@ class PaperTrialDesk(PaperTradingDesk):
             end = session_end or quote_trade_time(position.get("session_end"))
             if entry_day < today or (entry_day == today and end and now >= end):
                 quote = quotes.get(position["symbol"])
+                if not quote:
+                    logger.warning(
+                        "Deferring session exit for %s: no current validated quote",
+                        position["symbol"],
+                    )
+                    continue
                 self.close_position(
                     position["id"], reason="SESSION_EXIT_LAST_MARK",
-                    engine=tape if quote and tape else None, exit_time=now.isoformat(),
+                    engine=tape, exit_time=now.isoformat(),
                 )
         if session is None:
             self.status = "market_closed" if self.auto_trade_enabled else "paused"

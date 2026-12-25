@@ -132,6 +132,24 @@ export const formatPaperModeLabel = (mode?: string): string => (
   mode === 'live' ? 'Paper active' : 'Shadow'
 );
 
+export function summarizeTrialModes(trial?: Trial) {
+  const strategies = trial?.strategies ?? [];
+  let paperActive = 0;
+  let shadow = 0;
+  for (const s of strategies) {
+    if (s.mode === 'live') paperActive += 1;
+    else shadow += 1;
+  }
+  const blocked = (trial?.candidates ?? []).filter(c => Boolean(c.rejection_reason)).length;
+  return {
+    paperActive,
+    shadow,
+    blocked,
+    killSwitchActive: Boolean(trial?.kill_switch?.active),
+    statusLabel: trial?.status ? (PAPER_TRIAL_STATUS[trial.status] ?? trial.status) : 'Unavailable',
+  };
+}
+
 export const formatTrialTime = (value: string) => new Date(value).toLocaleString('en-IN', {
   timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
 });

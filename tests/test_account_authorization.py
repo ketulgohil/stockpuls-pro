@@ -61,7 +61,7 @@ def test_rate_limiter_enforces_window():
     assert exc.value.status_code == 429
 
 
-def test_experiment_reads_require_auth(monkeypatch):
+def test_experiment_reads_require_operator_auth(monkeypatch):
     monkeypatch.setattr(auth, "_API_KEY", "op-secret")
     from api import experiment
 
@@ -69,14 +69,21 @@ def test_experiment_reads_require_auth(monkeypatch):
     app.include_router(experiment.router)
     client = TestClient(app)
 
-    assert client.get("/api/experiment/portfolio").status_code == 401
-    assert client.get("/api/experiment/today").status_code == 401
-    assert client.get("/api/experiment/portfolio", headers={"X-API-Key": "op-secret"}).status_code == 200
-    assert client.get("/api/experiment/today", headers={"X-API-Key": "op-secret"}).status_code == 200
+    for endpoint in ("status", "portfolio", "today", "decisions", "performance", "controls", "export"):
+        assert client.get(f"/api/experiment/{endpoint}").status_code == 401
+        assert client.get(f"/api/experiment/{endpoint}", headers={"X-API-Key": "op-secret"}).status_code == 200
+
+    # Ordinary non-operator user session MUST be rejected with 403
+    from unittest.mock import AsyncMock
+    fake_user = type("U", (), {"id": 42, "role": "user", "email": "viewer@example.com"})()
+    monkeypatch.setattr("api.users.resolve_user_from_token", AsyncMock(return_value=fake_user))
+    assert client.get("/api/experiment/portfolio", headers={"Authorization": "Bearer user-tok"}).status_code == 403
+    assert client.get("/api/experiment/decisions", headers={"Authorization": "Bearer user-tok"}).status_code == 403
 
 
-def test_sentinel_websocket_rejects_anonymous_and_accepts_operator(monkeypatch):
+def test_sentinel_websocket_rejects_anonymous_query_key_and_user_session(monkeypatch):
     monkeypatch.setattr(auth, "_API_KEY", "ws-secret")
+    from unittest.mock import AsyncMock
     from main import app
 
     client = TestClient(app)
@@ -85,7 +92,22 @@ def test_sentinel_websocket_rejects_anonymous_and_accepts_operator(monkeypatch):
             pass
     assert exc.value.code == 4401
 
-    with client.websocket_connect("/ws/sentinel?api_key=ws-secret") as ws:
+    # Query-string operator credential must be rejected (no URL credential leakage)
+    with pytest.raises(WebSocketDisconnect) as exc_q:
+        with client.websocket_connect("/ws/sentinel?api_key=ws-secret"):
+            pass
+    assert exc_q.value.code == 4401
+
+    # Ordinary non-operator user session must be rejected
+    fake_user = type("U", (), {"id": 99, "role": "user", "email": "viewer@example.com"})()
+    monkeypatch.setattr("api.users.resolve_user_from_token", AsyncMock(return_value=fake_user))
+    with pytest.raises(WebSocketDisconnect) as exc_u:
+        with client.websocket_connect("/ws/sentinel", headers={"Authorization": "Bearer user-tok"}):
+            pass
+    assert exc_u.value.code == 4401
+
+    # Operator header accepted
+    with client.websocket_connect("/ws/sentinel", headers={"X-API-Key": "ws-secret"}) as ws:
         ws.send_text("ping")
 
 

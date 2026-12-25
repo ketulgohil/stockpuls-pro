@@ -1032,11 +1032,13 @@ class PaperTrialDesk(PaperTradingDesk):
                 exit_reason = None
                 exit_explanation = None
 
-                # Conservative stop-first resolution when both hit on the same bar
+                # Conservative stop-first resolution with gap-down open awareness
+                open_p = float(bar.get("open", close))
                 if low <= open_pos["stop_loss"]:
-                    exit_price = apply_slippage(open_pos["stop_loss"], "SELL", slip)
-                    exit_reason = "STOP_LOSS_HIT"
-                    exit_explanation = f"Low {low:.2f} breached SL {open_pos['stop_loss']:.2f}"
+                    stop_ref = min(open_p, open_pos["stop_loss"])
+                    exit_price = apply_slippage(stop_ref, "SELL", slip)
+                    exit_reason = "STOP_GAP_EXIT" if open_p < open_pos["stop_loss"] else "STOP_LOSS_HIT"
+                    exit_explanation = f"Open {open_p:.2f} / Low {low:.2f} breached SL {open_pos['stop_loss']:.2f}"
                 elif high >= open_pos["target"]:
                     exit_price = apply_slippage(open_pos["target"], "SELL", slip)
                     exit_reason = "TARGET_HIT"

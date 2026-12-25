@@ -318,10 +318,24 @@ def get_strategy_version(store, version_id: str) -> Dict[str, Any]:
         return _decode_version(row)
 
 
+_FORBIDDEN_CODE_KEYS = frozenset({"code", "python", "script", "eval", "exec", "lambda", "source_code", "handler"})
+
+
+def _reject_code_keys(obj: Any) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).strip().lower() in _FORBIDDEN_CODE_KEYS:
+                raise LabError("invalid_input")
+            _reject_code_keys(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            _reject_code_keys(item)
+
+
 def build_draft_from_spec(spec: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Build a deterministic strategy draft config from a validated schema dict.
 
-    Rejects unknown top-level keys and any executable code fields.
+    Rejects unknown top-level keys and any executable code fields at any depth.
     """
     if not isinstance(spec, dict):
         raise LabError("invalid_input")
@@ -329,6 +343,7 @@ def build_draft_from_spec(spec: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     forbidden_keys = set(spec.keys()) - allowed_sections
     if forbidden_keys:
         raise LabError("invalid_input")
+    _reject_code_keys(spec)
     return _merge_and_validate_config(
         spec.get("rules"),
         spec.get("session"),

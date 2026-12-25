@@ -2,6 +2,7 @@
 from typing import List, Optional, Dict, Tuple
 from datetime import datetime, date, timedelta
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import PaperPortfolio, PaperOrder
@@ -71,6 +72,10 @@ class PaperTradingRepo:
             await s.commit()
             return order
 
+    async def get_order(self, order_id: str) -> Optional[PaperOrder]:
+        async with await self.get_session() as s:
+            return await s.get(PaperOrder, order_id)
+
     async def add_order_idempotent(
         self,
         order_id: str,
@@ -83,8 +88,8 @@ class PaperTradingRepo:
     ) -> Tuple[PaperOrder, bool]:
         """Insert an order atomically, deduplicating by ``order_id``.
 
-        Returns ``(order, created)``. A repeated ``order_id`` returns the
-        existing row without mutating ledger state.
+        Handles concurrent duplicate inserts via ``IntegrityError`` rollback
+        and re-fetch. Returns ``(order, created)``.
         """
         async with await self.get_session() as s:
             existing = await s.get(PaperOrder, order_id)
@@ -96,8 +101,15 @@ class PaperTradingRepo:
                 filled_at=datetime.utcnow()
             )
             s.add(order)
-            await s.commit()
-            return order, True
+            try:
+                await s.commit()
+                return order, True
+            except IntegrityError:
+                await s.rollback()
+                raced = await s.get(PaperOrder, order_id)
+                if raced is not None:
+                    return raced, False
+                raise
 
     async def get_orders(
         self,

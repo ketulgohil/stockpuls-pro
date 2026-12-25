@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROBE_SCRIPT = REPO_ROOT / "scripts" / "strategy_lab_probe.py"
@@ -349,8 +349,48 @@ def _build_auto_summary(artifacts_dir: Path, source_id: str = "", store_root: Op
     return summary
 
 
-def approve_extraction(source_id: str, store_root: Path) -> Dict[str, Any]:
-    """Apply extracted strategy, indicator, and watchlist stocks only after explicit user approval."""
+def _append_approval_history(
+    summary: Dict[str, Any],
+    *,
+    decision: str,
+    reason: Optional[str],
+    decided_by: Optional[str],
+    timestamp: str,
+) -> List[Dict[str, Any]]:
+    history = list(summary.get("approval_history") or [])
+    history.append(
+        {
+            "decision": decision,
+            "reason": reason or "",
+            "decided_by": decided_by or "operator",
+            "at": timestamp,
+            "paper_execution_allowed": False,
+            "execution_mode": "shadow",
+        }
+    )
+    return history
+
+
+def _clean_reason(reason: Optional[str]) -> Optional[str]:
+    if reason is None:
+        return None
+    if not isinstance(reason, str):
+        raise ValueError("invalid_reason")
+    cleaned = reason.strip()
+    if len(cleaned) > 500:
+        raise ValueError("reason_too_long")
+    return cleaned or None
+
+
+def approve_extraction(
+    source_id: str,
+    store_root: Path,
+    *,
+    reason: Optional[str] = None,
+    decided_by: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Apply extracted strategy/indicator as shadow-only draft after explicit approval."""
+    cleaned_reason = _clean_reason(reason)
     out_dir = _extraction_dir(source_id, store_root)
     artifacts_dir = out_dir / "output"
     summary_path = artifacts_dir / "summary.json"
@@ -375,26 +415,54 @@ def approve_extraction(source_id: str, store_root: Path) -> Dict[str, Any]:
     if mentioned_stocks:
         _append_video_watchlist(source_id, mentioned_stocks)
 
+    now_iso = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
     summary["approval_status"] = "approved"
     summary["paper_execution_allowed"] = False
     summary["execution_mode"] = "shadow"
     summary["registered_strategy"] = registered["registered_strategy"]
     summary["registered_indicator"] = registered["registered_indicator"]
-    summary["approved_at"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+    summary["approved_at"] = now_iso
+    summary["approved_by"] = decided_by or "operator"
+    summary["decision_reason"] = cleaned_reason
+    summary["approval_history"] = _append_approval_history(
+        summary,
+        decision="approved",
+        reason=cleaned_reason,
+        decided_by=decided_by,
+        timestamp=now_iso,
+    )
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     return summary
 
 
-def reject_extraction(source_id: str, store_root: Path) -> Dict[str, Any]:
+def reject_extraction(
+    source_id: str,
+    store_root: Path,
+    *,
+    reason: Optional[str] = None,
+    decided_by: Optional[str] = None,
+) -> Dict[str, Any]:
     """Mark an extracted video candidate as rejected without adding anything to trading setup."""
+    cleaned_reason = _clean_reason(reason)
     out_dir = _extraction_dir(source_id, store_root)
     artifacts_dir = out_dir / "output"
     summary_path = artifacts_dir / "summary.json"
     summary = _build_auto_summary(artifacts_dir, source_id=source_id, store_root=store_root)
     if not summary:
         raise FileNotFoundError("no extraction summary available")
+    now_iso = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
     summary["approval_status"] = "rejected"
-    summary["rejected_at"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+    summary["paper_execution_allowed"] = False
+    summary["rejected_at"] = now_iso
+    summary["rejected_by"] = decided_by or "operator"
+    summary["decision_reason"] = cleaned_reason
+    summary["approval_history"] = _append_approval_history(
+        summary,
+        decision="rejected",
+        reason=cleaned_reason,
+        decided_by=decided_by,
+        timestamp=now_iso,
+    )
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     return summary
 

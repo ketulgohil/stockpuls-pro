@@ -170,49 +170,72 @@ def backtest_macd(
     trades = []
     equity_curve = []
     entry_price = 0
-    
+    pending_action = None
+    fee_rate = 5.0 / 10_000.0
+    slip_rate = 5.0 / 10_000.0
+    has_open = "Open" in df.columns
+
     for i in range(start, len(df)):
         macd_val = df["MACD"].iloc[i]
         signal_val = df["MACD_Signal"].iloc[i]
-        prev_macd = df["MACD"].iloc[i-1]
-        prev_signal = df["MACD_Signal"].iloc[i-1]
-        price = df["Close"].iloc[i]
+        prev_macd = df["MACD"].iloc[i - 1]
+        prev_signal = df["MACD_Signal"].iloc[i - 1]
+        price = float(df["Close"].iloc[i])
+        open_raw = df["Open"].iloc[i] if has_open else None
         date = df.index[i]
-        
+
+        if pending_action is not None:
+            action, sig_date, sig_macd = pending_action
+            pending_action = None
+            if has_open and (pd.isna(open_raw) or float(open_raw) <= 0):
+                pass
+            else:
+                fill_raw = float(open_raw) if has_open else price
+                if action == "BUY" and shares == 0:
+                    buy_fill = fill_raw * (1.0 + slip_rate)
+                    qty = int(capital / (buy_fill * (1.0 + fee_rate))) if buy_fill > 0 else 0
+                    if qty > 0:
+                        entry_fee = qty * buy_fill * fee_rate
+                        entry_price = buy_fill
+                        shares = qty
+                        capital -= qty * buy_fill + entry_fee
+                        trades.append({
+                            "date": date,
+                            "signal_date": sig_date,
+                            "type": "BUY",
+                            "price": round(buy_fill, 2),
+                            "fees": round(entry_fee, 2),
+                            "macd": round(float(sig_macd), 2),
+                            "shares": shares,
+                        })
+                elif action == "SELL" and shares > 0:
+                    sell_fill = fill_raw * (1.0 - slip_rate)
+                    exit_fee = shares * sell_fill * fee_rate
+                    capital += shares * sell_fill - exit_fee
+                    pnl = (sell_fill - entry_price) * shares - exit_fee
+                    pnl_percent = ((sell_fill - entry_price) / entry_price) * 100 if entry_price > 0 else 0.0
+                    trades.append({
+                        "date": date,
+                        "signal_date": sig_date,
+                        "type": "SELL",
+                        "price": round(sell_fill, 2),
+                        "fees": round(exit_fee, 2),
+                        "macd": round(float(sig_macd), 2),
+                        "shares": shares,
+                        "pnl": round(pnl, 2),
+                        "pnl_percent": round(pnl_percent, 2),
+                    })
+                    shares = 0
+
         if pd.isna(macd_val) or pd.isna(prev_macd):
-            equity_curve.append({"date": date, "equity": capital + shares * price})
+            equity_curve.append({"date": date, "equity": round(capital + shares * price, 2)})
             continue
-        
+
         if prev_macd < prev_signal and macd_val > signal_val and shares == 0:
-            shares = int(capital / price)
-            if shares == 0:
-                equity_curve.append({"date": date, "equity": round(capital, 2)})
-                continue
-            entry_price = price
-            capital -= shares * price
-            trades.append({
-                "date": date,
-                "type": "BUY",
-                "price": round(price, 2),
-                "macd": round(macd_val, 2),
-                "shares": shares
-            })
-        
+            pending_action = ("BUY", date, macd_val)
         elif prev_macd > prev_signal and macd_val < signal_val and shares > 0:
-            capital += shares * price
-            pnl = (price - entry_price) * shares
-            pnl_percent = ((price - entry_price) / entry_price) * 100
-            trades.append({
-                "date": date,
-                "type": "SELL",
-                "price": round(price, 2),
-                "macd": round(macd_val, 2),
-                "shares": shares,
-                "pnl": round(pnl, 2),
-                "pnl_percent": round(pnl_percent, 2)
-            })
-            shares = 0
-        
+            pending_action = ("SELL", date, macd_val)
+
         equity_curve.append({"date": date, "equity": round(capital + shares * price, 2)})
     
     final_equity = capital + shares * df["Close"].iloc[-1]
@@ -258,47 +281,70 @@ def backtest_sma_crossover(
     trades = []
     equity_curve = []
     entry_price = 0
-    
+    pending_action = None
+    fee_rate = 5.0 / 10_000.0
+    slip_rate = 5.0 / 10_000.0
+    has_open = "Open" in df.columns
+
     for i in range(start, len(df)):
         fast_now = df["SMA_Fast"].iloc[i]
         slow_now = df["SMA_Slow"].iloc[i]
-        fast_prev = df["SMA_Fast"].iloc[i-1]
-        slow_prev = df["SMA_Slow"].iloc[i-1]
-        price = df["Close"].iloc[i]
+        fast_prev = df["SMA_Fast"].iloc[i - 1]
+        slow_prev = df["SMA_Slow"].iloc[i - 1]
+        price = float(df["Close"].iloc[i])
+        open_raw = df["Open"].iloc[i] if has_open else None
         date = df.index[i]
-        
+
+        if pending_action is not None:
+            action, sig_date = pending_action
+            pending_action = None
+            if has_open and (pd.isna(open_raw) or float(open_raw) <= 0):
+                pass
+            else:
+                fill_raw = float(open_raw) if has_open else price
+                if action == "BUY" and shares == 0:
+                    buy_fill = fill_raw * (1.0 + slip_rate)
+                    qty = int(capital / (buy_fill * (1.0 + fee_rate))) if buy_fill > 0 else 0
+                    if qty > 0:
+                        entry_fee = qty * buy_fill * fee_rate
+                        entry_price = buy_fill
+                        shares = qty
+                        capital -= qty * buy_fill + entry_fee
+                        trades.append({
+                            "date": date,
+                            "signal_date": sig_date,
+                            "type": "BUY",
+                            "price": round(buy_fill, 2),
+                            "fees": round(entry_fee, 2),
+                            "shares": shares,
+                        })
+                elif action == "SELL" and shares > 0:
+                    sell_fill = fill_raw * (1.0 - slip_rate)
+                    exit_fee = shares * sell_fill * fee_rate
+                    capital += shares * sell_fill - exit_fee
+                    pnl = (sell_fill - entry_price) * shares - exit_fee
+                    pnl_percent = ((sell_fill - entry_price) / entry_price) * 100 if entry_price > 0 else 0.0
+                    trades.append({
+                        "date": date,
+                        "signal_date": sig_date,
+                        "type": "SELL",
+                        "price": round(sell_fill, 2),
+                        "fees": round(exit_fee, 2),
+                        "shares": shares,
+                        "pnl": round(pnl, 2),
+                        "pnl_percent": round(pnl_percent, 2),
+                    })
+                    shares = 0
+
         if pd.isna(fast_now) or pd.isna(slow_now) or pd.isna(fast_prev):
-            equity_curve.append({"date": date, "equity": capital + shares * price})
+            equity_curve.append({"date": date, "equity": round(capital + shares * price, 2)})
             continue
-        
+
         if fast_prev < slow_prev and fast_now > slow_now and shares == 0:
-            shares = int(capital / price)
-            if shares == 0:
-                equity_curve.append({"date": date, "equity": round(capital, 2)})
-                continue
-            entry_price = price
-            capital -= shares * price
-            trades.append({
-                "date": date,
-                "type": "BUY",
-                "price": round(price, 2),
-                "shares": shares
-            })
-        
+            pending_action = ("BUY", date)
         elif fast_prev > slow_prev and fast_now < slow_now and shares > 0:
-            capital += shares * price
-            pnl = (price - entry_price) * shares
-            pnl_percent = ((price - entry_price) / entry_price) * 100
-            trades.append({
-                "date": date,
-                "type": "SELL",
-                "price": round(price, 2),
-                "shares": shares,
-                "pnl": round(pnl, 2),
-                "pnl_percent": round(pnl_percent, 2)
-            })
-            shares = 0
-        
+            pending_action = ("SELL", date)
+
         equity_curve.append({"date": date, "equity": round(capital + shares * price, 2)})
     
     final_equity = capital + shares * df["Close"].iloc[-1]

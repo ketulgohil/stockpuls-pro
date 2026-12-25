@@ -173,6 +173,24 @@ def validate_risk_checks(
     def _rec(name: str, ok: bool, detail: str):
         checks[name] = {"passed": bool(ok), "detail": detail}
 
+    input_err = validate_order_inputs(
+        entry_price=entry_price,
+        stop_loss=stop_loss,
+        target=target,
+        quantity=quantity,
+        estimated_costs=estimated_costs,
+    )
+    _rec("valid_order_inputs", input_err is None, "Order inputs finite and positive" if input_err is None else f"Invalid order input: {input_err}")
+    if input_err is not None:
+        return {
+            "passed": False,
+            "checks": checks,
+            "failed_checks": ["valid_order_inputs"],
+            "rejection_reason": input_err,
+            "kill_switch_triggered": False,
+            "explanation": f"Blocked by invalid order inputs: {input_err}",
+        }
+
     _rec("kill_switch", not kill_switch_active, "Kill switch inactive" if not kill_switch_active else "Kill switch active")
 
     # Daily loss limit

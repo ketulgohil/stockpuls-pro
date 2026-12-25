@@ -167,9 +167,23 @@ for exc_class, status_code in EXCEPTION_STATUS_MAP.items():
 # Catch-all for any other exceptions
 app.add_exception_handler(Exception, generic_exception_handler)
 
-@app.on_event("startup")
-async def startup_event():
-    print("🚀 StockPulse Pro started successfully!")
+from core.worker_runtime import WorkerRuntimeManager, evaluate_readiness
+
+worker_runtime = WorkerRuntimeManager()
+app.state.worker_runtime = worker_runtime
+
+_WORKER_TASK_NAMES = (
+    "portfolio_recommendation_task",
+    "paper_trial_task",
+    "paper_discovery_task",
+    "paper_trial_backfill_task",
+    "paper_telegram_task",
+    "strategy_lab_inbox_task",
+    "strategy_lab_telegram_task",
+)
+
+
+async def _start_background_workers():
     sentinel_engine.start()
     app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
     app.state.paper_trial_task = asyncio.create_task(paper_trading.paper_trial_loop())
@@ -187,26 +201,45 @@ async def startup_event():
     else:
         print("⚠️  Upstox live engine not started: UPSTOX_ACCESS_TOKEN is not configured.")
 
-    # Migrate paper trading JSON to PostgreSQL (runs after upstox_engine starts)
-    # The paper_desk is imported from upstox_trading, which is loaded earlier
-    try:
-        from core.paper_trading_migration import migrate_json_to_postgres
-        from api.upstox_trading import paper_desk
-        await migrate_json_to_postgres(paper_desk)
-    except Exception as e:
-        print(f"⚠️  Paper trading migration skipped: {e}")
+    # Auto-migration on startup is opt-in (STOCKPULSE_AUTO_MIGRATE=1) and owner-only.
+    if os.getenv("STOCKPULSE_AUTO_MIGRATE", "0").strip() == "1":
+        try:
+            from core.paper_trading_migration import migrate_json_to_postgres
+            from api.upstox_trading import paper_desk
+            await migrate_json_to_postgres(paper_desk)
+        except Exception as e:
+            print(f"⚠️  Paper trading migration skipped: {e}")
 
-@app.on_event("shutdown")
-async def shutdown_event():
+
+async def _stop_background_workers():
     sentinel_engine.stop()
     upstox_engine.stop()
-    for name in ("portfolio_recommendation_task", "paper_trial_task", "paper_discovery_task",
-                 "paper_trial_backfill_task", "paper_telegram_task", "strategy_lab_inbox_task",
-                 "strategy_lab_telegram_task"):
+    for name in _WORKER_TASK_NAMES:
         task = getattr(app.state, name, None)
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            setattr(app.state, name, None)
+
+
+@app.on_event("startup")
+async def startup_event():
+    print("🚀 StockPulse Pro started successfully!")
+    disable_workers = os.getenv("STOCKPULSE_DISABLE_WORKERS", "0").strip() == "1"
+    is_owner = await worker_runtime.start(
+        _start_background_workers,
+        _stop_background_workers,
+        disabled=disable_workers,
+    )
+    if disable_workers:
+        print("ℹ️  Background workers disabled (STOCKPULSE_DISABLE_WORKERS=1).")
+    elif not is_owner:
+        print(f"ℹ️  Background workers in standby; another instance holds lease ({worker_runtime.lease.db_path}).")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    await worker_runtime.stop()
 
 app.include_router(stocks.router)
 app.include_router(screener.router)
@@ -412,10 +445,8 @@ async def websocket_sentinel(websocket: WebSocket):
     from core.auth import SESSION_COOKIE_NAME, _constant_time_match, get_api_key
     from api.users import resolve_user_from_token
 
-    api_key = (
-        websocket.headers.get("x-api-key")
-        or websocket.query_params.get("api_key")
-    )
+    # Never accept operator credentials in URL query strings (access log exposure).
+    api_key = websocket.headers.get("x-api-key")
     auth_header = websocket.headers.get("authorization") or ""
     bearer = (
         auth_header.split(None, 1)[1].strip()
@@ -427,7 +458,7 @@ async def websocket_sentinel(websocket: WebSocket):
     authorized = _constant_time_match(api_key or bearer, get_api_key())
     if not authorized and (bearer or cookie_token):
         user = await resolve_user_from_token(bearer or cookie_token)
-        authorized = user is not None
+        authorized = user is not None and str(user.role) in ("operator", "admin")
 
     if not authorized:
         await websocket.close(code=4401, reason="Authentication required")
@@ -758,7 +789,20 @@ def health():
         "upstox_engine_running": bool(getattr(upstox_engine, "is_running", False)),
         "paper_trial_status": getattr(paper_trading.trial_desk, "status", "unknown"),
         "paper_trial_kill_switch": bool(getattr(paper_trading.trial_desk, "kill_switch", {}).get("active")),
+        "worker_runtime_status": worker_runtime.status,
+        "worker_is_owner": worker_runtime.is_owner,
     }
+
+
+@app.get("/ready")
+def ready():
+    status_code, payload = evaluate_readiness(
+        worker_runtime=worker_runtime,
+        upstox_engine=upstox_engine,
+        paper_trial_desk=paper_trading.trial_desk,
+        db_probe=getattr(app.state, "readiness_db_probe", None),
+    )
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 @app.get("/api/market/volume-alerts")

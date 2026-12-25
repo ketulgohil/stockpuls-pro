@@ -29,17 +29,24 @@ class TestSentinelSynthesizer(unittest.TestCase):
         review = GeminiSynthesizer.fallback_synthesis("RELIANCE.NS", 2950.0, self.findings)
         self.assertIsNotNone(review.bull_case)
         self.assertIsNotNone(review.bear_case)
-        self.assertEqual(review.invalidation_level, round(2950.0 * 0.98, 2))
-        self.assertEqual(review.target_resistance, round(2950.0 * 1.04, 2))
-        self.assertEqual(review.key_support, round(2950.0 * 0.97, 2))
+        # Fallback must NOT fabricate formulaic support/resistance/stop levels
+        self.assertIsNone(review.invalidation_level)
+        self.assertIsNone(review.target_resistance)
+        self.assertIsNone(review.key_support)
+        self.assertEqual(review.levels_mode, "none")
+        self.assertIn("price_levels", review.unavailable_data)
         self.assertEqual(review.consensus_bias, "MODERATE_BULLISH")
         self.assertTrue(review.confidence_score >= 50)
+        self.assertEqual(len(review.claim_citations), 2)
+        self.assertEqual(review.claim_citations[0].evidence_ids, [review.evidence_ids[0]])
 
     def test_synthesize_alert_fallback_when_no_client(self):
         with patch("core.gemini.client", None):
             review = GeminiSynthesizer.synthesize_alert("RELIANCE.NS", 2950.0, self.findings)
             self.assertIsInstance(review, BullBearReview)
-            self.assertEqual(review.invalidation_level, round(2950.0 * 0.98, 2))
+            self.assertIsNone(review.invalidation_level)
+            self.assertEqual(review.levels_mode, "none")
+            self.assertTrue(review.is_fallback)
 
     def test_synthesize_alert_with_gemini_client(self):
         mock_client = MagicMock()
@@ -53,7 +60,11 @@ class TestSentinelSynthesizer(unittest.TestCase):
             "target_resistance": 3050.0,
             "key_support": 2930.0,
             "consensus_bias": "STRONG_BULLISH",
-            "confidence_score": 85
+            "confidence_score": 85,
+            "claim_citations": [
+                {"claim": "Volume surge", "evidence_ids": ["0:ACTIVITY:2026-09-29 10:00:00"]},
+                {"claim": "Fabricated claim", "evidence_ids": ["fake-id-999"]},
+            ],
         })
         mock_client.models.generate_content.return_value = mock_response
 
@@ -63,6 +74,10 @@ class TestSentinelSynthesizer(unittest.TestCase):
             self.assertEqual(review.consensus_bias, "STRONG_BULLISH")
             self.assertEqual(review.confidence_score, 85)
             self.assertEqual(review.invalidation_level, 2910.0)
+            self.assertEqual(review.levels_mode, "model_supplied")
+            # Fabricated citation ID must be dropped
+            self.assertEqual(len(review.claim_citations), 1)
+            self.assertEqual(review.claim_citations[0].claim, "Volume surge")
 
     def test_synthesize_alert_gemini_exception_fallback(self):
         mock_client = MagicMock()
@@ -71,11 +86,40 @@ class TestSentinelSynthesizer(unittest.TestCase):
         with patch("core.gemini.client", mock_client):
             review = GeminiSynthesizer.synthesize_alert("RELIANCE.NS", 2950.0, self.findings)
             self.assertIsInstance(review, BullBearReview)
-            self.assertEqual(review.invalidation_level, round(2950.0 * 0.98, 2))
+            self.assertIsNone(review.invalidation_level)
+            self.assertEqual(review.levels_mode, "none")
             self.assertTrue(review.is_fallback)
             self.assertEqual(review.source, "fallback_rule_based")
             self.assertFalse(review.execution_authorized)
             self.assertFalse(review.score_calibrated)
+
+    def test_contradictory_and_stale_evidence_fallback(self):
+        mixed = [
+            DeskFinding(
+                desk="ACTIVITY",
+                symbol="INFY.NS",
+                headline="Bullish breakout",
+                significance="HIGH",
+                timestamp="2026-09-29 10:00:00",
+                freshness="fresh",
+            ),
+            DeskFinding(
+                desk="TECHNICAL",
+                symbol="INFY.NS",
+                headline="Bearish divergence overbought",
+                significance="HIGH",
+                timestamp="2026-09-29 09:00:00",
+                freshness="stale",
+            ),
+        ]
+        review = GeminiSynthesizer.fallback_synthesis("INFY.NS", 1500.0, mixed)
+        self.assertEqual(review.consensus_bias, "NEUTRAL")
+        self.assertEqual(review.freshness_summary, "mixed")
+
+        empty = GeminiSynthesizer.fallback_synthesis("INFY.NS", 1500.0, [])
+        self.assertEqual(empty.consensus_bias, "NEUTRAL")
+        self.assertEqual(empty.freshness_summary, "unavailable")
+        self.assertIn("findings", empty.unavailable_data)
 
     def test_malformed_or_injected_model_response_cannot_grant_authority(self):
         mock_client = MagicMock()

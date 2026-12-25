@@ -175,13 +175,21 @@ def run_backtest(version_id: str, request: Request, payload: dict = Depends(_jso
     if not symbol or not timeframe or not isinstance(bars, list):
         raise HTTPException(422, detail="invalid_input")
     try:
-        data_verified = parse_strict_bool(
+        # Still reject malformed boolean values (e.g. "false") rather than coercing.
+        parse_strict_bool(
             payload.get("data_verified"),
             default=False,
             field="invalid_input",
         )
-    except LabError as exc:
-        raise HTTPException(422, detail=exc.code) from None
+        req_min_trades = int(payload.get("min_trades", 1))
+        req_min_coverage = float(payload.get("min_coverage_ratio", 0.80))
+    except (LabError, TypeError, ValueError):
+        raise HTTPException(422, detail="invalid_input") from None
+    if req_min_trades < 1 or not (0.80 <= req_min_coverage <= 1.0):
+        raise HTTPException(422, detail="invalid_input")
+
+    # Caller-supplied HTTP bar payloads can NEVER self-attest data_verified=True
+    # or run_kind='verified_validation'. Only server-side provider runs can.
     return _call(
         strategies.run_backtest,
         version_id,
@@ -192,11 +200,11 @@ def run_backtest(version_id: str, request: Request, payload: dict = Depends(_jso
         indicator_signals=payload.get("indicator_signals"),
         initial_capital=float(payload.get("initial_capital", 100_000.0)),
         same_bar_policy=payload.get("same_bar_policy", "stop_first"),
-        run_kind=payload.get("run_kind"),
-        data_source=payload.get("data_source"),
-        data_verified=data_verified,
-        min_trades=int(payload.get("min_trades", 1)),
-        min_coverage_ratio=float(payload.get("min_coverage_ratio", 0.80)),
+        run_kind="external_fixture",
+        data_source="external_fixture",
+        data_verified=False,
+        min_trades=req_min_trades,
+        min_coverage_ratio=req_min_coverage,
     )
 
 

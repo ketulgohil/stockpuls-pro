@@ -52,30 +52,34 @@ def trade(db, side="BUY", position_id=None):
 
 
 def test_missing_database_remains_missing(client, tmp_path):
+    headers = {"X-API-Key": get_api_key()}
     for endpoint in ["status", "today", "portfolio", "decisions", "performance", "controls", "export"]:
-        assert client.get(ROOT + endpoint).status_code == 200
+        assert client.get(ROOT + endpoint).status_code == 401
+        assert client.get(ROOT + endpoint, headers=headers).status_code == 200
     assert not (tmp_path / "test.db").exists()
 
 
 def test_reads_and_linked_exports(client, ledger):
+    headers = {"X-API-Key": get_api_key()}
     trade(ledger, "SELL", trade(ledger))
     with sqlite3.connect(ledger.db_path) as conn:
         before = list(conn.iterdump())
         for _ in range(2):
             for endpoint in ["portfolio", "status", "controls", "decisions"]:
-                assert client.get(ROOT + endpoint).status_code == 200
-        data = client.get(ROOT + "today").json()["data"]
+                assert client.get(ROOT + endpoint, headers=headers).status_code == 200
+        data = client.get(ROOT + "today", headers=headers).json()["data"]
         assert data["summary"]["realized_pnl"] == 96
-        rows = list(csv.DictReader(client.get(ROOT + "export").text.splitlines()))
+        rows = list(csv.DictReader(client.get(ROOT + "export", headers=headers).text.splitlines()))
         assert len(rows) == 2 and all(r["fill_id"] and r["decision_id"] for r in rows)
-        perf = client.get(ROOT + "performance?symbol=TCS").json()["data"]
+        perf = client.get(ROOT + "performance?symbol=TCS", headers=headers).json()["data"]
         assert perf["trades"][0]["quantity"] == 10
         assert perf["metrics"]["gross_pnl"] == 100 and perf["metrics"]["net_pnl"] == 96
-        assert not client.get(ROOT + "performance?symbol=INFY").json()["data"]["trades"]
+        assert not client.get(ROOT + "performance?symbol=INFY", headers=headers).json()["data"]["trades"]
         assert before == list(conn.iterdump())
 
 
 def test_streaming_export_large_journal_and_ist_dates(client, ledger):
+    headers = {"X-API-Key": get_api_key()}
     trade(ledger)
     with sqlite3.connect(ledger.db_path) as conn:
         conn.executemany("""
@@ -86,14 +90,14 @@ def test_streaming_export_large_journal_and_ist_dates(client, ledger):
                     'ENTRY', 'SKIPPED', ?)
         """, ((str(i), str(i), NOW.timestamp() + 86400) for i in range(5001)))
     url = ROOT + "export?"
-    rows = csv.DictReader(client.get(url + "dataset=decisions").text.splitlines())
+    rows = csv.DictReader(client.get(url + "dataset=decisions", headers=headers).text.splitlines())
     assert len({r["decision_id"] for r in rows}) == 5002
-    journal = client.get(url + "format=json&date=2026-12-17").json()["data"]
+    journal = client.get(url + "format=json&date=2026-12-17", headers=headers).json()["data"]
     assert len(journal["decisions"]) == 5001
     assert not any(journal[k] for k in ("positions", "orders", "trades"))
-    rows = csv.DictReader(client.get(url + "dataset=all&date=2026-12-16").text.splitlines())
+    rows = csv.DictReader(client.get(url + "dataset=all&date=2026-12-16", headers=headers).text.splitlines())
     assert {r["record"] for r in rows} == {"order", "position", "fill", "decision"}
-    assert client.get(url + "date=invalid").status_code == 422
+    assert client.get(url + "date=invalid", headers=headers).status_code == 422
 
 
 @pytest.mark.parametrize("endpoint,field,column", [

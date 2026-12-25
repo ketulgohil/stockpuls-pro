@@ -80,3 +80,20 @@ def test_upstox_stream_rejects_out_of_order_and_exposes_normalized_quotes():
     assert norm["RELIANCE"]["freshness"] == "live"
     assert norm["RELIANCE"]["exchange_timestamp"] is not None
     assert norm["RELIANCE"]["received_timestamp"] is not None
+
+
+def test_upstox_stream_rejects_same_bucket_out_of_order_and_duplicate_ticks():
+    engine = UpstoxMarketEngine()
+    t1 = datetime(2026, 12, 23, 10, 2, 0, tzinfo=IST)
+    t_dup = datetime(2026, 12, 23, 10, 2, 0, tzinfo=IST)
+    t_earlier_same_bucket = datetime(2026, 12, 23, 10, 1, 0, tzinfo=IST)
+
+    engine.record_tick("TCS", 4000.0, 100, t1, cumulative_volume=100)
+    engine.record_tick("TCS", 3900.0, 500, t_dup, cumulative_volume=600)
+    engine.record_tick("TCS", 3800.0, 500, t_earlier_same_bucket, cumulative_volume=1100)
+
+    candles = engine.get_5m_candles("TCS")
+    assert len(candles) == 1
+    assert candles[0]["close"] == 4000.0
+    assert candles[0]["volume"] == 100
+    assert engine.get_latest_quotes()["TCS"]["last_price"] == 4000.0

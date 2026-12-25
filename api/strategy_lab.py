@@ -2,6 +2,7 @@
 
 import json
 from io import BytesIO
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -122,26 +123,51 @@ def trigger_source_extraction(id: str):
     return extraction
 
 
-@router.post("/sources/{id}/approve")
-def approve_source_extraction(id: str):
-    _call(Store.get, id)
+async def _optional_reason(request: Request) -> Optional[str]:
     try:
-        return approve_extraction(id, Store().path.parent)
+        raw = await request.body()
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        body = json.loads(raw)
+    except Exception:
+        raise HTTPException(400, "invalid_json") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "invalid_json")
+    reason = body.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        raise HTTPException(422, "invalid_reason")
+    return reason
+
+
+@router.post("/sources/{id}/approve")
+async def approve_source_extraction(id: str, request: Request):
+    _call(Store.get, id)
+    reason = await _optional_reason(request)
+    auth_identity = getattr(request.state, "auth_identity", None)
+    decided_by = getattr(auth_identity, "username", None) or getattr(auth_identity, "actor", None) or "operator"
+    try:
+        return approve_extraction(id, Store().path.parent, reason=reason, decided_by=decided_by)
     except FileNotFoundError:
         raise HTTPException(404, "extraction_summary_not_found") from None
-    except ValueError:
-        raise HTTPException(400, "invalid_id") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc) or "invalid_id") from None
 
 
 @router.post("/sources/{id}/reject")
-def reject_source_extraction(id: str):
+async def reject_source_extraction(id: str, request: Request):
     _call(Store.get, id)
+    reason = await _optional_reason(request)
+    auth_identity = getattr(request.state, "auth_identity", None)
+    decided_by = getattr(auth_identity, "username", None) or getattr(auth_identity, "actor", None) or "operator"
     try:
-        return reject_extraction(id, Store().path.parent)
+        return reject_extraction(id, Store().path.parent, reason=reason, decided_by=decided_by)
     except FileNotFoundError:
         raise HTTPException(404, "extraction_summary_not_found") from None
-    except ValueError:
-        raise HTTPException(400, "invalid_id") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc) or "invalid_id") from None
 
 
 @router.post("/sources/{id}/retry")

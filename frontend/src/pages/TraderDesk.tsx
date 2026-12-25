@@ -9,6 +9,10 @@ import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatFeedTime } from '@/features/feeds/FeedEntry';
 import '@/features/trading/trading.css';
 import { formatStockSymbol } from '@/lib/stockSymbol';
+import {
+  paperAutoTrialOptions,
+  summarizeTrialModes,
+} from '@/features/trading/paperAutoTrial';
 import { useAppStore } from '@/stores/useAppStore';
 
 const STEPS = [
@@ -251,6 +255,8 @@ export function TraderDesk() {
     }>('/api/paper/eligible-stocks'),
     staleTime: 30_000,
   });
+  const trialQuery = useQuery(paperAutoTrialOptions);
+  const trialSummary = summarizeTrialModes(trialQuery.data);
   const quickPicks = (eligible.data?.stocks ?? []).slice(0, 8);
   const panel = useQuery({
     queryKey: ['trader-desk', step, step === 'step-9' ? symbol : null],
@@ -325,6 +331,33 @@ export function TraderDesk() {
           </div>
         )}
       </div>
+
+      <section
+        aria-label="Operator status summary"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
+          <span>
+            Status:{' '}
+            <strong className={trialSummary.killSwitchActive ? 'text-destructive' : 'text-foreground'}>
+              {trialQuery.isError ? 'Unavailable' : trialSummary.statusLabel}
+            </strong>
+          </span>
+          <span>Paper active: <strong className="text-foreground">{trialSummary.paperActive}</strong></span>
+          <span>Shadow: <strong className="text-foreground">{trialSummary.shadow}</strong></span>
+          <span>Blocked: <strong className="text-foreground">{trialSummary.blocked}</strong></span>
+          <span>
+            Kill switch:{' '}
+            <strong className={trialSummary.killSwitchActive ? 'text-destructive' : 'text-foreground'}>
+              {trialSummary.killSwitchActive ? 'Active' : 'Clear'}
+            </strong>
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="ghost" onClick={() => navigate('/strategy-lab')}>Strategy Lab</Button>
+          <Button size="sm" variant="ghost" onClick={() => navigate('/paper-trading')}>Paper Trading</Button>
+        </div>
+      </section>
       {quickPicks.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-muted-foreground mr-1">Quick pick:</span>

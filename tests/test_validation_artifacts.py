@@ -252,3 +252,55 @@ def test_valid_disjoint_holdout_approves_and_reproduces_artifact(tmp_path):
     stored_art = get_validation_artifact(store, sv["id"], backtest_id=oos_bt["id"])
     assert stored_art["validation_artifact"]["data_hash"] == art["data_hash"]
     assert stored_art["validation_artifact"]["version_config_hash"] == approved["config_hash"]
+
+
+def test_unknown_timeframe_single_bar_and_zero_thresholds_rejected(tmp_path):
+    from core.strategy_lab.validation import analyze_bar_coverage, build_validation_artifact
+
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    bars = _bars(start, 4)
+
+    unk = analyze_bar_coverage(bars, "7m")
+    assert unk["sufficient"] is False
+    assert unk["coverage_ratio"] == 0.0
+    assert unk["reason"] == "unknown_timeframe"
+
+    one = analyze_bar_coverage(bars[:1], "1h")
+    assert one["sufficient"] is False
+    assert one["reason"] == "insufficient_bars"
+
+    with pytest.raises(LabError, match="invalid_input"):
+        build_validation_artifact(
+            version_id="v1",
+            version_config_hash="a" * 64,
+            bars=bars,
+            timeframe="1h",
+            split="out_of_sample",
+            costs={"fee_bps": 5.0, "slippage_bps": 5.0},
+            trade_count=0,
+            signal_origin="registered_engine",
+            indicator_engine="sp02_valid",
+            indicator_signals=[],
+            run_kind="verified_validation",
+            data_source="verified_feed",
+            data_verified=True,
+            min_trades=0,
+        )
+
+    with pytest.raises(LabError, match="invalid_input"):
+        build_validation_artifact(
+            version_id="v1",
+            version_config_hash="a" * 64,
+            bars=bars,
+            timeframe="1h",
+            split="out_of_sample",
+            costs={"fee_bps": 5.0, "slippage_bps": 5.0},
+            trade_count=2,
+            signal_origin="registered_engine",
+            indicator_engine="sp02_valid",
+            indicator_signals=[],
+            run_kind="verified_validation",
+            data_source="verified_feed",
+            data_verified=True,
+            min_coverage_ratio=0.01,
+        )

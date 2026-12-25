@@ -1,0 +1,170 @@
+"""Regression tests for SP-01 fill-time eligibility, artifact re-verification, and hash drift."""
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core.intraday.paper_trial import PaperTrialDesk
+from core.strategy_lab import Store
+from core.strategy_lab.eligibility import evaluate_trial_strategy_eligibility
+from core.strategy_lab.indicators import create_indicator, create_version
+from core.strategy_lab.paper import create_account, execute_paper_order
+from core.strategy_lab.strategies import (
+    approve_strategy_version,
+    create_strategy,
+    create_strategy_version,
+    deprecate_strategy_version,
+    run_backtest,
+)
+from core.strategy_lab.validation import register_indicator_engine
+
+
+def _utc(offset_seconds=0):
+    return datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc) + timedelta(seconds=offset_seconds)
+
+
+def _approved_fixture(tmp_path, slug="elig_s"):
+    store = Store(tmp_path / f"lab_{slug}")
+    engine_name = f"elig_engine_{slug}"
+    register_indicator_engine(
+        engine_name,
+        lambda b, _p: {
+            "signals": [
+                {
+                    "bar_time": b[0]["time"],
+                    "confirmed_at": b[0]["time"],
+                    "direction": "bullish",
+                    "signal_kind": "break",
+                }
+            ]
+        },
+    )
+    create_indicator(store, slug=engine_name, name=engine_name, fidelity="exact", status="verified")
+    iv = create_version(
+        store,
+        engine_name,
+        parameters={},
+        formula_spec={"engine": engine_name},
+        fidelity="exact",
+        status="verified",
+        open_questions=[],
+    )
+    create_strategy(store, slug=slug, name=f"Strat {slug}")
+    sv = create_strategy_version(store, slug, indicator_version_id=iv["id"])
+    bars = [
+        {
+            "time": _utc(-3600 * (3 - i)).isoformat(),
+            "open": 100,
+            "high": 103 if i >= 2 else 101,
+            "low": 99,
+            "close": 101,
+            "volume": 10,
+        }
+        for i in range(4)
+    ]
+    bt = run_backtest(
+        store,
+        sv["id"],
+        "BTCUSD",
+        "1h",
+        bars,
+        split="out_of_sample",
+        data_verified=True,
+        data_source="verified_feed",
+    )
+    approved = approve_strategy_version(store, sv["id"], approved_by="ops")
+    create_account(store, slug="acct", name="Acct", execution_enabled=True)
+    return store, approved, bt
+
+
+def test_fill_time_rejects_deleted_artifact_and_tampered_fixture(tmp_path):
+    store, approved, bt = _approved_fixture(tmp_path, slug="art_tamper")
+    now = _utc()
+
+    # 1. Tamper persisted backtest artifact to external_fixture -> fill blocked!
+    with sqlite3.connect(str(store.path)) as db:
+        cfg = json.loads(db.execute("SELECT config FROM strategy_backtests WHERE id=?", (bt["id"],)).fetchone()[0])
+        cfg["validation_artifact"]["run_kind"] = "external_fixture"
+        db.execute("UPDATE strategy_backtests SET config=? WHERE id=?", (json.dumps(cfg), bt["id"]))
+
+    r1 = execute_paper_order(
+        store, "acct", execution_key="t1", symbol="BTCUSD", side="buy",
+        qty=1, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="sig-1",
+        strategy_version_id=approved["id"], expected_config_hash=approved["config_hash"], now=now,
+    )
+    assert r1["status"] == "rejected"
+    assert r1["reject_reason"] == "external_fixture_not_eligible"
+
+    # 2. Delete backtest artifact entirely -> fill blocked!
+    with sqlite3.connect(str(store.path)) as db:
+        db.execute("DELETE FROM strategy_backtests WHERE id=?", (bt["id"],))
+
+    r2 = execute_paper_order(
+        store, "acct", execution_key="t2", symbol="BTCUSD", side="buy",
+        qty=1, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="sig-2",
+        strategy_version_id=approved["id"], expected_config_hash=approved["config_hash"], now=now,
+    )
+    assert r2["status"] == "rejected"
+    assert r2["reject_reason"] == "backtest_required"
+
+
+def test_fill_time_rejects_mutated_config_and_revocation(tmp_path):
+    store, approved, _bt = _approved_fixture(tmp_path, slug="mut_revoke")
+    now = _utc()
+
+    # Mutate strategy_versions exits directly in SQLite (without updating hash)
+    with sqlite3.connect(str(store.path)) as db:
+        db.execute(
+            "UPDATE strategy_versions SET exits=? WHERE id=?",
+            (json.dumps({"stop_loss_pct": 9.9, "take_profit_pct": 2.0, "trailing_stop_pct": None, "max_hold_bars": 20}), approved["id"]),
+        )
+
+    r1 = execute_paper_order(
+        store, "acct", execution_key="m1", symbol="BTCUSD", side="buy",
+        qty=1, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="sig-m1",
+        strategy_version_id=approved["id"], now=now,
+    )
+    assert r1["status"] == "rejected"
+    assert r1["reject_reason"] == "validation_version_mismatch"
+
+    # Explicit revocation blocks fills
+    deprecate_strategy_version(store, approved["id"], reason="Revoked by operator")
+    r2 = execute_paper_order(
+        store, "acct", execution_key="m2", symbol="BTCUSD", side="buy",
+        qty=1, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="sig-m2",
+        strategy_version_id=approved["id"], now=now,
+    )
+    assert r2["status"] == "rejected"
+    assert r2["reject_reason"] == "approval_deprecated"
+
+
+def test_non_shadow_trial_strategy_cannot_inherit_old_approval_after_hash_drift():
+    elig = evaluate_trial_strategy_eligibility(
+        "vwap_ema_trend",
+        requested_mode="live",
+        config={"min_alignment_score": 60},
+        approved_config_hash="0" * 64,
+        verified=True,
+        approved=True,
+        deprecated=False,
+    )
+    assert elig["paper_execution_allowed"] is False
+    assert elig["effective_mode"] == "shadow"
+    assert "config_hash_mismatch" in elig["reasons"]
+
+
+def test_trial_edit_never_inherits_prior_approval(tmp_path):
+    desk = PaperTrialDesk(tmp_path / "inherit_trial.json")
+    desk.approve_trial_strategy("vwap_ema_trend", approved_by="ops", verified=True)
+    desk.set_strategy_modes({"vwap_ema_trend": "live"})
+    assert desk.strategy_mode("vwap_ema_trend") == "live"
+
+    edited = desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 90})
+    assert edited["status"] == "draft"
+    assert desk.strategy_mode("vwap_ema_trend") == "shadow"

@@ -301,12 +301,29 @@ def evaluate_strategy_execution_eligibility(
             "config_hash": config_hash,
         }
 
+    # Re-verify current persisted validation artifact at execution/fill time
+    # so post-approval tampering, deletion, or fixture substitution blocks fills.
+    from .validation import evaluate_validation_evidence
+
+    try:
+        evidence = evaluate_validation_evidence(db, sv_dict, config_hash)
+    except LabError as exc:
+        return {
+            "research_approved": False,
+            "shadow_eligible": True,
+            "paper_execution_allowed": False,
+            "reject_reason": exc.code,
+            "config_hash": config_hash,
+        }
+
     return {
         "research_approved": True,
         "shadow_eligible": True,
         "paper_execution_allowed": True,
         "reject_reason": None,
         "config_hash": config_hash,
+        "validation_backtest_id": evidence["backtest_id"],
+        "data_hash": evidence["data_hash"],
     }
 
 
@@ -339,8 +356,11 @@ def evaluate_trial_strategy_eligibility(
             reasons.append("indicator_not_verified")
         if not approved:
             reasons.append("approval_required")
-        if approved_config_hash is not None and config_hash != approved_config_hash:
-            reasons.append("config_hash_mismatch")
+
+    # Enforce config hash integrity for ALL strategies with an approval hash,
+    # ensuring edited/tampered configs never inherit authority from older versions.
+    if approved_config_hash is not None and config_hash != approved_config_hash:
+        reasons.append("config_hash_mismatch")
 
     paper_execution_allowed = len(reasons) == 0
     if requested_mode == "live" and paper_execution_allowed:

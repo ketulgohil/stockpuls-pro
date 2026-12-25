@@ -110,3 +110,45 @@ def test_equity_curve_uses_actual_dates_and_separates_cash_flows():
     assert by_date["2026-12-12"]["realized_pnl"] == 190.0
     assert by_date["2026-12-13"]["cash_flow"] == -10_000.0
     assert by_date["2026-12-15"]["value"] == 140_190.0
+
+
+def test_add_order_idempotent_handles_concurrent_integrity_error():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from sqlalchemy.exc import IntegrityError
+
+    existing_order = _order("CASH", "DEPOSIT", 1000.0, 1.0, date(2026, 12, 20), order_id="dup-key")
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    # First get returns None (simulating race window), commit raises IntegrityError,
+    # re-fetch after rollback returns the winning row.
+    session.get = AsyncMock(side_effect=[None, existing_order])
+    session.add = MagicMock()
+    session.commit = AsyncMock(side_effect=IntegrityError("dup", {}, Exception("unique")))
+    session.rollback = AsyncMock()
+
+    repo = PaperTradingRepo(session=session)
+    order, created = asyncio.run(
+        repo.add_order_idempotent("dup-key", "CASH", "DEPOSIT", 1000.0, 1.0, order_type="DEPOSIT")
+    )
+    assert created is False
+    assert order.id == "dup-key"
+    assert session.rollback.await_count == 1
+
+
+def test_withdraw_replay_checked_before_balance_validation(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from api import paper_trading
+
+    existing = _order("CASH", "WITHDRAWAL", 60_000.0, 1.0, date(2026, 12, 20), order_id="w-replay-1")
+    monkeypatch.setattr(paper_trading.paper_desk, "cash", 40_000.0)
+    monkeypatch.setattr(paper_trading.repo, "get_order", AsyncMock(return_value=existing))
+
+    req = paper_trading.CapitalRequest(amount=60_000.0, idempotency_key="w-replay-1")
+    res = asyncio.run(paper_trading.withdraw_capital(req, auth=True))
+    assert res["status"] == "success"
+    assert res["data"]["duplicate"] is True
+    assert res["data"]["cash"] == 40_000.0

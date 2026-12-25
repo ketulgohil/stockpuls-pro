@@ -132,3 +132,48 @@ def test_paper_ledger_rejects_future_quote_non_finite_and_aggregate_exposure(tmp
     )
     assert second["status"] == "rejected"
     assert second["reject_reason"] == "max_exposure_exceeded"
+
+    # Cross-symbol portfolio total exposure limit
+    create_account(
+        store,
+        slug="port_cap",
+        name="Portfolio Cap",
+        initial_capital=100_000.0,
+        execution_enabled=True,
+        risk_limits={"max_exposure_pct": 25.0, "max_total_exposure_pct": 30.0},
+    )
+    p1 = execute_paper_order(
+        store, "port_cap", execution_key="pc1", symbol="SYM_A", side="buy",
+        qty=200, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="s", strategy_version_id=approved["id"], now=now,
+    )
+    assert p1["status"] == "filled"
+    p2 = execute_paper_order(
+        store, "port_cap", execution_key="pc2", symbol="SYM_B", side="buy",
+        qty=150, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="s", strategy_version_id=approved["id"], now=now,
+    )
+    assert p2["status"] == "rejected"
+    assert p2["reject_reason"] == "max_total_exposure_exceeded"
+
+
+def test_validate_risk_checks_blocks_non_finite_price():
+    from core.intraday.risk_engine import validate_risk_checks
+
+    res = validate_risk_checks(
+        symbol="RELIANCE",
+        entry_price=float("nan"),
+        stop_loss=95.0,
+        target=110.0,
+        quantity=10,
+        available_cash=50_000.0,
+        initial_capital=50_000.0,
+        total_equity=50_000.0,
+        today_realized_pnl=0.0,
+        open_positions_count=0,
+        today_entries_count=0,
+        positions=[],
+        risk_config={},
+    )
+    assert res["passed"] is False
+    assert res["rejection_reason"] == "non_finite_entry_price"

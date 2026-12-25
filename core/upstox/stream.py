@@ -183,7 +183,11 @@ class UpstoxMarketEngine:
         clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
         quote_volume = volume if cumulative_volume is None else cumulative_volume
 
-        # Reject out-of-order ticks before mutating quote cache or candles
+        # Reject duplicate or out-of-order ticks (same-bucket and cross-bucket)
+        # before mutating quote cache, opening range, or candles.
+        prev_ticks = self._ticks.get(clean_sym)
+        if prev_ticks and timestamp <= prev_ticks[-1]["time"]:
+            return
         existing_candles = self._candles_5m.get(clean_sym)
         minute_bucket = (timestamp.minute // 5) * 5
         bucket_time = timestamp.replace(minute=minute_bucket, second=0, microsecond=0).isoformat()

@@ -12,6 +12,12 @@ class DeskFinding(BaseModel):
     freshness: Optional[str] = None
 
 
+class ClaimCitation(BaseModel):
+    claim: str
+    evidence_ids: List[str] = Field(default_factory=list)
+    freshness: Optional[str] = None
+
+
 class BullBearReview(BaseModel):
     bull_case: str
     bull_catalysts: List[str] = Field(default_factory=list)
@@ -20,6 +26,7 @@ class BullBearReview(BaseModel):
     invalidation_level: Optional[float] = None
     target_resistance: Optional[float] = None
     key_support: Optional[float] = None
+    levels_mode: Literal["none", "model_supplied", "mathematical_scenario"] = "none"
     consensus_bias: Literal[
         "STRONG_BULLISH", "MODERATE_BULLISH", "NEUTRAL", "MODERATE_BEARISH", "STRONG_BEARISH"
     ] = "NEUTRAL"
@@ -27,6 +34,9 @@ class BullBearReview(BaseModel):
     is_fallback: bool = False
     source: str = "model"
     evidence_ids: List[str] = Field(default_factory=list)
+    claim_citations: List[ClaimCitation] = Field(default_factory=list)
+    freshness_summary: Optional[str] = None
+    unavailable_data: List[str] = Field(default_factory=list)
     execution_authorized: bool = False
     score_calibrated: bool = False
 

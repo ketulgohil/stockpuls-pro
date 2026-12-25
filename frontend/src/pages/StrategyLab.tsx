@@ -54,6 +54,17 @@ interface ExtractionSummary {
   } | null;
   mentioned_stocks?: string[];
   uncertainties?: string[];
+  paper_execution_allowed?: boolean;
+  execution_mode?: string;
+  decision_reason?: string | null;
+  approval_history?: Array<{
+    decision: string;
+    reason?: string;
+    decided_by?: string;
+    at: string;
+    paper_execution_allowed?: boolean;
+    execution_mode?: string;
+  }>;
 }
 
 interface ExtractionStatus {
@@ -161,6 +172,7 @@ export default function StrategyLab() {
   const [locked, setLocked] = useState(false);
   const [selected, setSelected] = useState('');
   const [extractions, setExtractions] = useState<Record<string, ExtractionStatus>>({});
+  const [decisionReasons, setDecisionReasons] = useState<Record<string, string>>({});
   const [pending, setPending] = useState('Loading history…');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -284,16 +296,18 @@ export default function StrategyLab() {
   }
 
   function approveExtraction(id: string) {
-    void run('Approving and adding to setup…', async () => {
-      await api.post(`${sources}/${id}/approve`, undefined, config());
+    const reason = (decisionReasons[id] ?? '').trim();
+    void run('Approving shadow-only draft…', async () => {
+      await api.post(`${sources}/${id}/approve`, { reason: reason || undefined }, config());
       await loadExtraction(id);
-      setMessage('Approved and added to your Strategy Lab & Paper Trading setup.');
+      setMessage('Approved as shadow-only draft — paper execution remains blocked until validation and version approval.');
     });
   }
 
   function rejectExtraction(id: string) {
+    const reason = (decisionReasons[id] ?? '').trim();
     void run('Rejecting candidate…', async () => {
-      await api.post(`${sources}/${id}/reject`, undefined, config());
+      await api.post(`${sources}/${id}/reject`, { reason: reason || undefined }, config());
       await loadExtraction(id);
       setMessage('Candidate rejected — nothing was added.');
     });
@@ -498,25 +512,52 @@ export default function StrategyLab() {
                                     <p className="line-clamp-3 text-muted-foreground">{ext.summary.transcript_text}</p>
                                   </div>
                                 )}
-                                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
+                                <div className="space-y-2 border-t border-border pt-2">
+                                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                                    <span>Source SHA-256: <code>{row.sha256.slice(0, 12)}</code></span>
+                                    <span>·</span>
+                                    <span>Mode: <code>{ext.summary.execution_mode ?? 'shadow'}</code></span>
+                                    <span>·</span>
+                                    <span>Paper execution: <code>{ext.summary.paper_execution_allowed ? 'allowed' : 'blocked'}</code></span>
+                                  </div>
                                   {(!ext.summary.approval_status || ext.summary.approval_status === 'pending') ? (
-                                    <>
-                                      <Button size="sm" disabled={!!pending} onClick={() => approveExtraction(row.id)}>
-                                        Approve & Add to Setup
-                                      </Button>
-                                      <Button size="sm" variant="outline" disabled={!!pending} onClick={() => rejectExtraction(row.id)}>
-                                        Reject
-                                      </Button>
-                                      <span className="text-[11px] text-muted-foreground">Pending your approval — nothing added yet.</span>
-                                    </>
+                                    <div className="space-y-2">
+                                      <Input
+                                        name={`decision-reason-${row.id}`}
+                                        label="Decision reason"
+                                        value={decisionReasons[row.id] ?? ''}
+                                        onChange={e => setDecisionReasons(curr => ({ ...curr, [row.id]: e.target.value }))}
+                                        placeholder="Optional note for approval or rejection audit trail"
+                                        disabled={!!pending}
+                                      />
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <Button size="sm" disabled={!!pending} onClick={() => approveExtraction(row.id)}>
+                                          Approve Draft (Shadow Only)
+                                        </Button>
+                                        <Button size="sm" variant="outline" disabled={!!pending} onClick={() => rejectExtraction(row.id)}>
+                                          Reject
+                                        </Button>
+                                        <span className="text-[11px] text-muted-foreground">Pending your approval — source approval never activates paper trading.</span>
+                                      </div>
+                                    </div>
                                   ) : (
-                                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                                      ext.summary.approval_status === 'approved'
-                                        ? 'bg-success/15 text-success'
-                                        : 'bg-muted text-muted-foreground'
-                                    }`}>
-                                      {ext.summary.approval_status === 'approved' ? 'Approved & added to setup' : 'Rejected (ignored)'}
-                                    </span>
+                                    <div className="space-y-1">
+                                      <span className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                        ext.summary.approval_status === 'approved'
+                                          ? 'bg-success/15 text-success'
+                                          : 'bg-muted text-muted-foreground'
+                                      }`}>
+                                        {ext.summary.approval_status === 'approved' ? 'Approved (shadow-only draft)' : 'Rejected (ignored)'}
+                                      </span>
+                                      {ext.summary.decision_reason && (
+                                        <p className="text-[11px] text-muted-foreground">Reason: {ext.summary.decision_reason}</p>
+                                      )}
+                                      {ext.summary.approval_history && ext.summary.approval_history.length > 0 && (
+                                        <p className="text-[11px] text-muted-foreground">
+                                          Audit history: {ext.summary.approval_history.length} decision{ext.summary.approval_history.length === 1 ? '' : 's'}
+                                        </p>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
                               </div>

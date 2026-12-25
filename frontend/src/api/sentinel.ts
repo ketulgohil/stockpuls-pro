@@ -6,6 +6,19 @@ export interface SentinelFinding {
   symbol: string;
   headline: string;
   significance: string;
+  evidence_id?: string | null;
+  freshness?: string | null;
+}
+
+export interface SentinelAnalysis {
+  source?: string;
+  is_fallback?: boolean;
+  score_calibrated?: boolean;
+  levels_mode?: 'none' | 'model_supplied' | 'mathematical_scenario';
+  freshness_summary?: string | null;
+  unavailable_data?: string[];
+  claim_citations?: Array<{ claim: string; evidence_ids: string[]; freshness?: string | null }>;
+  confidence_score?: number;
 }
 
 export interface SentinelAlert {
@@ -16,6 +29,7 @@ export interface SentinelAlert {
   created_at: string;
   market_data_session?: string | null;
   findings?: SentinelFinding[];
+  analysis?: SentinelAnalysis;
 }
 
 export interface SentinelDigest {

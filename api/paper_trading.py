@@ -81,6 +81,21 @@ async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key))
 
 @router.post("/capital/withdraw")
 async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
+    # Check idempotency replay BEFORE balance validation so a retried
+    # withdrawal after cash dropped returns duplicate=True instead of 400.
+    if req.idempotency_key:
+        existing = await repo.get_order(req.idempotency_key)
+        if existing is not None:
+            summary = paper_desk.get_summary()
+            return {
+                "status": "success",
+                "data": {
+                    "cash": summary["cash"],
+                    "duplicate": True,
+                    "message": "Duplicate withdrawal ignored",
+                },
+            }
+
     if paper_desk.cash < req.amount:
         raise HTTPException(400, "Insufficient cash for withdrawal")
 

@@ -80,3 +80,26 @@ def test_paper_portfolio_upgrade_reconciles_and_downgrades_cleanly(tmp_path: Pat
         assert after_rollback == before
     finally:
         engine.dispose()
+
+
+def test_downgrade_refuses_to_drop_populated_users_table(tmp_path: Path):
+    import pytest
+
+    db_path = tmp_path / "guarded_mig.sqlite3"
+    cfg = _alembic_config(db_path)
+    command.upgrade(cfg, "head")
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (email, display_name, password_hash, role, is_active, created_at) "
+                    "VALUES ('op@example.com', 'Op', 'scrypt$00$00', 'operator', 1, '2026-12-25 00:00:00')"
+                )
+            )
+    finally:
+        engine.dispose()
+
+    with pytest.raises(RuntimeError, match="Refusing downgrade: table 'users' contains 1 row"):
+        command.downgrade(cfg, "7c2bb074d77f")

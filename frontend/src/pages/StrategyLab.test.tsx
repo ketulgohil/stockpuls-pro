@@ -240,3 +240,53 @@ it('refreshes after a permanent retry error and cleans failed evidence only afte
   expect(fetchMock.mock.calls[5][1]?.method).toBe('POST');
   expectPageAuth();
 });
+
+it('shows shadow-only approval gate with explicit decision reason and audit history', async () => {
+  const pendingExtraction = {
+    status: 'complete',
+    desktop_available: true,
+    artifacts: { 'summary.json': 120 },
+    frame_count: 6,
+    summary: {
+      labels: ['RSI'],
+      ocr_highlights: ['RSI 14'],
+      approval_status: 'pending',
+      paper_execution_allowed: false,
+      execution_mode: 'shadow',
+    },
+  };
+  const approvedExtraction = {
+    ...pendingExtraction,
+    summary: {
+      ...pendingExtraction.summary,
+      approval_status: 'approved',
+      decision_reason: 'OCR checked manually',
+      approval_history: [
+        { decision: 'approved', reason: 'OCR checked manually', decided_by: 'operator', at: '2026-12-25T04:00:00Z' },
+      ],
+    },
+  };
+
+  reply([ready]);
+  reply(ready);
+  reply(pendingExtraction);
+  reply({ ok: true });
+  reply(approvedExtraction);
+
+  render(<StrategyLab />);
+  fireEvent.click(await screen.findByRole('button', { name: `Details for ${video.label}` }));
+  expect(await screen.findByText(/source approval never activates paper trading/i)).toBeVisible();
+  expect(screen.getByText(/Paper execution:/)).toBeVisible();
+  expect(screen.getByText('blocked')).toBeVisible();
+
+  fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'OCR checked manually' } });
+  click('Approve Draft (Shadow Only)');
+
+  expect(await screen.findByText('Approved (shadow-only draft)')).toBeVisible();
+  expect(screen.getByText('Reason: OCR checked manually')).toBeVisible();
+  expect(screen.getByText('Audit history: 1 decision')).toBeVisible();
+
+  const approveCall = fetchMock.mock.calls[3];
+  expect(String(approveCall[0])).toMatch(/\/sources\/42\/approve$/);
+  expect(JSON.parse(String(approveCall[1]?.body))).toEqual({ reason: 'OCR checked manually' });
+});

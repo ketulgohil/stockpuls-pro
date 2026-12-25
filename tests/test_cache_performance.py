@@ -1,54 +1,100 @@
-"""Tests for SP-14 Redis cache ping throttling, namespace scoping, and DSN redaction."""
+"""SP-14 cache namespace isolation, global flush prohibition, bounded LRU, and async loop safety tests."""
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from __future__ import annotations
 
-from core.cache import Cache, RedisCache
+import time
+import pytest
 
-
-def test_redis_cache_does_not_ping_on_every_access():
-    mock_client = MagicMock()
-    mock_client.ping = AsyncMock(return_value=True)
-    mock_client.get = AsyncMock(return_value='{"ok": true}')
-
-    cache = RedisCache(url="redis://user:secret@localhost:6379/0", ping_interval_seconds=60.0)
-
-    async def _run():
-        with patch("core.cache.REDIS_AVAILABLE", True), patch("core.cache.redis") as mock_redis:
-            mock_redis.from_url.return_value = mock_client
-            await cache.get("k1")
-            await cache.get("k2")
-            await cache.get("k3")
-
-    asyncio.run(_run())
-    # Connected and pinged ONCE, not 3+ times!
-    assert mock_client.ping.await_count == 1
-    assert mock_client.get.await_count == 3
+from core.cache import Cache, MemoryCache, RedisCache
 
 
-def test_unified_cache_namespaces_keys_and_falls_back_cleanly():
-    cache = Cache(ttl_seconds=60, namespace="quotes")
-    cache.set("RELIANCE", {"price": 2500.0})
-    assert cache.get("RELIANCE") == {"price": 2500.0}
-    assert cache.delete("RELIANCE") is True
-    assert cache.get("RELIANCE") is None
+class _FakeRedisBackend:
+    def __init__(self):
+        self.store: dict[str, object] = {}
+        self.flushdb_called = False
+
+    async def get(self, key: str):
+        return self.store.get(key)
+
+    async def set(self, key: str, value: object, ttl=None):
+        self.store[key] = value
+        return True
+
+    async def delete(self, key: str):
+        return self.store.pop(key, None) is not None
+
+    async def clear_prefix(self, prefix: str):
+        for k in [k for k in self.store if k.startswith(prefix)]:
+            del self.store[k]
+        return True
+
+    async def clear(self):
+        self.flushdb_called = True
+        return False
+
+    async def close(self):
+        return None
 
 
-def test_redis_clear_prefix_uses_scan_not_flushdb():
-    mock_client = MagicMock()
-    mock_client.ping = AsyncMock(return_value=True)
-    mock_client.scan = AsyncMock(return_value=(0, ["quotes:RELIANCE", "quotes:TCS"]))
-    mock_client.delete = AsyncMock(return_value=2)
-    mock_client.flushdb = AsyncMock(return_value=True)
+@pytest.mark.asyncio
+async def test_redis_cache_refuses_global_flushdb():
+    rc = RedisCache(url="")
+    assert await rc.clear() is False
 
-    redis_cache = RedisCache(url="redis://localhost:6379/0")
 
-    async def _run():
-        with patch("core.cache.REDIS_AVAILABLE", True), patch("core.cache.redis") as mock_redis:
-            mock_redis.from_url.return_value = mock_client
-            await redis_cache.clear_prefix("quotes:")
+@pytest.mark.asyncio
+async def test_namespace_isolation_on_aclear_and_no_global_flush():
+    backend = _FakeRedisBackend()
+    ns_a = Cache(namespace="alpha")
+    ns_b = Cache(namespace="beta")
+    ns_a._redis = backend
+    ns_b._redis = backend
 
-    asyncio.run(_run())
-    assert mock_client.scan.await_count == 1
-    assert mock_client.delete.await_count == 1
-    assert mock_client.flushdb.await_count == 0
+    await ns_a.aset("k1", {"v": 1})
+    await ns_b.aset("k1", {"v": 2})
+
+    await ns_a.aclear()
+    assert await ns_a.aget("k1") is None
+    assert await ns_b.aget("k1") == {"v": 2}
+    assert backend.flushdb_called is False
+
+    # Un-namespaced cache must NOT call Redis flushdb
+    ns_none = Cache(namespace="")
+    ns_none._redis = backend
+    await ns_none.aset("shared", 123)
+    await ns_none.aclear()
+    assert backend.store.get("shared") == 123
+    assert backend.flushdb_called is False
+
+
+@pytest.mark.asyncio
+async def test_sync_wrappers_safe_inside_running_event_loop():
+    cache = Cache(namespace="looptest")
+    cache._redis = _FakeRedisBackend()
+    cache._use_redis = True
+
+    cache.set("x", 42)
+    assert cache.get("x") == 42
+    cache.clear()
+    assert cache.get("x") is None
+
+
+def test_memory_cache_bounded_lru_and_latency_baseline():
+    mem = MemoryCache(ttl_seconds=60, max_size=50)
+    for i in range(100):
+        mem.set(f"k{i}", i)
+    assert len(mem.cache) == 50
+    assert mem.get("k0") is None
+    assert mem.get("k99") == 99
+
+    samples = []
+    for i in range(500):
+        t0 = time.perf_counter()
+        mem.set(f"bench{i % 50}", i)
+        _ = mem.get(f"bench{i % 50}")
+        samples.append((time.perf_counter() - t0) * 1000.0)
+    samples.sort()
+    p50 = samples[len(samples) // 2]
+    p95 = samples[int(len(samples) * 0.95)]
+    assert p50 < 1.0
+    assert p95 < 5.0

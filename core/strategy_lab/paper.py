@@ -529,10 +529,19 @@ def execute_paper_order(
             has_pos = existing_pos_row is not None
             existing_symbol_exposure = float(existing_pos_row["cost_basis"]) if existing_pos_row else 0.0
             aggregate_exposure = existing_symbol_exposure + notional
+            total_open_exposure = float(
+                db.execute(
+                    "SELECT COALESCE(SUM(cost_basis), 0.0) FROM paper_positions WHERE account_id=?",
+                    (acct["id"],),
+                ).fetchone()[0]
+            )
+            max_total_pct = float(limits.get("max_total_exposure_pct", 100.0))
             if not has_pos and pos_count >= int(limits["max_open_positions"]):
                 reject_reason = "max_open_positions"
             elif aggregate_exposure > acct["initial_capital"] * (float(limits["max_exposure_pct"]) / 100.0):
                 reject_reason = "max_exposure_exceeded"
+            elif total_open_exposure + notional > acct["initial_capital"] * (max_total_pct / 100.0):
+                reject_reason = "max_total_exposure_exceeded"
             elif notional + fees > acct["cash"]:
                 reject_reason = "insufficient_cash"
             else:

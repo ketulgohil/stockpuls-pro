@@ -11,14 +11,55 @@ def ema(series: pd.Series, length: int) -> pd.Series:
     return series.ewm(span=length, adjust=False).mean()
 
 
+def _wilder(series: pd.Series, length: int) -> pd.Series:
+    """Wilder's smoothing seeded with the simple average of the first `length` finite values."""
+    values = series.to_numpy(dtype=float)
+    out = np.full(len(values), np.nan, dtype=float)
+    if length <= 0 or len(values) < length:
+        return pd.Series(out, index=series.index)
+    count = 0
+    total = 0.0
+    for i, val in enumerate(values):
+        if not np.isfinite(val):
+            continue
+        count += 1
+        if count <= length:
+            total += val
+        else:
+            total = total - total / length + val
+        if count >= length:
+            out[i] = total / length
+    return pd.Series(out, index=series.index)
+
+
 def rsi(series: pd.Series, length: int = 14) -> pd.Series:
-    delta = series.diff()
-    gain = delta.where(delta > 0, 0.0)
-    loss = -delta.where(delta < 0, 0.0)
-    avg_gain = gain.ewm(com=length - 1, min_periods=length).mean()
-    avg_loss = loss.ewm(com=length - 1, min_periods=length).mean()
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
+    """RSI using Wilder's smoothing seeded with the SMA of the first `length` gains/losses."""
+    values = series.to_numpy(dtype=float)
+    out = np.full(len(values), np.nan, dtype=float)
+    if length <= 0 or len(values) <= length:
+        return pd.Series(out, index=series.index)
+    avg_gain = 0.0
+    avg_loss = 0.0
+    for i in range(1, len(values)):
+        change = values[i] - values[i - 1]
+        if not np.isfinite(change):
+            continue
+        up = max(change, 0.0)
+        down = max(-change, 0.0)
+        if i <= length:
+            avg_gain += up / length
+            avg_loss += down / length
+        else:
+            avg_gain = (avg_gain * (length - 1) + up) / length
+            avg_loss = (avg_loss * (length - 1) + down) / length
+        if i >= length:
+            if avg_loss > 0:
+                out[i] = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+            elif avg_gain > 0:
+                out[i] = 100.0
+            else:
+                out[i] = 50.0
+    return pd.Series(out, index=series.index)
 
 
 def macd(series: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9):
@@ -30,20 +71,22 @@ def macd(series: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9):
     return macd_line, signal_line, histogram
 
 
-def bollinger_bands(series: pd.Series, length: int = 20, std: float = 2.0):
+def bollinger_bands(series: pd.Series, length: int = 20, std: float = 2.0, ddof: int = 0):
+    """Bollinger Bands using population std (ddof=0) by default for frontend chart parity."""
     middle = sma(series, length)
-    rolling_std = series.rolling(window=length).std()
+    rolling_std = series.rolling(window=length).std(ddof=ddof)
     upper = middle + (rolling_std * std)
     lower = middle - (rolling_std * std)
     return upper, middle, lower
 
 
 def atr(high: pd.Series, low: pd.Series, close: pd.Series, length: int = 14) -> pd.Series:
+    """Average True Range using Wilder's smoothing seeded with the first `length` TR values."""
     tr1 = high - low
-    tr2 = abs(high - close.shift())
-    tr3 = abs(low - close.shift())
+    tr2 = (high - close.shift()).abs()
+    tr3 = (low - close.shift()).abs()
     tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-    return tr.rolling(window=length).mean()
+    return _wilder(tr, length)
 
 
 def adx(high: pd.Series, low: pd.Series, close: pd.Series, length: int = 14):
@@ -80,8 +123,17 @@ def mfi(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series, le
     negative_flow = money_flow.where(delta < 0, 0.0)
     positive_mf = positive_flow.rolling(window=length).sum()
     negative_mf = negative_flow.rolling(window=length).sum()
-    mfi_val = 100 - (100 / (1 + positive_mf / negative_mf))
-    return mfi_val
+    out = np.full(len(close), np.nan, dtype=float)
+    pos_arr = positive_mf.to_numpy(dtype=float)
+    neg_arr = negative_mf.to_numpy(dtype=float)
+    for i in range(length, len(close)):
+        if not (np.isfinite(pos_arr[i]) and np.isfinite(neg_arr[i])):
+            continue
+        if neg_arr[i] == 0.0:
+            out[i] = 100.0 if pos_arr[i] > 0.0 else 50.0
+        else:
+            out[i] = 100.0 - (100.0 / (1.0 + pos_arr[i] / neg_arr[i]))
+    return pd.Series(out, index=close.index)
 
 
 def vwap(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series) -> pd.Series:
@@ -94,7 +146,15 @@ def vwap(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series) -
 def stoch(high: pd.Series, low: pd.Series, close: pd.Series, k: int = 14, d: int = 3):
     lowest_low = low.rolling(window=k).min()
     highest_high = high.rolling(window=k).max()
-    stoch_k = 100 * (close - lowest_low) / (highest_high - lowest_low)
+    spread = highest_high - lowest_low
+    stoch_k = pd.Series(
+        np.where(
+            spread.isna(),
+            np.nan,
+            np.where(spread == 0.0, 50.0, 100.0 * (close - lowest_low) / spread),
+        ),
+        index=close.index,
+    )
     stoch_d = stoch_k.rolling(window=d).mean()
     return stoch_k, stoch_d
 

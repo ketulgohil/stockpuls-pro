@@ -378,6 +378,7 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
     ver_id = v_res.json()["id"]
 
     bars = _bars([(100, 101, 99, 100), (100, 102, 99.5, 101), (101, 104, 100.5, 103)])
+    # HTTP backtest with caller-supplied bars MUST be marked external_fixture even if client sends data_verified=True
     bt = client.post(
         f"/api/strategy-lab/strategies/versions/{ver_id}/backtest",
         headers=headers,
@@ -392,6 +393,22 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
     )
     assert bt.status_code == 200
     assert bt.json()["metrics"]["trade_count"] == 1
+    assert bt.json()["config"]["validation_artifact"]["run_kind"] == "external_fixture"
+    assert bt.json()["config"]["validation_artifact"]["data_verified"] is False
+
+    # Attempting to approve from caller-supplied HTTP fixture run is rejected
+    ap_forged = client.post(
+        f"/api/strategy-lab/strategies/versions/{ver_id}/approve",
+        headers=headers,
+        json={"approved_by": "tester"},
+    )
+    assert ap_forged.status_code == 409
+
+    # Server-side verified provider run enables approval
+    run_backtest(
+        lab_store, ver_id, "BTCUSD", "1h", bars,
+        split="out_of_sample", data_verified=True, data_source="verified_feed",
+    )
 
     ap_bad_bool = client.post(
         f"/api/strategy-lab/strategies/versions/{ver_id}/approve",
@@ -415,17 +432,9 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
         json={"indicator_version_id": api_iv["id"], "exits": {"stop_loss_pct": 1.5, "take_profit_pct": 3.0}},
     )
     v2_id = v2_res.json()["id"]
-    client.post(
-        f"/api/strategy-lab/strategies/versions/{v2_id}/backtest",
-        headers=headers,
-        json={
-            "symbol": "BTCUSD",
-            "timeframe": "1h",
-            "split": "out_of_sample",
-            "bars": bars,
-            "data_verified": True,
-            "data_source": "verified_feed",
-        },
+    run_backtest(
+        lab_store, v2_id, "BTCUSD", "1h", bars,
+        split="out_of_sample", data_verified=True, data_source="verified_feed",
     )
     auth_app = FastAPI()
 

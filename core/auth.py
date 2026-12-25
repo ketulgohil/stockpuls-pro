@@ -262,6 +262,18 @@ async def require_principal(
     )
 
 
+async def require_operator(
+    principal: AuthPrincipal = Depends(require_principal),
+) -> AuthPrincipal:
+    """Require an operator/admin principal; reject ordinary user sessions with 403."""
+    if not principal.is_operator:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: operator privileges required.",
+        )
+    return principal
+
+
 async def optional_auth(key: Optional[str] = Depends(_extract_key)) -> bool:
     """Optional authentication: returns True only if a valid key is provided."""
     expected = get_api_key()

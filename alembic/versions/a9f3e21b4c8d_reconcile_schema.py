@@ -117,7 +117,7 @@ def upgrade() -> None:
                 sa.Column("unrealized_pnl", sa.Float(), nullable=False),
                 sa.Column("realized_pnl", sa.Float(), nullable=False),
                 sa.Column("updated_at", sa.DateTime(), nullable=False),
-                sa.PrimaryKeyConstraint("symbol", name=op.f("pk_paper_portfolio")),
+                sa.PrimaryKeyConstraint("symbol", name="pk_paper_portfolio_new"),
             )
             bind.execute(
                 sa.text(
@@ -138,6 +138,13 @@ def upgrade() -> None:
                 op.drop_index("ix_paper_portfolio_symbol", table_name="paper_portfolio")
             op.drop_table("paper_portfolio")
             op.rename_table("paper_portfolio_new", "paper_portfolio")
+            if bind.dialect.name == "postgresql":
+                bind.execute(
+                    sa.text(
+                        "ALTER TABLE paper_portfolio "
+                        "RENAME CONSTRAINT pk_paper_portfolio_new TO pk_paper_portfolio"
+                    )
+                )
 
 
 def downgrade() -> None:
@@ -145,6 +152,16 @@ def downgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
     tables = set(inspector.get_table_names())
+
+    # Refuse destructive downgrade if newly introduced tables contain data.
+    for guarded_table in ("app_state_records", "user_sessions", "users"):
+        if guarded_table in tables:
+            count = bind.execute(sa.text(f"SELECT COUNT(*) FROM {guarded_table}")).scalar() or 0
+            if int(count) > 0:
+                raise RuntimeError(
+                    f"Refusing downgrade: table {guarded_table!r} contains {count} row(s). "
+                    "Back up and explicitly clear before downgrading."
+                )
 
     if "paper_portfolio" in tables:
         pk_cols = inspector.get_pk_constraint("paper_portfolio").get("constrained_columns") or []
@@ -160,8 +177,8 @@ def downgrade() -> None:
                 sa.Column("unrealized_pnl", sa.Float(), nullable=False),
                 sa.Column("realized_pnl", sa.Float(), nullable=False),
                 sa.Column("updated_at", sa.DateTime(), nullable=False),
-                sa.PrimaryKeyConstraint("id", name=op.f("pk_paper_portfolio")),
-                sa.UniqueConstraint("symbol", name="uq_paper_portfolio_symbol"),
+                sa.PrimaryKeyConstraint("id", name="pk_paper_portfolio_old"),
+                sa.UniqueConstraint("symbol", name="uq_paper_portfolio_symbol_old"),
             )
             bind.execute(
                 sa.text(
@@ -178,6 +195,19 @@ def downgrade() -> None:
                 )
             op.drop_table("paper_portfolio")
             op.rename_table("paper_portfolio_old", "paper_portfolio")
+            if bind.dialect.name == "postgresql":
+                bind.execute(
+                    sa.text(
+                        "ALTER TABLE paper_portfolio "
+                        "RENAME CONSTRAINT pk_paper_portfolio_old TO pk_paper_portfolio"
+                    )
+                )
+                bind.execute(
+                    sa.text(
+                        "ALTER TABLE paper_portfolio "
+                        "RENAME CONSTRAINT uq_paper_portfolio_symbol_old TO uq_paper_portfolio_symbol"
+                    )
+                )
             op.create_index(op.f("ix_paper_portfolio_symbol"), "paper_portfolio", ["symbol"], unique=False)
 
     if "app_state_records" in tables:

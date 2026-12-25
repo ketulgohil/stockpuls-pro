@@ -27,14 +27,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from core.auth import AuthPrincipal, require_principal, verify_api_key
+from core.auth import AuthPrincipal, require_operator, require_principal, verify_api_key
 from core.experiment.alerts import read_alerts
 from core.experiment.ledger import ACCOUNT_ID, ExperimentLedger
 from core.experiment.session import build_session_plan
 from core.experiment.strategy import DEFAULT_STRATEGY, STRATEGY_VERSION
 from core.trader_core.calendar import IST, get_default_calendar
 
-router = APIRouter(prefix="/api/experiment", tags=["experiment"])
+router = APIRouter(
+    prefix="/api/experiment",
+    tags=["experiment"],
+    dependencies=[Depends(require_operator)],
+)
 
 
 # ---------------------------------------------------------------------------

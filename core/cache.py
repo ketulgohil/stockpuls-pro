@@ -1,6 +1,8 @@
 """Distributed cache layer with Redis backend and in-memory fallback."""
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -118,14 +120,9 @@ class RedisCache:
             return False
 
     async def clear(self) -> bool:
-        if not await self._ensure_connected():
-            return False
-        try:
-            await self._client.flushdb()
-            return True
-        except Exception as e:
-            logger.warning("Redis FLUSHDB failed: %s", e)
-            return False
+        """Refuse global FLUSHDB on shared Redis; use clear_prefix(prefix) instead."""
+        logger.warning("Refusing global Redis FLUSHDB; use clear_prefix(namespace) for isolated invalidation.")
+        return False
 
     async def close(self):
         if self._client:
@@ -134,32 +131,43 @@ class RedisCache:
 
 
 # ---------------------------------------------------------------------------
-# In-Memory Fallback Cache (original implementation)
+# In-Memory Fallback Cache (bounded LRU + TTL)
 # ---------------------------------------------------------------------------
 class MemoryCache:
-    """In-memory LRU cache with TTL - used when Redis is unavailable."""
+    """Bounded in-memory LRU cache with TTL - used when Redis is unavailable."""
 
-    def __init__(self, ttl_seconds: int = DEFAULT_TTL):
-        self.cache: dict[str, tuple[Any, float]] = {}
+    def __init__(self, ttl_seconds: int = DEFAULT_TTL, max_size: int = 10_000):
+        self.cache: OrderedDict[str, tuple[Any, float]] = OrderedDict()
         self.ttl = ttl_seconds
+        self.max_size = max(1, int(max_size))
 
     def get(self, key: str) -> Optional[Any]:
         if key in self.cache:
             value, timestamp = self.cache[key]
             if time.time() - timestamp < self.ttl:
+                self.cache.move_to_end(key)
                 return value
-            else:
-                del self.cache[key]
+            del self.cache[key]
         return None
 
     def set(self, key: str, value: Any, ttl: Optional[int] = None):
+        if key in self.cache:
+            self.cache.move_to_end(key)
         self.cache[key] = (value, time.time())
+        while len(self.cache) > self.max_size:
+            self.cache.popitem(last=False)
 
     def delete(self, key: str) -> bool:
         if key in self.cache:
             del self.cache[key]
             return True
         return False
+
+    def clear_prefix(self, prefix: str) -> int:
+        keys = [k for k in self.cache if k.startswith(prefix)]
+        for k in keys:
+            del self.cache[k]
+        return len(keys)
 
     def clear(self):
         self.cache.clear()
@@ -171,6 +179,17 @@ class MemoryCache:
             del self.cache[k]
 
 
+def _run_sync_if_no_loop(coro):
+    """Run coroutine synchronously only when no asyncio event loop is already running."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    # Close unawaited coroutine cleanly to avoid RuntimeWarning inside an active loop.
+    coro.close()
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Unified Cache Interface (sync + async)
 # ---------------------------------------------------------------------------
@@ -180,11 +199,11 @@ class Cache:
     Provides both sync (for legacy) and async (for FastAPI) interfaces.
     """
 
-    def __init__(self, ttl_seconds: int = DEFAULT_TTL, namespace: str = ""):
+    def __init__(self, ttl_seconds: int = DEFAULT_TTL, namespace: str = "", max_size: int = 10_000):
         self.ttl = ttl_seconds
         self.namespace = namespace
         self._redis = RedisCache(default_ttl=ttl_seconds)
-        self._memory = MemoryCache(ttl_seconds=ttl_seconds)
+        self._memory = MemoryCache(ttl_seconds=ttl_seconds, max_size=max_size)
         self._use_redis = False
 
     def _key(self, key: str) -> str:
@@ -194,8 +213,9 @@ class Cache:
     def get(self, key: str) -> Optional[Any]:
         if self._use_redis:
             try:
-                import asyncio
-                return asyncio.run(self._redis.get(self._key(key)))
+                res = _run_sync_if_no_loop(self._redis.get(self._key(key)))
+                if res is not None:
+                    return res
             except Exception:
                 pass
         return self._memory.get(self._key(key))
@@ -203,29 +223,30 @@ class Cache:
     def set(self, key: str, value: Any):
         if self._use_redis:
             try:
-                import asyncio
-                asyncio.run(self._redis.set(self._key(key), value, self.ttl))
+                _run_sync_if_no_loop(self._redis.set(self._key(key), value, self.ttl))
             except Exception:
                 pass
         self._memory.set(self._key(key), value)
 
     def delete(self, key: str) -> bool:
+        deleted_redis = False
         if self._use_redis:
             try:
-                import asyncio
-                return asyncio.run(self._redis.delete(self._key(key)))
+                deleted_redis = bool(_run_sync_if_no_loop(self._redis.delete(self._key(key))))
             except Exception:
                 pass
-        return self._memory.delete(self._key(key))
+        return bool(self._memory.delete(self._key(key)) or deleted_redis)
 
     def clear(self):
-        if self._use_redis:
+        if self._use_redis and self.namespace and hasattr(self._redis, "clear_prefix"):
             try:
-                import asyncio
-                asyncio.run(self._redis.clear())
+                _run_sync_if_no_loop(self._redis.clear_prefix(f"{self.namespace}:"))
             except Exception:
                 pass
-        self._memory.clear()
+        if self.namespace:
+            self._memory.clear_prefix(f"{self.namespace}:")
+        else:
+            self._memory.clear()
 
     def cleanup(self):
         self._memory.cleanup()
@@ -250,9 +271,10 @@ class Cache:
     async def aclear(self):
         if self.namespace and hasattr(self._redis, "clear_prefix"):
             await self._redis.clear_prefix(f"{self.namespace}:")
+            self._memory.clear_prefix(f"{self.namespace}:")
         else:
-            await self._redis.clear()
-        self._memory.clear()
+            logger.warning("Cache.aclear() without namespace clears local memory only; refusing global Redis flush.")
+            self._memory.clear()
 
     async def close(self):
         await self._redis.close()

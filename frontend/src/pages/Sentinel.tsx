@@ -59,17 +59,40 @@ function AlertCard({
         <Link to={`/chart?symbol=${encodeURIComponent(alert.symbol)}`}>View chart</Link>
       </Button>
     </>}>
-    {expanded && (findings.length > 0
-      ? <ul className="divide-y divide-border border-t border-border">
-        {findings.map((finding, index) => <li key={`${finding.desk}-${finding.headline}-${index}`} className="space-y-1 py-2 text-sm">
-          <div className="flex gap-2">
-            <FeedStatus>{finding.desk}</FeedStatus>
-            <span className="text-muted-foreground">{finding.significance}</span>
+    {expanded && (
+      <div className="space-y-2 border-t border-border pt-2">
+        {alert.analysis && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <FeedStatus variant={alert.analysis.is_fallback ? 'warning' : 'info'}>
+              {alert.analysis.is_fallback ? 'Fallback (rule-based)' : alert.analysis.source === 'model' ? 'AI (model)' : 'Heuristic'}
+            </FeedStatus>
+            {alert.analysis.freshness_summary && (
+              <span>Freshness: <strong>{alert.analysis.freshness_summary}</strong></span>
+            )}
+            <span>Confidence: {alert.analysis.confidence_score ?? '—'} (heuristic, uncalibrated)</span>
+            {alert.analysis.levels_mode === 'none' && (
+              <span>Price levels: suppressed</span>
+            )}
+            {alert.analysis.unavailable_data && alert.analysis.unavailable_data.length > 0 && (
+              <span>Unavailable: {alert.analysis.unavailable_data.join(', ')}</span>
+            )}
           </div>
-          <p>{finding.headline}</p>
-        </li>)}
-      </ul>
-      : <p className="text-sm text-muted-foreground">No desk findings saved for this alert.</p>)}
+        )}
+        {findings.length > 0
+          ? <ul className="divide-y divide-border border-t border-border">
+            {findings.map((finding, index) => <li key={`${finding.desk}-${finding.headline}-${index}`} className="space-y-1 py-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <FeedStatus>{finding.desk}</FeedStatus>
+                <span className="text-muted-foreground">{finding.significance}</span>
+                {finding.freshness && <span className="text-xs text-muted-foreground">· {finding.freshness}</span>}
+                {finding.evidence_id && <code className="text-[11px] text-muted-foreground">[{finding.evidence_id}]</code>}
+              </div>
+              <p>{finding.headline}</p>
+            </li>)}
+          </ul>
+          : <p className="text-sm text-muted-foreground">No desk findings saved for this alert.</p>}
+      </div>
+    )}
   </FeedEntry>;
 }
 

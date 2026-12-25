@@ -162,14 +162,25 @@ def analyze_bar_coverage(
         }
 
     step_seconds = TIMEFRAME_SECONDS.get(str(timeframe).strip().lower())
-    if step_seconds is None or bar_count == 1:
+    if step_seconds is None:
         return {
             "bar_count": bar_count,
-            "expected_bars": bar_count,
+            "expected_bars": None,
+            "coverage_ratio": 0.0,
+            "gap_count": 0,
+            "min_required_ratio": float(min_coverage_ratio),
+            "sufficient": False,
+            "reason": "unknown_timeframe",
+        }
+    if bar_count == 1:
+        return {
+            "bar_count": 1,
+            "expected_bars": 1,
             "coverage_ratio": 1.0,
             "gap_count": 0,
             "min_required_ratio": float(min_coverage_ratio),
-            "sufficient": bar_count >= 1,
+            "sufficient": False,
+            "reason": "insufficient_bars",
         }
 
     dts = [b["dt"] if isinstance(b.get("dt"), datetime) else _parse_iso(b["time"]) for b in bars]
@@ -271,6 +282,10 @@ def build_validation_artifact(
     if run_kind not in RUN_KINDS:
         raise LabError("invalid_input")
     if signal_origin not in SIGNAL_ORIGINS:
+        raise LabError("invalid_input")
+    if isinstance(min_trades, bool) or int(min_trades) < 1:
+        raise LabError("invalid_input")
+    if not (0.50 <= float(min_coverage_ratio) <= 1.0):
         raise LabError("invalid_input")
 
     data_hash = compute_data_hash(bars)

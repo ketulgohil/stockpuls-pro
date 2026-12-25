@@ -213,7 +213,7 @@ def _mark_data_quality(
 ) -> Dict[str, Any]:
     unavailable = sorted(set(missing_marks))
     return {
-        "status": "available" if not unavailable else "unavailable",
+        "status": "available" if not unavailable and not reasons else "unavailable",
         "missing_symbols": unavailable,
         "stale_symbols": sorted(set(stale_marks)),
         "missing_timestamp_symbols": sorted(set(missing_timestamp_symbols)),
@@ -240,25 +240,23 @@ def _correlation_summary(
             "pairs": [],
             "min_observations": min_observations,
         }
+    raw_counts = {
+        str(symbol): len(series) for symbol, series in returns_by_symbol.items()
+    }
+    input_issue = _correlation_input_issue(returns_by_symbol)
     pairs = compute_pairwise_correlations(returns_by_symbol, min_observations)
-    invalid_keys = any(not isinstance(symbol, str) for symbol in returns_by_symbol)
-    invalid_values = _contains_invalid_return_values(returns_by_symbol)
     return {
         "status": "available" if pairs else "unavailable",
         "reason": (
             None
             if pairs
-            else (
-                "invalid_symbol_keys"
-                if invalid_keys
-                else (
-                    "invalid_return_values"
-                    if invalid_values
-                    else "insufficient_or_unsynchronized_observations"
-                )
-            )
+            else input_issue or "insufficient_or_unsynchronized_observations"
         ),
         "pairs": pairs,
+        "observation_count": sum(
+            pair["observation_count"] for pair in pairs
+        ),
+        "raw_observation_counts": raw_counts,
         "min_observations": min_observations,
     }
 
@@ -358,19 +356,39 @@ def _synchronize_returns(
     return values
 
 
-def _contains_invalid_return_values(
+def _correlation_input_issue(
     returns_by_symbol: Mapping[str, Sequence[Any]],
-) -> bool:
+) -> Optional[str]:
+    if any(not isinstance(symbol, str) for symbol in returns_by_symbol):
+        return "invalid_symbol_keys"
     for series in returns_by_symbol.values():
-        for value in series:
-            if isinstance(value, Mapping):
-                value = value.get("return", value.get("value"))
-            try:
-                if value is None or not math.isfinite(float(value)):
-                    return True
-            except (TypeError, ValueError):
-                return True
-    return False
+        has_mappings = any(isinstance(item, Mapping) for item in series)
+        if not has_mappings:
+            values = series
+        elif not all(isinstance(item, Mapping) for item in series):
+            return "invalid_timestamped_observations"
+        else:
+            timestamps = [
+                item.get("timestamp") or item.get("at") or item.get("time")
+                for item in series
+            ]
+            if any(
+                timestamp is None
+                or item.get("return", item.get("value")) is None
+                for item, timestamp in zip(series, timestamps)
+            ):
+                return "invalid_timestamped_observations"
+            if len(set(map(str, timestamps))) != len(timestamps):
+                return "duplicate_timestamps"
+            values = [
+                item.get("return", item.get("value")) for item in series
+            ]
+        try:
+            if any(not math.isfinite(float(value)) for value in values):
+                return "invalid_return_values"
+        except (TypeError, ValueError):
+            return "invalid_return_values"
+    return None
 
 
 def compute_pairwise_correlation(

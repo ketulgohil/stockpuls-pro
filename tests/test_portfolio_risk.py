@@ -216,6 +216,78 @@ def test_non_finite_and_non_positive_marks_are_data_quality_failures():
     assert result["mark_data_quality"]["status"] == "unavailable"
 
 
+def test_timestamped_missing_values_are_unavailable_with_raw_observation_metadata():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[],
+        correlation_returns={
+            "A": [{"timestamp": "2026-01-01", "return": 1.0},
+                  {"timestamp": "2026-01-02"}],
+            "B": [{"timestamp": "2026-01-01", "return": 2.0},
+                  {"timestamp": "2026-01-02", "return": 3.0}],
+        },
+        correlation_min_observations=2,
+    )
+
+    assert result["correlation"]["status"] == "unavailable"
+    assert result["correlation"]["reason"] == "invalid_timestamped_observations"
+    assert result["correlation"]["raw_observation_counts"] == {"A": 2, "B": 2}
+    assert result["correlation"]["observation_count"] == 0
+
+
+def test_timestamped_non_finite_values_and_duplicates_are_explicitly_invalid():
+    non_finite = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[],
+        correlation_returns={
+            "A": [{"timestamp": "2026-01-01", "return": float("nan")}],
+            "B": [{"timestamp": "2026-01-01", "return": 1.0}],
+        },
+    )
+    assert non_finite["correlation"]["reason"] == "invalid_return_values"
+    assert non_finite["correlation"]["observation_count"] == 0
+
+    duplicates = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[],
+        correlation_returns={
+            "A": [
+                {"timestamp": "2026-01-01", "return": 1.0},
+                {"timestamp": "2026-01-01", "return": 2.0},
+            ],
+            "B": [
+                {"timestamp": "2026-01-01", "return": 1.0},
+                {"timestamp": "2026-01-01", "return": 2.0},
+            ],
+        },
+    )
+    assert duplicates["correlation"]["reason"] == "duplicate_timestamps"
+    assert duplicates["correlation"]["raw_observation_counts"] == {"A": 2, "B": 2}
+
+
+def test_invalid_freshness_is_unavailable_even_without_positions():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[],
+        mark_freshness_seconds=0,
+        now="not-a-date",
+    )
+
+    assert result["mark_data_quality"]["status"] == "unavailable"
+    assert result["mark_data_quality"]["reasons"] == [
+        "invalid_mark_freshness_seconds",
+        "invalid_now",
+    ]
+
+
 def test_risk_summary_endpoint_isolates_accounts(monkeypatch):
     import api.paper_trading as pt_api
 

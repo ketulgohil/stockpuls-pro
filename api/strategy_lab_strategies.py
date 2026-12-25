@@ -208,15 +208,39 @@ def run_backtest(version_id: str, request: Request, payload: dict = Depends(_jso
     )
 
 
+def _normalize_provider_bars(raw_bars: list) -> list[dict]:
+    """Normalize Upstox-style candles (`timestamp`) into Strategy Lab bars (`time`)."""
+    by_time: dict[str, dict] = {}
+    for row in raw_bars:
+        if not isinstance(row, dict):
+            continue
+        ts = row.get("time") or row.get("timestamp")
+        if not ts:
+            continue
+        time_str = str(ts)
+        by_time[time_str] = {
+            "time": time_str,
+            "open": float(row["open"]),
+            "high": float(row["high"]),
+            "low": float(row["low"]),
+            "close": float(row["close"]),
+            "volume": float(row.get("volume", 0.0) or 0.0),
+        }
+    return [by_time[k] for k in sorted(by_time)]
+
+
 @router.post("/versions/{version_id}/validate", name="run_trusted_validation")
 async def run_trusted_validation(version_id: str, request: Request, payload: dict = Depends(_json_body)):
     """Server-owned provider-backed validation workflow.
 
     Fetches authoritative historical bars from the server's configured provider
-    (never caller-supplied bars/signals), splits chronologically into disjoint
-    in-sample (70%) and out-of-sample (30%) windows, and records verified
-    validation artifacts eligible for human approval.
+    over an explicit historical date range (never caller-supplied bars/signals),
+    normalizes provider candles (`timestamp` -> `time`), splits chronologically
+    into disjoint in-sample (70%) and out-of-sample (30%) windows, and records
+    verified validation artifacts eligible for human approval.
     """
+    from datetime import date, timedelta
+
     client_ip = request.client.host if request.client else "unknown"
     rate_limiter.check(f"backtest:{client_ip}", limit=15, window_seconds=60)
 
@@ -232,23 +256,44 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
     if not provider_interval:
         raise HTTPException(422, detail="unknown_timeframe")
 
+    default_lookback_days = 90 if timeframe == "1d" else 25
+    today = date.today()
+    to_date = str(payload.get("to_date") or today.isoformat()).strip()
+    from_date = str(payload.get("from_date") or (today - timedelta(days=default_lookback_days)).isoformat()).strip()
+    try:
+        fd = date.fromisoformat(from_date)
+        td = date.fromisoformat(to_date)
+    except ValueError:
+        raise HTTPException(422, detail="invalid_date_range") from None
+    if fd >= td:
+        raise HTTPException(422, detail="invalid_date_range")
+
     provider_fn = getattr(request.app.state, "validation_bar_provider", None)
     if provider_fn is not None:
-        raw_bars = await provider_fn(symbol, provider_interval)
+        raw_bars = await provider_fn(symbol, provider_interval, from_date=from_date, to_date=to_date)
     else:
         try:
             from core.upstox.client import UpstoxClient
             client = UpstoxClient()
-            raw_bars = await client.get_candles(symbol, interval=provider_interval)
+            raw_bars = await client.get_candles(
+                symbol,
+                interval=provider_interval,
+                from_date=from_date,
+                to_date=to_date,
+            )
         except Exception as exc:
             raise HTTPException(503, detail=f"provider_unavailable: {type(exc).__name__}") from None
 
-    if not isinstance(raw_bars, list) or len(raw_bars) < 20:
+    if not isinstance(raw_bars, list):
         raise HTTPException(503, detail="insufficient_provider_bars")
 
-    split_idx = int(len(raw_bars) * 0.70)
-    in_sample_bars = raw_bars[:split_idx]
-    out_of_sample_bars = raw_bars[split_idx:]
+    bars = _normalize_provider_bars(raw_bars)
+    if len(bars) < 20:
+        raise HTTPException(503, detail="insufficient_provider_bars")
+
+    split_idx = int(len(bars) * 0.70)
+    in_sample_bars = bars[:split_idx]
+    out_of_sample_bars = bars[split_idx:]
     if not in_sample_bars or not out_of_sample_bars:
         raise HTTPException(503, detail="insufficient_provider_bars")
 
@@ -295,6 +340,8 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
     return {
         "symbol": symbol,
         "timeframe": timeframe,
+        "from_date": from_date,
+        "to_date": to_date,
         "data_source": "upstox_historical",
         "data_verified": True,
         "in_sample_backtest_id": in_sample_bt["id"],

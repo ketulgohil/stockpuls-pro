@@ -1,4 +1,5 @@
 """Paper trading database repository layer."""
+import asyncio
 import math
 from typing import Callable, List, Optional, Dict, Tuple
 from datetime import datetime, date, timedelta
@@ -8,6 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import PaperPortfolio, PaperOrder
 from db.database import async_session_factory
+
+# Process-local async lock serializing balance checks + ledger commits per account.
+_LEDGER_LOCK = asyncio.Lock()
 
 
 class IdempotencyConflictError(ValueError):
@@ -154,6 +158,105 @@ class PaperTradingRepo:
             except Exception:
                 await s.rollback()
                 raise
+
+    async def apply_capital_movement(
+        self,
+        *,
+        order_id: str,
+        side: str,
+        amount: float,
+        available_cash: float,
+        on_after_commit: Optional[Callable[[float], None]] = None,
+    ) -> Tuple[PaperOrder, bool, float]:
+        """Authoritatively commit a DEPOSIT or WITHDRAWAL in PostgreSQL.
+
+        Uses PostgreSQL as the single commit point (serialized via ``_LEDGER_LOCK``).
+        Downstream JSON snapshots are strictly derived caches updated via
+        ``on_after_commit`` so a crash between DB commit and JSON write can
+        always be reconciled from the committed ``paper_orders`` ledger.
+
+        Returns ``(order, created, new_cash_balance)``.
+        """
+        norm_side = str(side).upper()
+        if norm_side not in ("DEPOSIT", "WITHDRAWAL"):
+            raise ValueError(f"Unsupported capital movement side: {side}")
+        amt = float(amount)
+        if not math.isfinite(amt) or amt <= 0.0:
+            raise ValueError("Capital movement amount must be a finite positive number")
+
+        async with _LEDGER_LOCK:
+            async with await self.get_session() as s:
+                existing = await s.get(PaperOrder, order_id)
+                if existing is not None:
+                    if not _order_matches(
+                        existing,
+                        symbol="CASH",
+                        side=norm_side,
+                        qty=amt,
+                        price=1.0,
+                        order_type=norm_side,
+                    ):
+                        raise IdempotencyConflictError(
+                            f"Idempotency key '{order_id}' already used with different order parameters"
+                        )
+                    return existing, False, float(available_cash)
+
+                if norm_side == "WITHDRAWAL" and float(available_cash) < amt:
+                    raise ValueError("Insufficient cash for withdrawal")
+
+                order = PaperOrder(
+                    id=order_id,
+                    symbol="CASH",
+                    side=norm_side,
+                    quantity=amt,
+                    price=1.0,
+                    order_type=norm_side,
+                    fees=0.0,
+                    filled_at=datetime.utcnow(),
+                )
+                s.add(order)
+                try:
+                    await s.flush()
+                    await s.commit()
+                except IntegrityError:
+                    await s.rollback()
+                    raced = await s.get(PaperOrder, order_id)
+                    if raced is not None:
+                        if not _order_matches(
+                            raced,
+                            symbol="CASH",
+                            side=norm_side,
+                            qty=amt,
+                            price=1.0,
+                            order_type=norm_side,
+                        ):
+                            raise IdempotencyConflictError(
+                                f"Idempotency key '{order_id}' already used with different order parameters"
+                            )
+                        return raced, False, float(available_cash)
+                    raise
+                except Exception:
+                    await s.rollback()
+                    raise
+
+            delta = amt if norm_side == "DEPOSIT" else -amt
+            new_balance = float(available_cash) + delta
+            if on_after_commit is not None:
+                on_after_commit(new_balance)
+            return order, True, new_balance
+
+    @staticmethod
+    def reconcile_cash_from_orders(base_cash: float, orders: List) -> float:
+        """Compute reconciled cash balance from authoritative DEPOSIT/WITHDRAWAL ledger rows."""
+        net_delta = 0.0
+        for o in orders:
+            side = str(getattr(o, "side", "")).upper()
+            qty = float(getattr(o, "quantity", 0.0))
+            if side == "DEPOSIT":
+                net_delta += qty
+            elif side == "WITHDRAWAL":
+                net_delta -= qty
+        return float(base_cash) + net_delta
 
     async def get_orders(
         self,

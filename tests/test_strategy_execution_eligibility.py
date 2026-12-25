@@ -201,3 +201,36 @@ def test_all_automated_strategies_require_approval_and_exits_remain_allowed():
     assert exit_ok["paper_execution_allowed"] is True
     assert exit_ok["risk_reducing_exit"] is True
     assert exit_ok["reasons"] == []
+
+
+def test_operator_endpoint_approves_and_activates_builtin_strategy(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.paper_trading as pt_api
+
+    desk = PaperTrialDesk(tmp_path / "op_approve_trial.json")
+    monkeypatch.setattr(pt_api, "trial_desk", desk)
+
+    app = FastAPI()
+    app.include_router(pt_api.router)
+    app.dependency_overrides[pt_api.require_operator] = lambda: True
+    client = TestClient(app)
+
+    # Approve and activate built-in strategy without editing stored state
+    resp = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/approve",
+        json={"verified": True, "approved_by": "ops", "activate_live": True},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["approval"]["status"] == "approved"
+    assert body["approval"]["verified"] is True
+    assert body["mode"] == "live"
+
+    # Unverified built-in strategy cannot be activated for live paper execution
+    resp_unverified = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/approve",
+        json={"verified": False, "approved_by": "ops", "activate_live": True},
+    )
+    assert resp_unverified.status_code == 400
+    assert "indicator_not_verified" in resp_unverified.json()["detail"]

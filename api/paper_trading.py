@@ -1,5 +1,5 @@
 """Paper trading API endpoints."""
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List
 from datetime import datetime, timedelta
@@ -14,7 +14,7 @@ from api.market import market_sessions
 from core.paper_trading_repo import IdempotencyConflictError, PaperTradingRepo
 from core.paper_trading_analytics import calculate_performance_metrics
 from core.paper_backtest_compare import compare_paper_vs_backtest
-from core.auth import verify_api_key
+from core.auth import require_operator, verify_api_key
 from core.intraday.backtest import IntradayBacktester
 from core.upstox.client import UpstoxClient
 from core.upstox.stream import upstox_engine
@@ -48,47 +48,34 @@ async def get_capital(auth: bool = Depends(verify_api_key)):
     }
 
 
-def _persist_cash_delta(delta: float, prev_cash: float, prev_initial: float) -> None:
-    paper_desk.cash = prev_cash + delta
-    paper_desk.initial_capital = prev_initial + delta
-    paper_desk._save_state()
-
-
-def _restore_cash_state(prev_cash: float, prev_initial: float, wrote_json: bool) -> None:
-    paper_desk.cash = prev_cash
-    paper_desk.initial_capital = prev_initial
-    if wrote_json:
-        try:
-            paper_desk._save_state()
-        except Exception:
-            pass
-
-
 @router.post("/capital/add")
 async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
-    prev_cash = paper_desk.cash
-    prev_initial = paper_desk.initial_capital
     order_id = req.idempotency_key or f"DEP_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
-    state_written = False
 
-    def _before_commit() -> None:
-        nonlocal state_written
-        _persist_cash_delta(req.amount, prev_cash, prev_initial)
-        state_written = True
+    def _sync_snapshot(new_cash: float) -> None:
+        # Derived JSON snapshot written after authoritative DB commit.
+        # If this fails or crashes, PostgreSQL holds the committed event and
+        # cash can be reconciled via PaperTradingRepo.reconcile_cash_from_orders().
+        prev_cash = paper_desk.cash
+        prev_initial = paper_desk.initial_capital
+        try:
+            paper_desk.cash = new_cash
+            paper_desk.initial_capital = prev_initial + req.amount
+            paper_desk._save_state()
+        except Exception:
+            paper_desk.cash = prev_cash
+            paper_desk.initial_capital = prev_initial
 
     try:
-        _order, created = await repo.add_order_idempotent(
+        _order, created, _new_cash = await repo.apply_capital_movement(
             order_id=order_id,
-            symbol="CASH", side="DEPOSIT", qty=req.amount, price=1.0,
-            order_type="DEPOSIT",
-            on_before_commit=_before_commit,
+            side="DEPOSIT",
+            amount=req.amount,
+            available_cash=paper_desk.cash,
+            on_after_commit=_sync_snapshot,
         )
     except IdempotencyConflictError as exc:
-        _restore_cash_state(prev_cash, prev_initial, state_written)
         raise HTTPException(409, str(exc)) from None
-    except Exception:
-        _restore_cash_state(prev_cash, prev_initial, state_written)
-        raise
 
     summary = paper_desk.get_summary()
     return {
@@ -103,9 +90,9 @@ async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key))
 
 @router.post("/capital/withdraw")
 async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
-    # Check idempotency replay (and parameter match) BEFORE balance validation so a retried
-    # withdrawal after cash dropped returns duplicate=True instead of 400, while a reused
-    # key with different parameters returns 409 Conflict.
+    order_id = req.idempotency_key or f"WDR_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+
+    # Fast-path idempotency replay (and parameter match) BEFORE balance validation.
     if req.idempotency_key:
         existing = await repo.get_order(req.idempotency_key)
         if existing is not None:
@@ -129,32 +116,29 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
                 },
             }
 
-    if paper_desk.cash < req.amount:
-        raise HTTPException(400, "Insufficient cash for withdrawal")
-
-    prev_cash = paper_desk.cash
-    prev_initial = paper_desk.initial_capital
-    order_id = req.idempotency_key or f"WDR_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
-    state_written = False
-
-    def _before_commit() -> None:
-        nonlocal state_written
-        _persist_cash_delta(-req.amount, prev_cash, prev_initial)
-        state_written = True
+    def _sync_snapshot(new_cash: float) -> None:
+        prev_cash = paper_desk.cash
+        prev_initial = paper_desk.initial_capital
+        try:
+            paper_desk.cash = new_cash
+            paper_desk.initial_capital = prev_initial - req.amount
+            paper_desk._save_state()
+        except Exception:
+            paper_desk.cash = prev_cash
+            paper_desk.initial_capital = prev_initial
 
     try:
-        _order, created = await repo.add_order_idempotent(
+        _order, created, _new_cash = await repo.apply_capital_movement(
             order_id=order_id,
-            symbol="CASH", side="WITHDRAWAL", qty=req.amount, price=1.0,
-            order_type="WITHDRAWAL",
-            on_before_commit=_before_commit,
+            side="WITHDRAWAL",
+            amount=req.amount,
+            available_cash=paper_desk.cash,
+            on_after_commit=_sync_snapshot,
         )
     except IdempotencyConflictError as exc:
-        _restore_cash_state(prev_cash, prev_initial, state_written)
         raise HTTPException(409, str(exc)) from None
-    except Exception:
-        _restore_cash_state(prev_cash, prev_initial, state_written)
-        raise
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
     summary = paper_desk.get_summary()
     return {
@@ -591,13 +575,49 @@ async def get_indicator_catalog(auth: bool = Depends(verify_api_key)):
     }
 
 
+class StrategyApproveRequest(BaseModel):
+    verified: bool = Field(...)
+    approved_by: Optional[str] = None
+    activate_live: bool = False
+
+
 @router.get("/auto-trial/strategies/configs")
 async def get_strategy_configs(auth: bool = Depends(verify_api_key)):
-    """Return all configurable indicator-driven strategies and their versions."""
+    """Return all configurable indicator-driven strategies, versions, and approvals."""
     return {
         "selection_mode": trial_desk.selection_mode,
         "fixed_strategy_id": trial_desk.fixed_strategy_id,
         "strategies": trial_desk.strategy_configs,
+        "approvals": trial_desk.strategy_approvals,
+    }
+
+
+@router.post("/auto-trial/strategies/{strategy_id}/approve")
+async def approve_trial_strategy_endpoint(
+    strategy_id: str,
+    req: StrategyApproveRequest,
+    request: Request,
+    _op=Depends(require_operator),
+):
+    """Operator endpoint to explicitly approve a built-in trial strategy version."""
+    auth_identity = getattr(request.state, "auth_identity", None)
+    if type(req.verified) is not bool:
+        raise HTTPException(422, "verified must be a strict boolean")
+    try:
+        approval = trial_desk.approve_trial_strategy(
+            strategy_id,
+            approved_by=req.approved_by,
+            authenticated_identity=auth_identity,
+            verified=req.verified,
+        )
+        if req.activate_live:
+            trial_desk.set_strategy_modes({strategy_id: "live"})
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {
+        "status": "success",
+        "approval": approval,
+        "mode": trial_desk.strategy_mode(strategy_id),
     }
 
 

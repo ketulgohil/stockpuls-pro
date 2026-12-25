@@ -204,6 +204,63 @@ def test_idempotency_key_conflict_rejected_with_409(monkeypatch):
     assert exc_info.value.status_code == 409
 
 
+def test_apply_capital_movement_authoritative_db_and_reconcile():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.get = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+
+    repo = PaperTradingRepo(session=session)
+    events = []
+
+    # Insufficient balance rejected BEFORE add/flush/commit
+    with pytest.raises(ValueError, match="Insufficient cash"):
+        asyncio.run(
+            repo.apply_capital_movement(
+                order_id="w-too-big",
+                side="WITHDRAWAL",
+                amount=5000.0,
+                available_cash=1000.0,
+                on_after_commit=lambda bal: events.append(bal),
+            )
+        )
+    assert session.commit.await_count == 0
+    assert events == []
+
+    # Valid deposit commits DB first, then updates derived snapshot
+    order, created, new_bal = asyncio.run(
+        repo.apply_capital_movement(
+            order_id="d-auth-1",
+            side="DEPOSIT",
+            amount=2500.0,
+            available_cash=1000.0,
+            on_after_commit=lambda bal: events.append(bal),
+        )
+    )
+    assert created is True
+    assert order.id == "d-auth-1"
+    assert new_bal == 3500.0
+    assert session.commit.await_count == 1
+    assert events == [3500.0]
+
+    # Reconciliation heals lagging snapshot from committed paper_orders rows
+    reconciled = PaperTradingRepo.reconcile_cash_from_orders(
+        base_cash=1000.0,
+        orders=[
+            _order("CASH", "DEPOSIT", 2500.0, 1.0, date(2026, 12, 25), order_id="d-auth-1"),
+            _order("CASH", "WITHDRAWAL", 500.0, 1.0, date(2026, 12, 25), order_id="w-auth-1"),
+        ],
+    )
+    assert reconciled == 3000.0
+
+
 def test_withdraw_replay_checked_before_balance_validation(monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock

@@ -842,46 +842,44 @@ class PaperTrialDesk(PaperTradingDesk):
                 for p in self.positions
                 if p.get("status") == "OPEN"
             )
-            if is_indicator_strategy:
-                strat_cfg = self.strategy_configs[strategy]
-                slip = float(self.risk_config.get("slippage_rate", 0.0005))
-                fill_price = apply_slippage(price, side="BUY", slippage_rate=slip) if slip > 0 else price
-                sizing = calculate_position_size(
-                    available_cash=self.cash,
-                    total_capital=self.initial_capital,
-                    entry_price=fill_price,
-                    stop_loss=stop,
-                    risk_per_trade_pct=float(strat_cfg.get("risk_per_trade_pct", self.risk_config.get("risk_per_trade_pct", 1.0))),
-                    max_exposure_pct=float(self.risk_config.get("max_exposure_per_instrument_pct", 15.0)),
-                    max_utilization_pct=float(self.risk_config.get("max_capital_utilization_pct", 80.0)),
-                    current_invested=current_invested,
-                    cost_fn=lambda e, s, q: trade_costs(e, s, q, today),
-                )
-                proposed = sizing["quantity"]
-                est_costs = trade_costs(fill_price, target, max(proposed, 1), today) if proposed > 0 else 0.0
-                risk_check_result = validate_risk_checks(
-                    symbol=symbol,
-                    entry_price=fill_price,
-                    stop_loss=stop,
-                    target=target,
-                    quantity=proposed,
-                    available_cash=self.cash,
-                    initial_capital=self.initial_capital,
-                    total_equity=total_equity,
-                    today_realized_pnl=today_realized_pnl,
-                    open_positions_count=open_count,
-                    today_entries_count=len(entries),
-                    positions=self.positions,
-                    risk_config=self.risk_config,
-                    kill_switch_active=bool(self.kill_switch.get("active")),
-                    estimated_costs=est_costs,
-                )
-                if risk_check_result.get("kill_switch_triggered") and not self.kill_switch.get("active"):
-                    self.trigger_kill_switch(risk_check_result["explanation"], now=now)
-                price_to_fill = fill_price
-            else:
-                proposed = int(min(self.cash, POSITION_CAP) / price) if price > 0 else 0
-                price_to_fill = price
+            strat_cfg = self.strategy_configs.get(strategy) or {}
+            slip = float(self.risk_config.get("slippage_rate", 0.0005))
+            fill_price = apply_slippage(price, side="BUY", slippage_rate=slip) if slip > 0 else price
+            sizing = calculate_position_size(
+                available_cash=self.cash,
+                total_capital=self.initial_capital,
+                entry_price=fill_price,
+                stop_loss=stop,
+                risk_per_trade_pct=float(
+                    strat_cfg.get("risk_per_trade_pct", self.risk_config.get("risk_per_trade_pct", 1.0))
+                ),
+                max_exposure_pct=float(self.risk_config.get("max_exposure_per_instrument_pct", 15.0)),
+                max_utilization_pct=float(self.risk_config.get("max_capital_utilization_pct", 80.0)),
+                current_invested=current_invested,
+                cost_fn=lambda e, s, q: trade_costs(e, s, q, today),
+            )
+            proposed = sizing["quantity"]
+            est_costs = trade_costs(fill_price, target, max(proposed, 1), today) if proposed > 0 else 0.0
+            risk_check_result = validate_risk_checks(
+                symbol=symbol,
+                entry_price=fill_price,
+                stop_loss=stop,
+                target=target,
+                quantity=proposed,
+                available_cash=self.cash,
+                initial_capital=self.initial_capital,
+                total_equity=total_equity,
+                today_realized_pnl=today_realized_pnl,
+                open_positions_count=open_count,
+                today_entries_count=len(entries),
+                positions=self.positions,
+                risk_config=self.risk_config,
+                kill_switch_active=bool(self.kill_switch.get("active")),
+                estimated_costs=est_costs,
+            )
+            if risk_check_result.get("kill_switch_triggered") and not self.kill_switch.get("active"):
+                self.trigger_kill_switch(risk_check_result["explanation"], now=now)
+            price_to_fill = fill_price
 
             mode = self.strategy_mode(strategy)
             result, reason, approved = "Opened", None, proposed

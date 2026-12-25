@@ -351,3 +351,68 @@ def test_trusted_validation_endpoint_rejects_caller_supplied_bars():
     )
     assert resp.status_code == 422
     assert resp.json()["detail"] == "caller_supplied_validation_data_not_allowed"
+
+
+def test_trusted_validation_endpoint_normalizes_upstox_candles_and_passes_date_range(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.strategy_lab_strategies as strat_api
+
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_e2e_provider")
+    monkeypatch.setattr(strat_api, "Store", lambda: store)
+
+    captured = {}
+
+    async def fake_provider(symbol, interval, *, from_date, to_date):
+        captured["symbol"] = symbol
+        captured["interval"] = interval
+        captured["from_date"] = from_date
+        captured["to_date"] = to_date
+        # Upstox-shaped candles use 'timestamp' (not 'time')
+        start = datetime(2026, 12, 1, 9, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+        rows = []
+        for i in range(30):
+            ts = (start + timedelta(minutes=5 * i)).isoformat()
+            rows.append({
+                "timestamp": ts,
+                "open": 100.0 + i * 0.2,
+                "high": 103.0 + i * 0.2,
+                "low": 99.0 + i * 0.2,
+                "close": 101.0 + i * 0.2,
+                "volume": 1000.0,
+                "oi": 0,
+            })
+        # Deliberately include a duplicate and return out-of-order to verify normalization
+        rows.append(dict(rows[5]))
+        return list(reversed(rows))
+
+    app = FastAPI()
+    app.state.validation_bar_provider = fake_provider
+    app.include_router(strat_api.router)
+    app.dependency_overrides[strat_api.verify_api_key] = lambda: True
+    client = TestClient(app)
+
+    resp = client.post(
+        f"/api/strategy-lab/strategies/versions/{sv['id']}/validate",
+        json={
+            "symbol": "RELIANCE",
+            "timeframe": "5m",
+            "from_date": "2026-12-01",
+            "to_date": "2026-12-20",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert captured == {
+        "symbol": "RELIANCE",
+        "interval": "5minute",
+        "from_date": "2026-12-01",
+        "to_date": "2026-12-20",
+    }
+    assert body["data_source"] == "upstox_historical"
+    assert body["data_verified"] is True
+    assert body["from_date"] == "2026-12-01"
+    assert body["to_date"] == "2026-12-20"
+    assert body["validation_artifact"]["run_kind"] == "verified_validation"
+    assert body["validation_artifact"]["data_verified"] is True
+    assert body["validation_artifact"]["coverage"]["coverage_ratio"] == 1.0

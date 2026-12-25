@@ -422,9 +422,9 @@ def default_db_probe() -> Tuple[bool, str]:
     """Run a lightweight read-only SELECT 1 against the configured database."""
     try:
         from sqlalchemy import text
-        from db.database import engine
+        from db.database import sync_engine
 
-        with engine.connect() as conn:
+        with sync_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return True, "ok"
     except Exception as exc:

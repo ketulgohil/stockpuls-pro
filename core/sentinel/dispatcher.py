@@ -7,6 +7,61 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime
 from core.sentinel.types import SentinelAlert, MarketDigest
 
+def _short(text: str, limit: int = 140) -> str:
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        return ""
+    for ch in ("*", "_", "`", "["):
+        clean = clean.replace(ch, "")
+    return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
+
+
+def format_sentinel_telegram(alert: SentinelAlert) -> str:
+    """Format a concise, readable Telegram alert without repeating walls of text."""
+    sym = str(alert.symbol or "").upper().removesuffix(".NS").removesuffix(".BO")
+    sev = str(alert.severity or "INFO").upper()
+    icon = "🚨" if sev == "CRITICAL" else "⚡"
+
+    # Strip redundant "SYMBOL: " prefix from title if present
+    raw_title = str(alert.title or "")
+    prefix = f"{sym}:"
+    headline = raw_title[len(prefix):].strip() if raw_title.upper().startswith(prefix) else raw_title
+    headline = _short(headline, 120) or "Market alert"
+
+    bias_label = str(alert.analysis.consensus_bias or "NEUTRAL").replace("_", " ").title()
+    score = int(alert.analysis.confidence_score or 0)
+    as_of = str(alert.market_data_session or alert.data_as_of or "").strip()
+
+    lines = [
+        f"{icon} *{sym}* · {sev}",
+        headline,
+        "",
+        f"*Bias:* {bias_label} · {score}% _(heuristic)_",
+    ]
+    if as_of:
+        lines.append(f"*Data:* {as_of} session")
+
+    bull = _short(alert.analysis.bull_case, 140)
+    bear = _short(alert.analysis.bear_case, 140)
+    if bull and bull.lower() != "no bullish evidence available":
+        lines.append(f"\n🐂 *Bull:* {bull}")
+    if bear and bear.lower() != "no bearish evidence available":
+        lines.append(f"🐻 *Bear:* {bear}")
+
+    target = alert.analysis.target_resistance
+    sl = alert.analysis.invalidation_level
+    if target is not None or sl is not None:
+        parts = []
+        if target is not None:
+            parts.append(f"🎯 Target: ₹{float(target):,.2f}")
+        if sl is not None:
+            parts.append(f"🛑 SL: ₹{float(sl):,.2f}")
+        lines.append("\n" + "  |  ".join(parts))
+
+    lines.append("\n_Research only · not an order_")
+    return "\n".join(lines)
+
+
 class SentinelDispatcher:
     def __init__(self, storage_file: str = "data/sentinel_alerts.json", digest_file: str = "data/sentinel_digests.json"):
         self.storage_file = storage_file
@@ -100,24 +155,13 @@ class SentinelDispatcher:
             return
 
         try:
-            target_str = f"₹{alert.analysis.target_resistance}" if alert.analysis.target_resistance is not None else "N/A"
-            sl_str = f"₹{alert.analysis.invalidation_level}" if alert.analysis.invalidation_level is not None else "N/A"
-
-            text = f"""🚨 *StockPulse Sentinel Alert* 🚨
-*Stock:* `{alert.symbol}` ({alert.severity})
-*Title:* {alert.title}
-*Summary:* {alert.summary}
-
-🐂 *Bull Case:* {alert.analysis.bull_case}
-🐻 *Bear Case:* {alert.analysis.bear_case}
-🎯 *Target:* {target_str} | 🛑 *SL:* {sl_str}
-📊 *Confidence:* {alert.analysis.confidence_score}% ({alert.analysis.consensus_bias})
-"""
+            text = format_sentinel_telegram(alert)
             url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
             data = urllib.parse.urlencode({
                 "chat_id": chat_id,
                 "text": text,
-                "parse_mode": "Markdown"
+                "parse_mode": "Markdown",
+                "disable_web_page_preview": "true",
             }).encode("utf-8")
             req = urllib.request.Request(url, data=data)
             urllib.request.urlopen(req, timeout=5)

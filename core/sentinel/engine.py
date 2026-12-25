@@ -56,6 +56,9 @@ class SentinelEngine:
             review = GeminiSynthesizer.synthesize_alert(symbol, latest_price, all_findings)
             now = datetime.now(IST)
             market_session = str(df.index[-1])[:10] if df is not None and not df.empty else None
+            dedup_category = f"{primary_category}:{market_session or 'unknown'}"
+            if dispatcher.is_cooldown_active(symbol, dedup_category):
+                return None
 
             alert = SentinelAlert(
                 id=f"alert_{symbol}_{int(now.timestamp())}",
@@ -69,7 +72,7 @@ class SentinelEngine:
                 data_as_of=market_session or "",
                 market_data_session=market_session,
             )
-            dispatcher.record_alert_time(symbol, primary_category)
+            dispatcher.record_alert_time(symbol, dedup_category)
             return alert
         except Exception:
             return None
@@ -124,9 +127,18 @@ class SentinelEngine:
                 pass
             await asyncio.sleep(15)
 
+    def is_market_open(self, now: Optional[datetime] = None) -> bool:
+        """Return True only during active NSE trading session phases."""
+        ist_now = now or datetime.now(IST)
+        phase = get_default_calendar().get_session_phase(ist_now)
+        return phase in {"orb", "active", "pre-close"}
+
     async def _loop(self):
         while self.is_running:
             try:
+                if not self.is_market_open():
+                    await asyncio.sleep(60)
+                    continue
                 for symbol in self.tracked_symbols:
                     if not self.is_running:
                         break

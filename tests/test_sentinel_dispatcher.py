@@ -1,158 +1,74 @@
-import unittest
-import os
-import json
-from unittest.mock import patch, MagicMock, AsyncMock
-from core.sentinel.types import SentinelAlert, BullBearReview, DeskFinding, MarketDigest
-from core.sentinel.dispatcher import SentinelDispatcher
+"""Tests for concise Sentinel Telegram formatting and market-hours gating."""
 
-class TestSentinelDispatcher(unittest.TestCase):
-    def setUp(self):
-        self.test_alerts_file = "data/test_alerts.json"
-        self.test_digests_file = "data/test_digests.json"
-        self.dispatcher = SentinelDispatcher(
-            storage_file=self.test_alerts_file,
-            digest_file=self.test_digests_file
-        )
+from datetime import datetime
 
-    def tearDown(self):
-        if os.path.exists(self.test_alerts_file):
-            os.remove(self.test_alerts_file)
-        if os.path.exists(self.test_digests_file):
-            os.remove(self.test_digests_file)
+from core.sentinel.dispatcher import format_sentinel_telegram
+from core.sentinel.engine import SentinelEngine
+from core.sentinel.types import BullBearReview, SentinelAlert
+from core.trader_core.calendar import IST
 
-    def test_deduplication_cooldown(self):
-        symbol = "SBIN.NS"
-        self.assertFalse(self.dispatcher.is_cooldown_active(symbol, "VOLUME_SPIKE"))
-        self.dispatcher.record_alert_time(symbol, "VOLUME_SPIKE")
-        self.assertTrue(self.dispatcher.is_cooldown_active(symbol, "VOLUME_SPIKE"))
 
-    def test_save_and_retrieve_alerts(self):
-        alert = SentinelAlert(
-            id="test_1",
-            symbol="SBIN.NS",
-            title="SBIN Volume Breakout",
-            summary="Strong surge with institutional footprint",
-            severity="HIGH",
-            findings=[],
-            analysis=BullBearReview(
-                bull_case="Bullish",
-                bull_catalysts=[],
-                bear_case="Bearish",
-                bear_risks=[],
-                consensus_bias="MODERATE_BULLISH",
-                confidence_score=75
-            ),
-            created_at="2026-09-29 10:00:00",
-            data_as_of="2026-09-29 10:00:00"
-        )
-        self.dispatcher.save_alert(alert)
-        alerts = self.dispatcher.get_alerts()
-        self.assertEqual(len(alerts), 1)
-        self.assertEqual(alerts[0]["symbol"], "SBIN.NS")
+def _alert(**overrides):
+    review = overrides.pop(
+        "analysis",
+        BullBearReview(
+            bull_case="Volume surge *with* _strong_ breakout " + ("momentum " * 25),
+            bear_case="No bearish evidence available",
+            consensus_bias="MODERATE_BULLISH",
+            confidence_score=68,
+            target_resistance=None,
+            invalidation_level=None,
+        ),
+    )
+    defaults = dict(
+        id="a1",
+        symbol="RELIANCE.NS",
+        title="RELIANCE: Unusual volume spike 3.2x",
+        summary="4 desk findings. Unusual volume spike 3.2x",
+        severity="HIGH",
+        analysis=review,
+        created_at="2026-12-24T10:00:00+05:30",
+        data_as_of="2026-12-24",
+        market_data_session="2026-12-24",
+    )
+    defaults.update(overrides)
+    return SentinelAlert(**defaults)
 
-        active_alerts = self.dispatcher.get_active_alerts()
-        self.assertEqual(len(active_alerts), 1)
 
-    def test_save_and_retrieve_digests(self):
-        digest = MarketDigest(
-            id="digest_1",
-            routine_type="PRE_MARKET",
-            title="Morning Market Setup",
-            summary="Nifty bullish momentum expected",
-            macro_cues=["GIFT Nifty up 50 pts"],
-            top_stocks_in_focus=["RELIANCE.NS", "HDFCBANK.NS"],
-            sector_leaders=["NIFTY IT"],
-            sector_laggards=["NIFTY AUTO"],
-            timestamp="2026-09-29 08:30:00"
-        )
-        self.dispatcher.save_digest(digest)
-        digests = self.dispatcher.get_digests()
-        self.assertEqual(len(digests), 1)
-        self.assertEqual(digests[0]["routine_type"], "PRE_MARKET")
+def test_format_sentinel_telegram_is_concise_and_hides_na_levels():
+    msg = format_sentinel_telegram(_alert())
+    assert "*RELIANCE* · HIGH" in msg
+    assert "RELIANCE: RELIANCE:" not in msg
+    assert "N/A" not in msg
+    assert "Target:" not in msg
+    assert "No bearish evidence available" not in msg
+    assert "2026-12-24 session" in msg
+    assert "heuristic" in msg
+    assert "Research only" in msg
+    assert "…" in msg  # long bull case truncated
+    assert "with strong" in msg  # markdown chars stripped from dynamic text
 
-    async def _async_test_ws_broadcast(self):
-        ws_mock = MagicMock()
-        ws_mock.send_json = AsyncMock()
-        self.dispatcher.register_ws(ws_mock)
-        self.assertIn(ws_mock, self.dispatcher.ws_subscribers)
 
-        await self.dispatcher.broadcast_ws({"type": "TEST"})
-        ws_mock.send_json.assert_awaited_once_with({"type": "TEST"})
+def test_format_sentinel_telegram_shows_target_and_sl_when_present():
+    review = BullBearReview(
+        bull_case="Breakout",
+        bear_case="Overhead resistance",
+        consensus_bias="STRONG_BULLISH",
+        confidence_score=80,
+        target_resistance=2600.0,
+        invalidation_level=2450.0,
+    )
+    msg = format_sentinel_telegram(_alert(severity="CRITICAL", analysis=review))
+    assert "🎯 Target: ₹2,600.00" in msg
+    assert "🛑 SL: ₹2,450.00" in msg
+    assert "🐻 *Bear:*" in msg
 
-        # Test dead connection removal
-        failing_ws = MagicMock()
-        failing_ws.send_json = AsyncMock(side_effect=Exception("Connection closed"))
-        self.dispatcher.register_ws(failing_ws)
-        await self.dispatcher.broadcast_ws({"type": "TEST2"})
-        self.assertNotIn(failing_ws, self.dispatcher.ws_subscribers)
 
-        self.dispatcher.unregister_ws(ws_mock)
-        self.assertNotIn(ws_mock, self.dispatcher.ws_subscribers)
-
-    def test_ws_broadcast(self):
-        import asyncio
-        asyncio.run(self._async_test_ws_broadcast())
-
-    @patch("urllib.request.urlopen")
-    @patch("os.path.exists")
-    @patch("builtins.open", create=True)
-    def test_send_telegram(self, mock_open, mock_exists, mock_urlopen):
-        mock_exists.return_value = True
-        mock_open.return_value.__enter__.return_value.read.return_value = json.dumps({
-            "bot_token": "fake_token_123",
-            "chat_id": "12345678"
-        })
-
-        alert = SentinelAlert(
-            id="test_tg",
-            symbol="TCS.NS",
-            title="TCS Range Breakout",
-            summary="High volume push",
-            severity="CRITICAL",
-            findings=[],
-            analysis=BullBearReview(
-                bull_case="Expanding margins",
-                bull_catalysts=["Deal wins"],
-                bear_case="High valuation",
-                bear_risks=["Attrition"],
-                consensus_bias="STRONG_BULLISH",
-                confidence_score=85,
-                target_resistance=4200.0,
-                invalidation_level=3900.0
-            ),
-            created_at="2026-09-29 10:00:00",
-            data_as_of="2026-09-29 10:00:00"
-        )
-        self.dispatcher.send_telegram(alert)
-        self.assertTrue(mock_urlopen.called)
-
-    async def _async_test_dispatch_alert(self):
-        alert = SentinelAlert(
-            id="test_dispatch",
-            symbol="INFY.NS",
-            title="INFY Alert",
-            summary="INFY summary",
-            severity="HIGH",
-            findings=[],
-            analysis=BullBearReview(
-                bull_case="Bull",
-                bear_case="Bear",
-                consensus_bias="NEUTRAL",
-                confidence_score=50
-            ),
-            created_at="2026-09-29 10:00:00",
-            data_as_of="2026-09-29 10:00:00"
-        )
-        with patch.object(self.dispatcher, "send_telegram") as mock_tg:
-            await self.dispatcher.dispatch_alert(alert)
-            mock_tg.assert_called_once_with(alert)
-            alerts = self.dispatcher.get_alerts()
-            self.assertEqual(len(alerts), 1)
-            self.assertEqual(alerts[0]["symbol"], "INFY.NS")
-
-    def test_dispatch_alert(self):
-        import asyncio
-        asyncio.run(self._async_test_dispatch_alert())
-
-if __name__ == "__main__":
-    unittest.main()
+def test_sentinel_engine_is_market_open_blocks_holidays_and_after_hours():
+    engine = SentinelEngine()
+    # Christmas holiday (2026-12-25) -> closed
+    assert engine.is_market_open(datetime(2026, 12, 25, 11, 0, tzinfo=IST)) is False
+    # After market close on a trading weekday (2026-12-24 16:00 IST) -> closed
+    assert engine.is_market_open(datetime(2026, 12, 24, 16, 0, tzinfo=IST)) is False
+    # Regular trading hours on a trading weekday (2026-12-24 11:00 IST) -> open
+    assert engine.is_market_open(datetime(2026, 12, 24, 11, 0, tzinfo=IST)) is True

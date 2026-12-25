@@ -36,6 +36,8 @@ import { useAppStore } from '@/stores/useAppStore';
 import { NAV_ITEMS } from '@/config/navigation';
 import type { MarketIndex } from '@/api/endpoints';
 import { formatQuotePrice, MARKET_INDEX_LABELS, useLiveQuotes } from '@/api/liveQuotes';
+import { MarketStatusBadge } from './MarketStatusBadge';
+import { GlobalApiKeyButton } from './GlobalApiKeyButton';
 
 interface TopbarProps {
   sidebarCollapsed: boolean;
@@ -205,6 +207,7 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
           <h1 className="text-base md:text-lg font-semibold text-foreground truncate">
             {pageTitle}
           </h1>
+          <MarketStatusBadge />
         </div>
       </div>
 
@@ -287,6 +290,8 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
             <HelpCircle className="h-4 w-4" />
           </Button>
         </Tooltip>
+
+        <GlobalApiKeyButton />
 
         <PaperTradeNotifications />
 

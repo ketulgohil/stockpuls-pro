@@ -720,6 +720,16 @@ class PaperTrialDesk(PaperTradingDesk):
         today = now.date().isoformat()
         day_ends = [end for _, end in windows if end.date() == now.date()]
         session_end = max(day_ends, default=None)
+        session = next(((start, end) for start, end in windows if start <= now < end), None)
+        tape = self.tape
+        quotes = {}
+        if session is not None:
+            start, end = session
+            quotes = _fresh_quotes(engine.get_latest_quotes(), now, start)
+            if quotes:
+                if not tape or tape.start != start:
+                    tape = self.tape = SessionTape(start, end)
+                tape.record(quotes, now)
         for position in self.positions:
             if position["status"] != "OPEN":
                 continue
@@ -728,28 +738,23 @@ class PaperTrialDesk(PaperTradingDesk):
             entry_day = position.get("session_day") or position["created_at"][:10]
             end = session_end or quote_trade_time(position.get("session_end"))
             if entry_day < today or (entry_day == today and end and now >= end):
+                quote = quotes.get(position["symbol"])
                 self.close_position(
                     position["id"], reason="SESSION_EXIT_LAST_MARK",
-                    engine=self.tape, exit_time=now.isoformat(),
+                    engine=tape if quote and tape else None, exit_time=now.isoformat(),
                 )
-        session = next(((start, end) for start, end in windows if start <= now < end), None)
         if session is None:
             self.status = "market_closed" if self.auto_trade_enabled else "paused"
             self._record_review()
             self._save_state()
             return
         start, end = session
-        quotes = _fresh_quotes(engine.get_latest_quotes(), now, start)
         if not quotes:
             self.status = "no_fresh_quotes"
             self._record_review()
             self._save_state()
             return
 
-        if not self.tape or self.tape.start != start:
-            self.tape = SessionTape(start, end)
-        tape = self.tape
-        tape.record(quotes, now)
         if self.positions:
             self.update_mtm(quotes, exit_time=now.isoformat())
             self._manage_open_positions(tape, quotes, now)
@@ -808,7 +813,7 @@ class PaperTrialDesk(PaperTradingDesk):
             if strat_cfg:
                 exit_sig = evaluate_indicator_exits(pos, strat_cfg, snapshot, now=now)
                 if exit_sig:
-                    slip_bps = float(self.risk_config.get("slippage_bps", self.risk_config.get("slippage_rate", 0.0) * 10_000))
+                    slip_bps = self._execution_config()["slippage_bps"]
                     fill_price = calculate_fill_price(ltp, "SELL", slip_bps)
                     self.close_position(
                         pos["id"],
@@ -965,8 +970,8 @@ class PaperTrialDesk(PaperTradingDesk):
                 if p.get("status") == "OPEN"
             )
             strat_cfg = self.strategy_configs.get(strategy) or {}
-            slip = float(self.risk_config.get("slippage_rate", 0.0005))
-            fill_price = calculate_fill_price(price, "BUY", slip * 10_000)
+            slip_bps = self._execution_config()["slippage_bps"]
+            fill_price = calculate_fill_price(price, "BUY", slip_bps)
             sizing = calculate_execution_size(
                 available_cash=self.cash,
                 total_capital=self.initial_capital,
@@ -977,14 +982,14 @@ class PaperTrialDesk(PaperTradingDesk):
                     "risk_per_trade_pct": float(
                         strat_cfg.get("risk_per_trade_pct", self.risk_config.get("risk_per_trade_pct", 1.0))
                     ),
-                    "slippage_bps": slip * 10_000,
+                    "slippage_bps": slip_bps,
                 },
                 current_invested=current_invested,
             )
             proposed = sizing["quantity"]
             est_costs = calculate_transaction_costs(
-                fill_price, target, max(proposed, 1),
-                float(self.risk_config.get("fee_bps", 0.0)), slip * 10_000,
+                price, target, max(proposed, 1),
+                float(self.risk_config.get("fee_bps", 0.0)), slip_bps,
             )["total_cost"] if proposed > 0 else 0.0
             risk_check_result = validate_risk_checks(
                 symbol=symbol,
@@ -1028,8 +1033,8 @@ class PaperTrialDesk(PaperTradingDesk):
             elif (price_to_fill - stop) / price_to_fill < MIN_STOP_PCT:
                 result, reason, approved = "Stop distance too tight for intraday noise", "stop_too_tight", 0
             elif (target - price_to_fill) * proposed < MIN_TARGET_COST_MULTIPLE * calculate_transaction_costs(
-                price_to_fill, target, proposed,
-                float(self.risk_config.get("fee_bps", 0.0)), slip * 10_000,
+                price, target, proposed,
+                float(self.risk_config.get("fee_bps", 0.0)), slip_bps,
             )["total_cost"]:
                 result, reason, approved = "Expected target profit too small after costs", "reward_below_costs", 0
             else:
@@ -1136,7 +1141,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 "trades": [],
             }
 
-        slip = float(self.risk_config.get("slippage_rate", 0.0005))
+        slip_bps = self._execution_config()["slippage_bps"]
         cash = float(initial_capital)
         equity = [cash]
         trades = []
@@ -1157,6 +1162,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 low = float(bar.get("low", bar["close"]))
                 close = float(bar["close"])
                 exit_price = None
+                exit_reference = None
                 exit_reason = None
                 exit_explanation = None
 
@@ -1164,11 +1170,13 @@ class PaperTrialDesk(PaperTradingDesk):
                 open_p = float(bar.get("open", close))
                 if low <= open_pos["stop_loss"]:
                     stop_ref = min(open_p, open_pos["stop_loss"])
-                    exit_price = calculate_fill_price(stop_ref, "SELL", slip * 10_000)
+                    exit_reference = stop_ref
+                    exit_price = calculate_fill_price(stop_ref, "SELL", slip_bps)
                     exit_reason = "STOP_GAP_EXIT" if open_p < open_pos["stop_loss"] else "STOP_LOSS_HIT"
                     exit_explanation = f"Open {open_p:.2f} / Low {low:.2f} breached SL {open_pos['stop_loss']:.2f}"
                 elif high >= open_pos["target"]:
-                    exit_price = calculate_fill_price(open_pos["target"], "SELL", slip * 10_000)
+                    exit_reference = open_pos["target"]
+                    exit_price = calculate_fill_price(open_pos["target"], "SELL", slip_bps)
                     exit_reason = "TARGET_HIT"
                     exit_explanation = f"High {high:.2f} reached target {open_pos['target']:.2f}"
                 else:
@@ -1182,18 +1190,21 @@ class PaperTrialDesk(PaperTradingDesk):
                             open_pos["stop_loss"] = new_sl
                     ex = evaluate_indicator_exits(open_pos, strategy, snap, now=now_dt)
                     if ex:
-                        exit_price = calculate_fill_price(close, "SELL", slip * 10_000)
+                        exit_reference = close
+                        exit_price = calculate_fill_price(close, "SELL", slip_bps)
                         exit_reason = ex["reason"]
                         exit_explanation = ex["explanation"]
 
                 if exit_price is not None:
                     qty = open_pos["quantity"]
                     gross = (exit_price - open_pos["entry_price"]) * qty
+                    entry_reference = open_pos.get("entry_reference_price", open_pos["entry_price"])
+                    exit_reference = exit_reference or exit_price
                     costs = calculate_transaction_costs(
-                        open_pos["entry_price"], exit_price, qty,
-                        float(self.risk_config.get("fee_bps", 0.0)), slip * 10_000,
+                        entry_reference, exit_reference, qty,
+                        float(self.risk_config.get("fee_bps", 0.0)), slip_bps,
                     )["total_cost"]
-                    net = gross - costs
+                    net = (exit_reference - entry_reference) * qty - costs
                     fee_bps = float(self.risk_config.get("fee_bps", 0.0))
                     entry_fee = open_pos.get("entry_fee", 0.0)
                     exit_fee = exit_price * qty * fee_bps / 10_000.0
@@ -1201,6 +1212,7 @@ class PaperTrialDesk(PaperTradingDesk):
                     trades.append({
                         **open_pos,
                         "exit_time": bar_time,
+                        "exit_reference_price": exit_reference or exit_price,
                         "exit_price": round(exit_price, 4),
                         "exit_reason": exit_reason,
                         "exit_explanation": exit_explanation,
@@ -1222,16 +1234,16 @@ class PaperTrialDesk(PaperTradingDesk):
                     if next_session_day != session_day:
                         continue
                     raw_entry = float(next_bar.get("open", next_bar["close"]))
-                    fill_entry = calculate_fill_price(raw_entry, "BUY", slip * 10_000)
+                    fill_entry = calculate_fill_price(raw_entry, "BUY", slip_bps)
                     sizing = calculate_execution_size(
                         available_cash=cash,
                         total_capital=initial_capital,
-                        entry_price=fill_entry,
+                        entry_price=raw_entry,
                         stop_loss=ev["stop_loss"],
                         risk_config={
                             **self.risk_config,
                             "risk_per_trade_pct": float(strategy.get("risk_per_trade_pct", 1.0)),
-                            "slippage_bps": slip * 10_000,
+                            "slippage_bps": slip_bps,
                         },
                     )
                     qty = sizing["quantity"]
@@ -1247,6 +1259,7 @@ class PaperTrialDesk(PaperTradingDesk):
                             "entry_time": next_bar_time,
                             "created_at": next_bar_time,
                             "entry_price": round(fill_entry, 4),
+                            "entry_reference_price": raw_entry,
                             "entry_fee": entry_fee,
                             "stop_loss": ev["stop_loss"],
                             "target": ev["target_1"],

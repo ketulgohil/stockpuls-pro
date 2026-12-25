@@ -49,3 +49,27 @@
   present in the working tree.
 - The commit intentionally touched only the four Task 2 files; unrelated
   working-tree modifications remain uncommitted.
+
+## Round 1 fixes
+
+- Fixed session-exit ordering so exits initialize and use the current-session
+  tape/quote context, never `None` or a stale prior tape.
+- Prevented transaction-cost double counting by passing raw reference prices to
+  `calculate_transaction_costs`; already-slipped fills are no longer slipped
+  again, and simulation net P&L uses one fee/slippage calculation.
+- Unified explicit `slippage_bps` precedence across trial entry, exit, sizing,
+  and simulation paths.
+- Validated `update_mtm` execution quotes; malformed caller marks may update no
+  fill and cannot trigger a stop/target execution.
+- Added identical sizing coverage between paper auto-buy and shared policy,
+  plus regressions for stale tape, unvalidated MTM, explicit slippage override,
+  and cost accounting.
+
+### Round 1 verification
+
+- Focused round-1 tests: **6 passed**.
+- Full intraday files: **16 passed, 3 pre-existing strategy-eligibility
+  failures** (same three failures listed above).
+- `venv/bin/python -m py_compile core/intraday/paper_trading.py
+  core/intraday/paper_trial.py`: passed.
+- `git diff --check`: passed.

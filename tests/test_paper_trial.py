@@ -129,6 +129,40 @@ def test_trial_engine_fills_use_shared_slippage_and_fees(tmp_path):
     assert closed["exit_fee"] == pytest.approx(1.09945)
 
 
+def test_session_exit_does_not_use_none_or_stale_tape(tmp_path):
+    path = tmp_path / "trial.json"
+    desk = paper_trial.PaperTrialDesk(path)
+    start = datetime.now(IST) - timedelta(minutes=5)
+    end = start + timedelta(hours=1)
+    position = desk.execute_buy(
+        "TEST", 1, 90.0, 120.0, entry_price=100.0,
+        metadata={"session_day": (start.date() - timedelta(days=1)).isoformat()},
+    )
+    desk.tape = paper_trial.SessionTape(start - timedelta(days=1), end)
+    broker = Quotes()
+    broker.quote("TEST", start, 110.0)
+
+    desk.scan(broker, start, [(start, end)])
+
+    assert position["status"] == "CLOSED"
+    assert position["exit_price"] == pytest.approx(109.945)
+
+
+def test_explicit_slippage_bps_overrides_rate_in_trial_paths(tmp_path):
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    desk.set_risk_config({"slippage_rate": 0.1, "slippage_bps": 5.0})
+    assert desk._execution_config()["slippage_bps"] == pytest.approx(5.0)
+    assert paper_trial.calculate_fill_price(
+        100.0, "BUY", desk._execution_config()["slippage_bps"]
+    ) == pytest.approx(100.05)
+
+
+def test_transaction_costs_are_not_reapplied_to_already_slipped_fills():
+    raw = paper_trial.calculate_transaction_costs(100.0, 110.0, 10, 10.0, 5.0)
+    once = (raw["entry_fill_price"] + raw["exit_fill_price"]) * 10 * 10.0 / 10_000
+    assert raw["fee"] == pytest.approx(once)
+
+
 def test_new_rules_default_to_shadow_and_baselines_are_live(tmp_path):
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     modes = {row["key"]: row["mode"] for row in desk.review()["strategies"]}

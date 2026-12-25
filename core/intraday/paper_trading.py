@@ -113,6 +113,20 @@ class PaperTradingDesk:
             now = datetime.now(timezone.utc)
         return validate_quote(quote, now, 90.0)
 
+    def _validated_quote(self, symbol: str, quote: Any, execution_time: Optional[str] = None) -> Optional[dict]:
+        if not isinstance(quote, dict):
+            return None
+        candidate = dict(quote)
+        candidate.setdefault("symbol", symbol)
+        if execution_time:
+            now = datetime.fromisoformat(execution_time.replace("Z", "+00:00"))
+        else:
+            now = datetime.now(timezone.utc)
+        try:
+            return validate_quote(candidate, now, 90.0)
+        except (ExecutionPolicyError, TypeError, ValueError, OverflowError):
+            return None
+
     def sync_authoritative_account_state(
         self,
         cash: float,
@@ -275,6 +289,7 @@ class PaperTradingDesk:
                 q = engine_quotes.get(symbol) or engine_quotes.get(symbol + ".NS") or engine_quotes.get(symbol.replace(".NS", ""))
 
             ltp = None
+            execution_quote = self._validated_quote(symbol, q, exit_time) if q else None
             if q:
                 ltp = q.get("last_price") or q.get("ltp") or q.get("price") or q.get("close")
 
@@ -288,7 +303,7 @@ class PaperTradingDesk:
                 target = pos["target"]
 
                 # Check stop loss hit
-                if ltp <= stop_loss:
+                if execution_quote and ltp <= stop_loss:
                     fill = calculate_fill_price(ltp, "SELL", self._execution_config()["slippage_bps"])
                     self.close_position(pos["id"], exit_price=fill, reason="STOP_LOSS_HIT", exit_time=exit_time)
 
@@ -303,7 +318,7 @@ class PaperTradingDesk:
                     logger.warning(f"Stop loss hit for {symbol} (ID: {pos['id']}) at LTP {ltp} <= SL {stop_loss}")
 
                 # Check target hit
-                elif ltp >= target:
+                elif execution_quote and ltp >= target:
                     fill = calculate_fill_price(ltp, "SELL", self._execution_config()["slippage_bps"])
                     self.close_position(pos["id"], exit_price=fill, reason="TARGET_HIT", exit_time=exit_time)
 

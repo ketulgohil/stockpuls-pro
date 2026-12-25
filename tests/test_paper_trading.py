@@ -48,7 +48,7 @@ def test_paper_trade_lifecycle():
     assert summary_after_buy["open_positions_count"] == 1
 
     # Update MTM with unrealized profit
-    events = desk.update_mtm({"RELIANCE": {"last_price": 2550.0}})
+    events = desk.update_mtm({"RELIANCE": _valid_quote("RELIANCE", 2550.0)})
     assert len(events) == 0  # No SL or target hit
 
     summary_mtm = desk.get_summary()
@@ -56,7 +56,7 @@ def test_paper_trade_lifecycle():
     assert summary_mtm["current_value"] == 255000.0
 
     # Update MTM with target hit (> 2600.0)
-    events = desk.update_mtm({"RELIANCE": {"last_price": 2610.0}})
+    events = desk.update_mtm({"RELIANCE": _valid_quote("RELIANCE", 2610.0)})
     assert len(events) == 1
     assert events[0]["event"] == "TARGET_HIT"
     assert events[0]["position_id"] == pos["id"]
@@ -80,7 +80,7 @@ def test_stop_loss_trigger():
     )
 
     # Trigger stop loss (ltp <= 3450)
-    events = desk.update_mtm({"TCS": {"last_price": 3440.0}})
+    events = desk.update_mtm({"TCS": _valid_quote("TCS", 3440.0)})
     assert len(events) == 1
     assert events[0]["event"] == "STOP_LOSS_HIT"
     assert events[0]["position_id"] == pos["id"]
@@ -130,6 +130,18 @@ class _QuoteEngine:
         return {"RELIANCE": self.quote}
 
 
+def _valid_quote(symbol, price, now=None):
+    now = now or datetime.now(IST)
+    return {
+        "symbol": symbol,
+        "last_price": price,
+        "bid": price - 0.5,
+        "ask": price + 0.5,
+        "volume": 1000,
+        "last_trade_time": now.isoformat(),
+    }
+
+
 def test_engine_quote_is_authoritative_over_caller_price():
     now = datetime.now(IST)
     engine = _QuoteEngine({
@@ -165,3 +177,36 @@ def test_auto_buy_rejects_stale_quote():
         )
     )
     assert result is None
+
+
+def test_update_mtm_does_not_fill_from_unvalidated_caller_quote():
+    desk = PaperTradingDesk(initial_capital=100_000.0, storage_file=TEST_STORAGE)
+    pos = desk.execute_buy("RELIANCE", 10, 90.0, 110.0, entry_price=100.0)
+
+    events = desk.update_mtm({"RELIANCE": {"last_price": 120.0}})
+
+    assert events == []
+    assert pos["status"] == "OPEN"
+    assert desk.cash == 99_000.0
+
+
+def test_paper_and_trial_use_identical_shared_sizing(tmp_path):
+    from core.execution_policy import calculate_execution_size
+    import asyncio
+
+    risk = {
+        "risk_per_trade_pct": 1.0,
+        "max_exposure_per_instrument_pct": 15.0,
+        "max_capital_utilization_pct": 80.0,
+        "fee_bps": 5.0,
+        "slippage_bps": 5.0,
+    }
+    expected = calculate_execution_size(50_000.0, 50_000.0, 100.0, 90.0, risk)["quantity"]
+    desk = PaperTradingDesk(initial_capital=50_000.0, storage_file=str(tmp_path / "paper.json"))
+    desk.risk_config = risk
+    engine = _QuoteEngine(_valid_quote("RELIANCE", 100.0))
+    result = asyncio.run(desk._execute_auto_buy(
+        "RELIANCE", {"stop_loss": 90.0, "target": 110.0},
+        {"position_size_pct": 0.15}, engine.get_latest_quotes(), engine,
+    ))
+    assert result["qty"] == expected

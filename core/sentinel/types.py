@@ -8,6 +8,9 @@ class DeskFinding(BaseModel):
     metrics: Dict[str, Any] = Field(default_factory=dict)
     significance: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"] = "MEDIUM"
     timestamp: str
+    evidence_id: Optional[str] = None
+    freshness: Optional[str] = None
+
 
 class BullBearReview(BaseModel):
     bull_case: str
@@ -21,6 +24,11 @@ class BullBearReview(BaseModel):
         "STRONG_BULLISH", "MODERATE_BULLISH", "NEUTRAL", "MODERATE_BEARISH", "STRONG_BEARISH"
     ] = "NEUTRAL"
     confidence_score: int = Field(default=50, ge=0, le=100)
+    is_fallback: bool = False
+    source: str = "model"
+    evidence_ids: List[str] = Field(default_factory=list)
+    execution_authorized: bool = False
+    score_calibrated: bool = False
 
 class SentinelAlert(BaseModel):
     id: str

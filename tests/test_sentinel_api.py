@@ -55,7 +55,7 @@ class TestSentinelAPI(unittest.TestCase):
 
     def test_websocket_sentinel(self):
         initial_sub_count = len(dispatcher.ws_subscribers)
-        with self.client.websocket_connect("/ws/sentinel") as websocket:
+        with self.client.websocket_connect(f"/ws/sentinel?api_key={get_api_key()}") as websocket:
             self.assertEqual(len(dispatcher.ws_subscribers), initial_sub_count + 1)
             websocket.send_text("ping")
         self.assertEqual(len(dispatcher.ws_subscribers), initial_sub_count)

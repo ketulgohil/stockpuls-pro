@@ -8,6 +8,8 @@ identical decisions, orders and fills.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -266,6 +268,27 @@ def run_replay(
                 }
             )
         result.metrics = ledger.portfolio_metrics(account_id)
+        data_fingerprint = hashlib.sha256(
+            json.dumps(
+                [
+                    {
+                        "trading_date": d.trading_date.isoformat(),
+                        "history_symbols": sorted(d.history.keys()),
+                        "event_count": len(d.events),
+                    }
+                    for d in sorted(days, key=lambda item: item.trading_date)
+                ],
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        result.metrics["validation_evidence"] = {
+            "strategy_version": result.strategy_version,
+            "data_hash": data_fingerprint,
+            "day_count": len(days),
+            "symbols": clean_symbols,
+            "mode": mode,
+        }
         result.decisions = ledger.list_decisions(limit=10000, account_id=account_id)
         result.orders = ledger.list_orders(limit=5000, account_id=account_id)
         result.fills = ledger.list_fills(limit=5000, account_id=account_id)

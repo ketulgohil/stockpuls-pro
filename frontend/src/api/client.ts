@@ -15,19 +15,42 @@ const envSchema = z.object({
 
 let validatedEnv: z.infer<typeof envSchema> | null = null;
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function resolveLocalDevUrl(rawUrl: string): string {
+  if (typeof window === 'undefined') return rawUrl;
+  const currentHost = window.location.hostname;
+  if (!currentHost || LOOPBACK_HOSTS.has(currentHost)) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (LOOPBACK_HOSTS.has(parsed.hostname)) {
+      parsed.hostname = currentHost;
+      return parsed.toString().replace(/\/$/, '');
+    }
+  } catch {
+    // Ignore malformed URLs; validation handles defaults.
+  }
+  return rawUrl;
+}
+
 export function getEnv() {
   if (!validatedEnv) {
     const result = envSchema.safeParse(import.meta.env);
-    if (!result.success) {
-      console.error('[API] Invalid environment variables:', result.error.flatten().fieldErrors);
-      validatedEnv = envSchema.parse({
-        VITE_API_URL: 'http://localhost:8000/api',
-        VITE_WS_URL: 'ws://localhost:8000/ws',
-        VITE_APP_ENV: 'development',
-      });
-    } else {
-      validatedEnv = result.data;
-    }
+    const base = result.success
+      ? result.data
+      : (() => {
+          console.error('[API] Invalid environment variables:', result.error.flatten().fieldErrors);
+          return envSchema.parse({
+            VITE_API_URL: 'http://localhost:8000/api',
+            VITE_WS_URL: 'ws://localhost:8000/ws',
+            VITE_APP_ENV: 'development',
+          });
+        })();
+    validatedEnv = {
+      ...base,
+      VITE_API_URL: resolveLocalDevUrl(base.VITE_API_URL),
+      VITE_WS_URL: resolveLocalDevUrl(base.VITE_WS_URL),
+    };
   }
   return validatedEnv;
 }
@@ -104,18 +127,36 @@ export function addErrorInterceptor(interceptor: ErrorInterceptor) {
   errorInterceptors.push(interceptor);
 }
 
+// In-memory session token (preferred over localStorage; HttpOnly cookie is default)
+let inMemorySessionToken: string | null = null;
+
+export function setSessionToken(token: string | null): void {
+  inMemorySessionToken = token;
+}
+
+export function getSessionToken(): string | null {
+  return inMemorySessionToken;
+}
+
+export function clearSessionToken(): void {
+  inMemorySessionToken = null;
+}
+
 // Default interceptors
 addRequestInterceptor((config) => {
   const headers = new Headers(config.headers);
   headers.set('Content-Type', 'application/json');
   headers.set('Accept', 'application/json');
 
-  const token = localStorage.getItem('auth_token');
-  if (token && !config.skipAuth) {
-    headers.set('Authorization', `Bearer ${token}`);
+  if (inMemorySessionToken && !config.skipAuth) {
+    headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
   }
 
-  return { ...config, headers };
+  return {
+    ...config,
+    headers,
+    credentials: config.credentials ?? 'include',
+  };
 });
 
 addResponseInterceptor(async (response: Response) => {

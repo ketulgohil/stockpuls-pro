@@ -1,0 +1,112 @@
+"""Tests for SP-05 transactional paper ledger, fee accounting, archival resets, and equity curve."""
+
+import json
+import os
+from datetime import date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from core.intraday.paper_trading import PaperTradingDesk
+from core.paper_trading_repo import PaperTradingRepo
+
+
+def _order(symbol, side, qty, price, day, fees=0.0, order_id="o"):
+    return SimpleNamespace(
+        id=order_id,
+        symbol=symbol,
+        side=side,
+        quantity=float(qty),
+        price=float(price),
+        fees=float(fees),
+        filled_at=datetime(day.year, day.month, day.day, 10, 0, 0),
+    )
+
+
+def test_failed_save_rolls_back_and_raises(tmp_path: Path, monkeypatch):
+    storage = tmp_path / "desk.json"
+    desk = PaperTradingDesk(initial_capital=100_000.0, storage_file=str(storage))
+
+    def boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="disk full"):
+        desk.execute_buy("RELIANCE", 10, 2400.0, 2600.0, entry_price=2500.0)
+
+    # Cash and positions rolled back cleanly on failed write
+    assert desk.cash == 100_000.0
+    assert desk.positions == []
+
+
+def test_manual_custom_price_explicitly_labelled(tmp_path: Path):
+    storage = tmp_path / "manual.json"
+    desk = PaperTradingDesk(initial_capital=100_000.0, storage_file=str(storage))
+    pos = desk.execute_buy("TCS", 5, 3900.0, 4200.0, entry_price=4000.0)
+    assert pos["price_source"] == "manual_custom"
+
+
+def test_archive_and_reset_preserves_prior_state(tmp_path: Path):
+    storage = tmp_path / "desk_reset.json"
+    desk = PaperTradingDesk(initial_capital=100_000.0, storage_file=str(storage))
+    desk.execute_buy("INFY", 10, 1400.0, 1600.0, entry_price=1500.0)
+
+    archive_path = desk.archive_and_reset(200_000.0)
+    assert archive_path is not None
+    assert Path(archive_path).is_file()
+    archived = json.loads(Path(archive_path).read_text(encoding="utf-8"))
+    assert archived["cash"] == 85_000.0
+    assert len(archived["positions"]) == 1
+    assert archived["positions"][0]["symbol"] == "INFY"
+
+    assert desk.cash == 200_000.0
+    assert desk.initial_capital == 200_000.0
+    assert desk.positions == []
+
+
+def test_closed_trades_subtract_prorated_fees_on_partial_fills():
+    orders = [
+        _order("RELIANCE", "BUY", 10, 100.0, date(2026, 12, 1), fees=10.0, order_id="b1"),
+        _order("RELIANCE", "SELL", 4, 110.0, date(2026, 12, 2), fees=4.0, order_id="s1"),
+        _order("RELIANCE", "SELL", 6, 120.0, date(2026, 12, 3), fees=6.0, order_id="s2"),
+    ]
+    trades = PaperTradingRepo.reconstruct_closed_trades(orders)
+    assert len(trades) == 2
+
+    # First partial exit: gross = (110-100)*4 = 40; buy fee alloc = 4.0; sell fee = 4.0 -> net = 32.0
+    assert trades[0]["quantity"] == 4.0
+    assert trades[0]["gross_pnl"] == pytest.approx(40.0)
+    assert trades[0]["fees"] == pytest.approx(8.0)
+    assert trades[0]["realized_pnl"] == pytest.approx(32.0)
+
+    # Second partial exit: gross = (120-100)*6 = 120; buy fee alloc = 6.0; sell fee = 6.0 -> net = 108.0
+    assert trades[1]["quantity"] == 6.0
+    assert trades[1]["gross_pnl"] == pytest.approx(120.0)
+    assert trades[1]["fees"] == pytest.approx(12.0)
+    assert trades[1]["realized_pnl"] == pytest.approx(108.0)
+
+
+def test_equity_curve_uses_actual_dates_and_separates_cash_flows():
+    orders = [
+        _order("CASH", "DEPOSIT", 50_000.0, 1.0, date(2026, 12, 10), order_id="d1"),
+        _order("TCS", "BUY", 10, 100.0, date(2026, 12, 11), fees=5.0, order_id="b1"),
+        _order("TCS", "SELL", 10, 120.0, date(2026, 12, 12), fees=5.0, order_id="s1"),
+        _order("CASH", "WITHDRAWAL", 10_000.0, 1.0, date(2026, 12, 13), order_id="w1"),
+    ]
+    curve = PaperTradingRepo.compute_equity_curve(
+        orders,
+        initial_capital=140_000.0,  # 100k start + 50k dep - 10k wdr
+        total_portfolio_value=140_190.0,
+        days=10,
+        today=date(2026, 12, 15),
+    )
+    dates = [pt["date"] for pt in curve]
+    assert "2024-01-01" not in dates
+    assert dates == ["2026-12-10", "2026-12-12", "2026-12-13", "2026-12-15"]
+    by_date = {pt["date"]: pt for pt in curve}
+    assert by_date["2026-12-10"]["cash_flow"] == 50_000.0
+    assert by_date["2026-12-10"]["realized_pnl"] == 0.0
+    assert by_date["2026-12-12"]["realized_pnl"] == 190.0
+    assert by_date["2026-12-13"]["cash_flow"] == -10_000.0
+    assert by_date["2026-12-15"]["value"] == 140_190.0

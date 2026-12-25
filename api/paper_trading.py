@@ -1,6 +1,6 @@
 """Paper trading API endpoints."""
 from fastapi import APIRouter, HTTPException, Query, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List
 from datetime import datetime, timedelta
 import csv
@@ -30,6 +30,7 @@ repo = PaperTradingRepo()
 class CapitalRequest(BaseModel):
     amount: float = Field(..., gt=0)
     note: Optional[str] = ""
+    idempotency_key: Optional[str] = None
 
 
 @router.get("/capital")
@@ -51,23 +52,31 @@ async def get_capital(auth: bool = Depends(verify_api_key)):
 async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
     prev_cash = paper_desk.cash
     prev_initial = paper_desk.initial_capital
-    order_id = f"DEP_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
-    paper_desk.cash += req.amount
-    paper_desk.initial_capital += req.amount
+    order_id = req.idempotency_key or f"DEP_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
     try:
-        await repo.add_order(
+        _order, created = await repo.add_order_idempotent(
             order_id=order_id,
             symbol="CASH", side="DEPOSIT", qty=req.amount, price=1.0,
             order_type="DEPOSIT"
         )
-        paper_desk._save_state()
+        if created:
+            paper_desk.cash += req.amount
+            paper_desk.initial_capital += req.amount
+            paper_desk._save_state()
     except Exception:
         paper_desk.cash = prev_cash
         paper_desk.initial_capital = prev_initial
         raise
 
     summary = paper_desk.get_summary()
-    return {"status": "success", "data": {"cash": summary["cash"], "message": f"Added ₹{req.amount:,.2f}"}}
+    return {
+        "status": "success",
+        "data": {
+            "cash": summary["cash"],
+            "duplicate": not created,
+            "message": f"Added ₹{req.amount:,.2f}" if created else "Duplicate deposit ignored",
+        },
+    }
 
 
 @router.post("/capital/withdraw")
@@ -77,34 +86,38 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
 
     prev_cash = paper_desk.cash
     prev_initial = paper_desk.initial_capital
-    order_id = f"WDR_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
-    paper_desk.cash -= req.amount
-    paper_desk.initial_capital -= req.amount
+    order_id = req.idempotency_key or f"WDR_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
     try:
-        await repo.add_order(
+        _order, created = await repo.add_order_idempotent(
             order_id=order_id,
             symbol="CASH", side="WITHDRAWAL", qty=req.amount, price=1.0,
             order_type="WITHDRAWAL"
         )
-        paper_desk._save_state()
+        if created:
+            paper_desk.cash -= req.amount
+            paper_desk.initial_capital -= req.amount
+            paper_desk._save_state()
     except Exception:
         paper_desk.cash = prev_cash
         paper_desk.initial_capital = prev_initial
         raise
 
     summary = paper_desk.get_summary()
-    return {"status": "success", "data": {"cash": summary["cash"], "message": f"Withdrew ₹{req.amount:,.2f}"}}
+    return {
+        "status": "success",
+        "data": {
+            "cash": summary["cash"],
+            "duplicate": not created,
+            "message": f"Withdrew ₹{req.amount:,.2f}" if created else "Duplicate withdrawal ignored",
+        },
+    }
 
 
 @router.post("/capital/reset")
 async def reset_capital(initial_capital: float = 1000000.0, auth: bool = Depends(verify_api_key)):
-    paper_desk.cash = initial_capital
-    paper_desk.initial_capital = initial_capital
-    paper_desk.positions = []
-    paper_desk._save_state()
-
+    archive_file = paper_desk.archive_and_reset(initial_capital)
     summary = paper_desk.get_summary()
-    return {"status": "success", "data": summary}
+    return {"status": "success", "data": {**summary, "archive_file": archive_file}}
 
 
 @router.get("/journal")
@@ -192,18 +205,15 @@ async def export_trades(format: str = Query("csv", pattern="^(csv|json)$"), auth
 
 @router.get("/equity-curve")
 async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Depends(verify_api_key)):
-    trades = await repo.get_closed_trades()
+    orders = await repo.get_orders(limit=None)
     summary = paper_desk.get_summary()
-
-    # Reconstruct equity from trades
-    equity = [{"date": "2024-01-01", "value": summary["initial_capital"]}]
-    running = summary["initial_capital"]
-    for t in sorted(trades, key=lambda x: x.get("exit_date", "")):
-        running += t.get("realized_pnl", 0)
-        equity.append({"date": t["exit_date"], "value": round(running, 2)})
-    equity.append({"date": datetime.now().date().isoformat(), "value": summary["total_portfolio_value"]})
-
-    return {"status": "success", "data": {"equity": equity[-days:]}}
+    equity = PaperTradingRepo.compute_equity_curve(
+        orders,
+        summary["initial_capital"],
+        summary["total_portfolio_value"],
+        days=days,
+    )
+    return {"status": "success", "data": {"equity": equity}}
 
 
 # Reuse existing portfolio endpoint
@@ -295,6 +305,7 @@ trial_desk = PaperTrialDesk("data/paper_auto_trial.json")
 
 
 class TrialControl(BaseModel):
+    model_config = ConfigDict(strict=True)
     enabled: bool
 
 
@@ -409,7 +420,7 @@ async def get_eligible_stocks(indicator: Optional[str] = None):
             **STRATEGY_LABELS,
             "video_watch": "Video Watchlist",
         },
-        "modes": trial_desk.strategy_modes,
+        "modes": {k: trial_desk.strategy_mode(k) for k in trial_desk.strategy_modes},
         "stocks": rows,
     }
 
@@ -478,6 +489,13 @@ class StrategyConfigUpdate(BaseModel):
     risk_per_trade_pct: Optional[float] = None
     max_positions: Optional[int] = None
     max_trades_per_day: Optional[int] = None
+
+    @field_validator("enabled", "trailing_stop_enabled", mode="before")
+    @classmethod
+    def _strict_bool(cls, v):
+        if v is not None and type(v) is not bool:
+            raise ValueError("must be a boolean")
+        return v
 
 
 class RiskConfigUpdate(BaseModel):

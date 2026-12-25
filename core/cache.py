@@ -8,6 +8,8 @@ import time
 from functools import wraps
 from typing import Any, Callable, Optional
 
+from core.auth import redact_secret_url
+
 try:
     import redis.asyncio as redis
     REDIS_AVAILABLE = True
@@ -30,17 +32,23 @@ DEFAULT_TTL = 300  # 5 minutes
 class RedisCache:
     """Async Redis cache with JSON serialization and TTL support."""
 
-    def __init__(self, url: str = REDIS_URL, default_ttl: int = DEFAULT_TTL):
+    def __init__(self, url: str = REDIS_URL, default_ttl: int = DEFAULT_TTL, ping_interval_seconds: float = 30.0):
         self.url = url
         self.default_ttl = default_ttl
+        self.ping_interval_seconds = float(ping_interval_seconds)
         self._client: Optional["redis.Redis"] = None
         self._connected = False
+        self._last_ping_at: float = 0.0
 
     async def _ensure_connected(self) -> bool:
-        """Lazy connection to Redis."""
+        """Lazy connection to Redis with bounded periodic health pings."""
+        now = time.monotonic()
         if self._connected and self._client:
+            if now - self._last_ping_at < self.ping_interval_seconds:
+                return True
             try:
                 await self._client.ping()
+                self._last_ping_at = now
                 return True
             except Exception:
                 self._connected = False
@@ -52,10 +60,11 @@ class RedisCache:
             self._client = redis.from_url(self.url, decode_responses=True)
             await self._client.ping()
             self._connected = True
-            logger.info("Redis cache connected: %s", self.url)
+            self._last_ping_at = time.monotonic()
+            logger.info("Redis cache connected: %s", redact_secret_url(self.url))
             return True
         except Exception as e:
-            logger.warning("Redis cache unavailable, falling back to memory: %s", e)
+            logger.warning("Redis cache unavailable, falling back to memory: %s", redact_secret_url(str(e)))
             self._connected = False
             self._client = None
             return False
@@ -89,6 +98,23 @@ class RedisCache:
             return True
         except Exception as e:
             logger.warning("Redis DELETE failed for %s: %s", key, e)
+            return False
+
+    async def clear_prefix(self, prefix: str) -> bool:
+        """Delete only keys matching ``prefix*`` via SCAN (avoids global FLUSHDB)."""
+        if not await self._ensure_connected():
+            return False
+        try:
+            cursor = 0
+            while True:
+                cursor, keys = await self._client.scan(cursor=cursor, match=f"{prefix}*", count=200)
+                if keys:
+                    await self._client.delete(*keys)
+                if cursor == 0:
+                    break
+            return True
+        except Exception as e:
+            logger.warning("Redis SCAN/DELETE failed for prefix %s: %s", prefix, e)
             return False
 
     async def clear(self) -> bool:
@@ -204,28 +230,27 @@ class Cache:
     def cleanup(self):
         self._memory.cleanup()
 
-    # ---- Async interface (for FastAPI) ----
     async def aget(self, key: str) -> Optional[Any]:
-        if await self._redis._ensure_connected():
+        val = await self._redis.get(self._key(key))
+        if val is not None:
             self._use_redis = True
-            return await self._redis.get(self._key(key))
+            return val
         return self._memory.get(self._key(key))
 
     async def aset(self, key: str, value: Any, ttl: Optional[int] = None):
-        if await self._redis._ensure_connected():
+        if await self._redis.set(self._key(key), value, ttl or self.ttl):
             self._use_redis = True
-            await self._redis.set(self._key(key), value, ttl or self.ttl)
         self._memory.set(self._key(key), value)
 
     async def adelete(self, key: str) -> bool:
-        if await self._redis._ensure_connected():
-            self._use_redis = True
-            return await self._redis.delete(self._key(key))
-        return self._memory.delete(self._key(key))
+        deleted_redis = await self._redis.delete(self._key(key))
+        deleted_mem = self._memory.delete(self._key(key))
+        return bool(deleted_redis or deleted_mem)
 
     async def aclear(self):
-        if await self._redis._ensure_connected():
-            self._use_redis = True
+        if self.namespace and hasattr(self._redis, "clear_prefix"):
+            await self._redis.clear_prefix(f"{self.namespace}:")
+        else:
             await self._redis.clear()
         self._memory.clear()
 

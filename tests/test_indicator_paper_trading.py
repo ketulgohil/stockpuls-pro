@@ -196,3 +196,60 @@ def test_paper_trial_persistence_kill_switch_and_backtest(tmp_path):
     assert bt["strategy_id"] == "supertrend_trend"
     assert "trades" in bt
     assert "max_drawdown_pct" in bt
+
+
+def test_agp123r_shadow_only_and_immutable_approved_versions(tmp_path):
+    import json
+    import pytest
+
+    storage = tmp_path / "eligibility_trial.json"
+    desk = PaperTrialDesk(storage)
+
+    # AGP123R defaults to shadow-only and rejects live mode promotion before verification/approval
+    assert desk.strategy_mode("agp123r") == "shadow"
+    with pytest.raises(ValueError, match="not eligible for live mode"):
+        desk.set_strategy_modes({"agp123r": "live"})
+    with pytest.raises(ValueError, match="not eligible for live paper execution"):
+        desk.update_strategy_config("agp123r", {"mode": "live"})
+
+    # Even if state JSON is tampered on disk, reload forces AGP123R back to shadow
+    raw = json.loads(storage.read_text()) if storage.exists() else {}
+    raw.setdefault("strategy_modes", {})["agp123r"] = "live"
+    storage.write_text(json.dumps(raw))
+    tampered = PaperTrialDesk(storage)
+    assert tampered.strategy_mode("agp123r") == "shadow"
+
+    # Approval requires strict boolean for verified
+    with pytest.raises(ValueError, match="strict boolean"):
+        tampered.approve_trial_strategy("agp123r", approved_by="ops", verified="false")
+    with pytest.raises(ValueError, match="requires verified=True"):
+        tampered.approve_trial_strategy("agp123r", approved_by="ops", verified=False)
+
+    # Approving with authenticated_identity replaces caller-supplied approved_by
+    approval = tampered.approve_trial_strategy(
+        "agp123r",
+        approved_by="caller-spoof",
+        authenticated_identity="auth-reviewer",
+        verified=True,
+    )
+    assert approval["approved_by"] == "auth-reviewer"
+    approved_hash = approval["config_hash"]
+    approved_version = approval["version"]
+    assert tampered.strategy_configs["agp123r"]["status"] == "approved"
+
+    # Now live promotion succeeds for the exact approved config hash
+    tampered.set_strategy_modes({"agp123r": "live"})
+    assert tampered.strategy_mode("agp123r") == "live"
+
+    # Editing an approved config creates a new draft version, resets to shadow,
+    # and preserves the immutable approved version snapshot and hash
+    edited = tampered.update_strategy_config("agp123r", {"min_alignment_score": 85})
+    assert edited["status"] == "draft"
+    assert edited["version"] == approved_version + 1
+    assert edited["mode"] == "shadow"
+    assert edited["config_hash"] != approved_hash
+    assert tampered.strategy_mode("agp123r") == "shadow"
+    history = tampered.strategy_config_history["agp123r"]
+    assert any(h.get("version") == approved_version and h.get("config_hash") == approved_hash for h in history)
+    with pytest.raises(ValueError, match="not eligible for live mode"):
+        tampered.set_strategy_modes({"agp123r": "live"})

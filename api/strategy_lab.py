@@ -5,7 +5,7 @@ from io import BytesIO
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from core.auth import verify_api_key
+from core.auth import rate_limiter, verify_api_key
 from core.strategy_lab import LabError, Store, media
 from core.strategy_lab.desktop_extract import (
     approve_extraction,
@@ -79,12 +79,16 @@ def source(id: str):
 
 
 @router.post("/references")
-def add_reference(url: str = Depends(_reference)):
+def add_reference(request: Request, url: str = Depends(_reference)):
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check(f"media_ref:{client_ip}", limit=60, window_seconds=60)
     return _call(Store.add_reference, url)
 
 
 @router.post("/uploads")
-def add_upload(filename: str = "", data: bytes = Depends(_upload)):
+def add_upload(request: Request, filename: str = "", data: bytes = Depends(_upload)):
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check(f"media_upload:{client_ip}", limit=30, window_seconds=60)
     result = _call(Store.add_upload, filename, data)
     if result.get("status") == "ready" and not result.get("duplicate"):
         extraction = trigger_desktop_extraction(result["id"], filename, data, Store().path.parent)

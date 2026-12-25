@@ -144,7 +144,7 @@ export function EligibleStocks() {
                     : 'bg-muted text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {label} ({count}){mode === 'live' ? ' · LIVE' : mode === 'shadow' ? ' · shadow' : ''}
+                {label} ({count}){mode === 'live' ? ' · paper active' : mode === 'shadow' ? ' · shadow' : ''}
               </button>
             );
           })}

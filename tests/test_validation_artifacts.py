@@ -1,0 +1,254 @@
+"""Tests for SP-02 trustworthy validation evidence artifacts and approval gates."""
+
+import json
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from core.strategy_lab import LabError, Store
+from core.strategy_lab.indicators import create_indicator, create_version
+from core.strategy_lab.strategies import (
+    approve_strategy_version,
+    create_strategy,
+    create_strategy_version,
+    get_validation_artifact,
+    run_backtest,
+)
+from core.strategy_lab.validation import (
+    check_signal_leakage,
+    check_split_separation,
+    register_indicator_engine,
+)
+
+
+def _bars(start, count, step_minutes=60):
+    return [
+        {
+            "time": (start + timedelta(minutes=step_minutes * i)).isoformat(),
+            "open": 100.0,
+            "high": 103.0 if i >= 2 else 101.0,
+            "low": 99.0,
+            "close": 101.0,
+            "volume": 100.0,
+        }
+        for i in range(count)
+    ]
+
+
+def _setup_registered_strategy(tmp_path, engine_name="sp02_test_engine", signals_fn=None):
+    store = Store(tmp_path / f"lab_{engine_name}")
+
+    def _engine(bars, params):
+        if signals_fn is not None:
+            return signals_fn(bars, params)
+        if not bars:
+            return {"signals": []}
+        return {
+            "signals": [
+                {
+                    "bar_time": bars[0]["time"],
+                    "confirmed_at": bars[0]["time"],
+                    "direction": "bullish",
+                    "signal_kind": "break",
+                }
+            ]
+        }
+
+    register_indicator_engine(engine_name, _engine)
+    create_indicator(store, slug=engine_name, name=engine_name, fidelity="exact", status="verified")
+    iv = create_version(
+        store,
+        engine_name,
+        parameters={"period": 14},
+        formula_spec={"engine": engine_name},
+        fidelity="exact",
+        status="verified",
+        open_questions=[],
+    )
+    create_strategy(store, slug=f"strat_{engine_name}", name="SP02 Strat", symbol="BTCUSD", timeframe="1h")
+    sv = create_strategy_version(store, f"strat_{engine_name}", indicator_version_id=iv["id"])
+    return store, iv, sv
+
+
+def test_python_s_import_validation_module():
+    proc = subprocess.run(
+        [sys.executable, "-S", "-c", "import core.strategy_lab.validation"],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_future_data_leakage_detected_and_rejected(tmp_path):
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    bars = _bars(start, 6)
+
+    # confirmed_at before bar_time
+    bad_before = check_signal_leakage(
+        bars,
+        [{"bar_time": bars[2]["time"], "confirmed_at": bars[1]["time"], "direction": "bullish", "signal_kind": "break"}],
+    )
+    assert bad_before["leakage_detected"] is True
+    assert "confirmed_before_bar_time" in bad_before["reasons"]
+
+    # confirmed_at after window end
+    future_ts = (start + timedelta(hours=20)).isoformat()
+    bad_after = check_signal_leakage(
+        bars,
+        [{"bar_time": bars[0]["time"], "confirmed_at": future_ts, "direction": "bullish", "signal_kind": "break"}],
+    )
+    assert bad_after["leakage_detected"] is True
+    assert bad_after["future_signal_count"] == 1
+
+    # End-to-end rejection during approval when engine emits leaked signal
+    def _leaky_engine(b, _params):
+        return {
+            "signals": [
+                {
+                    "bar_time": b[2]["time"],
+                    "confirmed_at": b[0]["time"],
+                    "direction": "bullish",
+                    "signal_kind": "break",
+                }
+            ]
+        }
+
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_leaky", signals_fn=_leaky_engine)
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
+    with pytest.raises(LabError, match="future_data_leakage"):
+        approve_strategy_version(store, sv["id"], approved_by="ops")
+
+
+def test_spoofed_supplied_signals_marked_fixture_and_rejected(tmp_path):
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_spoof")
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    bars = _bars(start, 6)
+
+    bt = run_backtest(
+        store,
+        sv["id"],
+        "BTCUSD",
+        "1h",
+        bars,
+        split="out_of_sample",
+        indicator_signals=[{"confirmed_at": bars[0]["time"], "direction": "bullish", "signal_kind": "break"}],
+        data_verified=True,
+        data_source="verified_feed",
+    )
+    art = bt["config"]["validation_artifact"]
+    assert art["run_kind"] == "external_fixture"
+    assert art["signal_origin"] == "external_fixture"
+    assert art["policy_outcome"]["approval_eligible"] is False
+
+    with pytest.raises(LabError, match="external_fixture_not_eligible|spoofed_signals_not_eligible"):
+        approve_strategy_version(store, sv["id"], approved_by="ops")
+
+
+def test_zero_trades_and_unverified_data_rejected(tmp_path):
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_notrades", signals_fn=lambda b, p: {"signals": []})
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    bars = _bars(start, 6)
+
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
+    with pytest.raises(LabError, match="insufficient_sample"):
+        approve_strategy_version(store, sv["id"], approved_by="ops")
+
+    # Unverified data rejected even with trades
+    store2, _iv2, sv2 = _setup_registered_strategy(tmp_path, engine_name="sp02_unverified")
+    run_backtest(store2, sv2["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=False)
+    with pytest.raises(LabError, match="external_fixture_not_eligible|unverified_data"):
+        approve_strategy_version(store2, sv2["id"], approved_by="ops")
+
+
+def test_same_range_and_overlapping_split_rejected(tmp_path):
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_overlap")
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    bars = _bars(start, 6)
+
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="in_sample", data_verified=True, data_source="verified_feed")
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
+    with pytest.raises(LabError, match="split_overlap"):
+        approve_strategy_version(store, sv["id"], approved_by="ops")
+
+    sep = check_split_separation(
+        [(bars[0]["time"], bars[4]["time"])],
+        (bars[3]["time"], bars[5]["time"]),
+    )
+    assert sep["disjoint"] is False
+    assert sep["reason"] == "split_overlap"
+
+
+def test_bad_coverage_rejected(tmp_path):
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_coverage")
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    # Huge gaps: 0h, 1h, 10h, 20h -> coverage ratio far below 0.80
+    gapped = [
+        {"time": (start + timedelta(hours=h)).isoformat(), "open": 100.0, "high": 103.0, "low": 99.0, "close": 101.0, "volume": 100.0}
+        for h in (0, 1, 10, 20)
+    ]
+    bt = run_backtest(store, sv["id"], "BTCUSD", "1h", gapped, split="out_of_sample", data_verified=True, data_source="verified_feed")
+    assert bt["config"]["validation_artifact"]["coverage"]["sufficient"] is False
+    with pytest.raises(LabError, match="insufficient_coverage"):
+        approve_strategy_version(store, sv["id"], approved_by="ops")
+
+
+def test_mismatched_version_hash_and_unknown_engine_rejected(tmp_path):
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_hash")
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    bars = _bars(start, 6)
+
+    bt = run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
+    with sqlite3.connect(str(store.path)) as db:
+        cfg = json.loads(db.execute("SELECT config FROM strategy_backtests WHERE id=?", (bt["id"],)).fetchone()[0])
+        cfg["validation_artifact"]["version_config_hash"] = "f" * 64
+        db.execute("UPDATE strategy_backtests SET config=? WHERE id=?", (json.dumps(cfg), bt["id"]))
+
+    with pytest.raises(LabError, match="validation_version_mismatch"):
+        approve_strategy_version(store, sv["id"], approved_by="ops")
+
+    # Unknown indicator engine must NOT silently run AGP123R
+    create_indicator(store, slug="custom_unknown", name="Unknown", fidelity="exact", status="verified")
+    iv_u = create_version(
+        store,
+        "custom_unknown",
+        parameters={},
+        formula_spec={"engine": "does_not_exist"},
+        fidelity="exact",
+        status="verified",
+        open_questions=[],
+    )
+    sv_u = create_strategy_version(store, f"strat_sp02_hash", indicator_version_id=iv_u["id"])
+    with pytest.raises(LabError, match="unknown_indicator_engine"):
+        run_backtest(store, sv_u["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True)
+
+
+def test_valid_disjoint_holdout_approves_and_reproduces_artifact(tmp_path):
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_valid")
+    is_start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    oos_start = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+    is_bars = _bars(is_start, 6)
+    oos_bars = _bars(oos_start, 6)
+
+    run_backtest(store, sv["id"], "BTCUSD", "1h", is_bars, split="in_sample", data_verified=True, data_source="verified_feed")
+    oos_bt = run_backtest(store, sv["id"], "BTCUSD", "1h", oos_bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
+
+    art = oos_bt["config"]["validation_artifact"]
+    assert art["run_kind"] == "verified_validation"
+    assert art["signal_origin"] == "registered_engine"
+    assert art["coverage"]["sufficient"] is True
+    assert art["sample_sufficiency"]["sufficient"] is True
+    assert art["leakage_check"]["leakage_detected"] is False
+    assert art["policy_outcome"]["approval_eligible"] is True
+    assert art["code_revision"]
+
+    approved = approve_strategy_version(store, sv["id"], approved_by="ops")
+    assert approved["status"] == "approved"
+
+    stored_art = get_validation_artifact(store, sv["id"], backtest_id=oos_bt["id"])
+    assert stored_art["validation_artifact"]["data_hash"] == art["data_hash"]
+    assert stored_art["validation_artifact"]["version_config_hash"] == approved["config_hash"]

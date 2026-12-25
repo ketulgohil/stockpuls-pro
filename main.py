@@ -96,6 +96,7 @@ app.add_middleware(BaseHTTPMiddleware, dispatch=metrics_middleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"],
+    allow_origin_regex=r"^https?://(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}):(5173|3000)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -408,6 +409,30 @@ async def websocket_live_prices(websocket: WebSocket):
 
 @app.websocket("/ws/sentinel")
 async def websocket_sentinel(websocket: WebSocket):
+    from core.auth import SESSION_COOKIE_NAME, _constant_time_match, get_api_key
+    from api.users import resolve_user_from_token
+
+    api_key = (
+        websocket.headers.get("x-api-key")
+        or websocket.query_params.get("api_key")
+    )
+    auth_header = websocket.headers.get("authorization") or ""
+    bearer = (
+        auth_header.split(None, 1)[1].strip()
+        if auth_header.lower().startswith("bearer ") and len(auth_header.split(None, 1)) == 2
+        else None
+    )
+    cookie_token = websocket.cookies.get(SESSION_COOKIE_NAME)
+
+    authorized = _constant_time_match(api_key or bearer, get_api_key())
+    if not authorized and (bearer or cookie_token):
+        user = await resolve_user_from_token(bearer or cookie_token)
+        authorized = user is not None
+
+    if not authorized:
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+
     await websocket.accept()
     dispatcher.register_ws(websocket)
     try:

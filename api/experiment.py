@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from core.auth import verify_api_key
+from core.auth import AuthPrincipal, require_principal, verify_api_key
 from core.experiment.alerts import read_alerts
 from core.experiment.ledger import ACCOUNT_ID, ExperimentLedger
 from core.experiment.session import build_session_plan
@@ -534,7 +534,7 @@ def get_status() -> Dict[str, Any]:
 
 
 @router.get("/portfolio")
-def get_portfolio() -> Dict[str, Any]:
+def get_portfolio(principal: AuthPrincipal = Depends(require_principal)) -> Dict[str, Any]:
     now = _now_ist()
     with _read_ledger() as ledger:
         if ledger is None:
@@ -571,7 +571,10 @@ def get_portfolio() -> Dict[str, Any]:
 
 
 @router.get("/today")
-def get_today(date_str: Optional[str] = Query(None, alias="date")) -> Dict[str, Any]:
+def get_today(
+    date_str: Optional[str] = Query(None, alias="date"),
+    principal: AuthPrincipal = Depends(require_principal),
+) -> Dict[str, Any]:
     with _read_ledger() as ledger:
         if ledger is None:
             return {

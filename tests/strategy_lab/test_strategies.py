@@ -11,12 +11,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.strategy_lab import LabError, Store
-from core.strategy_lab.indicators import seed_agp123r
+from core.strategy_lab.indicators import create_indicator, create_version, seed_agp123r
 from core.strategy_lab.strategies import (
     approve_strategy_version,
     compare_replay_with_forward,
     create_strategy,
     create_strategy_version,
+    deprecate_strategy_version,
     evaluate_strategy_signals,
     get_strategy,
     get_strategy_version,
@@ -182,20 +183,86 @@ def test_oos_backtest_and_approval_gate(store):
     run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", indicator_signals=[])
     assert len(list_backtests(store, sv["id"], split="out_of_sample")) == 1
 
-    # Blocked because linked AGP123R indicator has open_questions
+    # Blocked because linked AGP123R indicator has unresolved open_questions
     with pytest.raises(LabError, match="open_questions_unresolved"):
         approve_strategy_version(store, sv["id"], approved_by="tester")
 
-    # Explicit confirmation approves the version
+    # Approximation confirmation CANNOT bypass unresolved indicator open questions
+    with pytest.raises(LabError, match="open_questions_unresolved"):
+        approve_strategy_version(
+            store,
+            sv["id"],
+            approved_by="tester",
+            approval_note="Attempted bypass",
+            confirm_approximate=True,
+        )
+
+    # Invalid boolean string must never coerce via bool("false")
+    with pytest.raises(LabError, match="invalid_input"):
+        approve_strategy_version(
+            store,
+            sv["id"],
+            approved_by="tester",
+            confirm_approximate="false",
+        )
+
+    # A resolved, verified, exact indicator version with registered engine allows approval
+    from core.strategy_lab.validation import register_indicator_engine
+    register_indicator_engine(
+        "exact_ref_strat_test",
+        lambda b, _p: {"signals": [{"bar_time": b[0]["time"], "confirmed_at": b[0]["time"], "direction": "bullish", "signal_kind": "break"}]},
+    )
+    create_indicator(store, slug="verified_exact", name="Verified Exact", fidelity="exact", status="verified")
+    iv_verified = create_version(
+        store,
+        "verified_exact",
+        parameters={"period": 14},
+        formula_spec={"engine": "exact_ref_strat_test"},
+        fidelity="exact",
+        status="verified",
+        open_questions=[],
+    )
+    assert iv_verified["paper_execution_allowed"] is True
+    assert iv_verified["shadow_eligible"] is True
+    assert iv_verified["research_verified"] is True
+
+    sv_ok = create_strategy_version(store, "agp_strat", indicator_version_id=iv_verified["id"])
+    assert sv_ok["config_hash"] != sv["config_hash"]
+    oos_bars = _bars([(100, 101, 99, 100), (100, 103, 99.5, 101), (101, 104, 100.5, 103)], start=datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc))
+    run_backtest(store, sv_ok["id"], "BTCUSD", "1h", oos_bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
     approved = approve_strategy_version(
         store,
-        sv["id"],
-        approved_by="tester",
-        approval_note="Approved approximate simulation only",
-        confirm_approximate=True,
+        sv_ok["id"],
+        approved_by="spoofed-caller",
+        authenticated_identity="auth-user-1",
+        approval_note="Approved verified exact strategy",
     )
     assert approved["status"] == "approved"
-    assert approved["approved_by"] == "tester"
+    assert approved["approved_by"] == "auth-user-1"
+    assert approved["config_hash"] == sv_ok["config_hash"]
+
+    # Approved version is immutable (cannot re-approve)
+    with pytest.raises(LabError, match="version_immutable"):
+        approve_strategy_version(store, sv_ok["id"], approved_by="tester")
+
+    # Editing creates a new draft version with a distinct config_hash
+    sv_draft = create_strategy_version(
+        store,
+        "agp_strat",
+        indicator_version_id=iv_verified["id"],
+        exits={"stop_loss_pct": 0.75, "take_profit_pct": 2.5},
+    )
+    assert sv_draft["status"] == "draft"
+    assert sv_draft["version"] == sv_ok["version"] + 1
+    assert sv_draft["config_hash"] != sv_ok["config_hash"]
+    assert get_strategy_version(store, sv_ok["id"])["status"] == "approved"
+
+    # Deprecated version cannot be approved
+    dep = deprecate_strategy_version(store, sv_draft["id"], reason="Superseded")
+    assert dep["status"] == "deprecated"
+    run_backtest(store, sv_draft["id"], "BTCUSD", "1h", bars, split="out_of_sample", indicator_signals=[])
+    with pytest.raises(LabError, match="version_deprecated"):
+        approve_strategy_version(store, sv_draft["id"], approved_by="tester")
 
 
 def test_compare_replay_with_forward_parity():
@@ -276,6 +343,26 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
 
     assert client.get("/api/strategy-lab/strategies").status_code == 401
 
+    from core.strategy_lab.indicators import create_indicator, create_version
+    from core.strategy_lab.validation import register_indicator_engine
+    from core.strategy_lab import Store as LabStore
+
+    register_indicator_engine(
+        "exact_api_test_engine",
+        lambda b, _p: {"signals": [{"bar_time": b[0]["time"], "confirmed_at": b[0]["time"], "direction": "bullish", "signal_kind": "break"}]},
+    )
+    lab_store = LabStore()
+    create_indicator(lab_store, slug="api_exact_ind", name="API Exact", fidelity="exact", status="verified")
+    api_iv = create_version(
+        lab_store,
+        "api_exact_ind",
+        parameters={},
+        formula_spec={"engine": "exact_api_test_engine"},
+        fidelity="exact",
+        status="verified",
+        open_questions=[],
+    )
+
     s_res = client.post(
         "/api/strategy-lab/strategies",
         headers=headers,
@@ -285,7 +372,7 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
     v_res = client.post(
         "/api/strategy-lab/strategies/api_strat/versions",
         headers=headers,
-        json={"exits": {"stop_loss_pct": 1.0, "take_profit_pct": 2.0}},
+        json={"indicator_version_id": api_iv["id"], "exits": {"stop_loss_pct": 1.0, "take_profit_pct": 2.0}},
     )
     assert v_res.status_code == 200
     ver_id = v_res.json()["id"]
@@ -299,11 +386,19 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
             "timeframe": "1h",
             "split": "out_of_sample",
             "bars": bars,
-            "indicator_signals": [{"confirmed_at": bars[0]["time"], "direction": "bullish", "signal_kind": "break"}],
+            "data_verified": True,
+            "data_source": "verified_feed",
         },
     )
     assert bt.status_code == 200
     assert bt.json()["metrics"]["trade_count"] == 1
+
+    ap_bad_bool = client.post(
+        f"/api/strategy-lab/strategies/versions/{ver_id}/approve",
+        headers=headers,
+        json={"approved_by": "tester", "confirm_approximate": "false"},
+    )
+    assert ap_bad_bool.status_code == 422
 
     ap = client.post(
         f"/api/strategy-lab/strategies/versions/{ver_id}/approve",
@@ -312,3 +407,39 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
     )
     assert ap.status_code == 200
     assert ap.json()["status"] == "approved"
+
+    # Verify authenticated identity overrides caller-supplied approved_by when present
+    v2_res = client.post(
+        "/api/strategy-lab/strategies/api_strat/versions",
+        headers=headers,
+        json={"indicator_version_id": api_iv["id"], "exits": {"stop_loss_pct": 1.5, "take_profit_pct": 3.0}},
+    )
+    v2_id = v2_res.json()["id"]
+    client.post(
+        f"/api/strategy-lab/strategies/versions/{v2_id}/backtest",
+        headers=headers,
+        json={
+            "symbol": "BTCUSD",
+            "timeframe": "1h",
+            "split": "out_of_sample",
+            "bars": bars,
+            "data_verified": True,
+            "data_source": "verified_feed",
+        },
+    )
+    auth_app = FastAPI()
+
+    @auth_app.middleware("http")
+    async def inject_identity(request, call_next):
+        request.state.auth_identity = "verified-operator"
+        return await call_next(request)
+
+    auth_app.include_router(strategy_lab_strategies.router)
+    auth_client = TestClient(auth_app)
+    ap2 = auth_client.post(
+        f"/api/strategy-lab/strategies/versions/{v2_id}/approve",
+        headers=headers,
+        json={"approved_by": "imposter"},
+    )
+    assert ap2.status_code == 200
+    assert ap2.json()["approved_by"] == "verified-operator"

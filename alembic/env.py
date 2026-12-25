@@ -28,15 +28,17 @@ from db.models import Base
 # ---------------------------------------------------------------------------
 config = context.config
 
-# Override sqlalchemy.url with DATABASE_URL from environment
-database_url = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
-if database_url:
-    # Use psycopg2 for synchronous migrations
-    if database_url.startswith("postgresql://"):
-        database_url = database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
-    elif database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql+psycopg2://", 1)
-    config.set_main_option("sqlalchemy.url", database_url)
+# Override sqlalchemy.url with DATABASE_URL from environment only when not explicitly set
+configured_url = config.get_main_option("sqlalchemy.url")
+if not configured_url or configured_url.startswith("driver://"):
+    database_url = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+    if database_url:
+        # Use psycopg2 for synchronous migrations
+        if database_url.startswith("postgresql://"):
+            database_url = database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        elif database_url.startswith("postgres://"):
+            database_url = database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+        config.set_main_option("sqlalchemy.url", database_url)
 
 # Interpret the config file for Python logging.
 if config.config_file_name is not None:

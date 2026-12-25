@@ -7,7 +7,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core.strategy_lab import Store, creator
-from core.strategy_lab.indicators import compute_and_store_signals, seed_agp123r
+from core.strategy_lab.indicators import (
+    compute_and_store_signals,
+    create_indicator,
+    create_version,
+    seed_agp123r,
+)
 from core.strategy_lab.paper import (
     create_account,
     execute_paper_order,
@@ -54,12 +59,27 @@ def test_end_to_end_fixture_and_backup_restore(tmp_path):
     ]
     compute_and_store_signals(store, iv_id, "BTCUSD", "1h", bars)
 
-    # 3. Create strategy, run OOS backtest, approve with explicit approximate confirmation
+    # 3. Create strategy, run OOS backtest with registered engine & verified data, approve
+    from core.strategy_lab.validation import register_indicator_engine
+    register_indicator_engine(
+        "exact_e2e_engine",
+        lambda b, _p: {"signals": [{"bar_time": b[0]["time"], "confirmed_at": b[0]["time"], "direction": "bullish", "signal_kind": "break"}]},
+    )
+    create_indicator(store, slug="e2e_verified", name="E2E Verified", fidelity="exact", status="verified")
+    iv_verified = create_version(
+        store,
+        "e2e_verified",
+        parameters={"period": 14},
+        formula_spec={"engine": "exact_e2e_engine"},
+        fidelity="exact",
+        status="verified",
+        open_questions=[],
+    )
     create_strategy(store, slug="e2e_strat", name="E2E Strategy", symbol="BTCUSD", timeframe="1h")
-    sv = create_strategy_version(store, "e2e_strat", indicator_version_id=iv_id)
-    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", indicator_signals=[])
+    sv = create_strategy_version(store, "e2e_strat", indicator_version_id=iv_verified["id"])
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
     approve_strategy_version(
-        store, sv["id"], approved_by="ops", approval_note="E2E synthetic", confirm_approximate=True
+        store, sv["id"], approved_by="ops", approval_note="E2E synthetic"
     )
 
     # 4. Create isolated paper account & execute one order
@@ -104,13 +124,23 @@ def test_simultaneous_workers_no_duplicate_trades_or_reports(tmp_path):
     store = Store(root)
     now = _utc(16, 0)
 
+    from core.strategy_lab.validation import register_indicator_engine
+    register_indicator_engine(
+        "concurrent_e2e_engine",
+        lambda b, _p: {"signals": [{"bar_time": b[0]["time"], "confirmed_at": b[0]["time"], "direction": "bullish", "signal_kind": "break"}]},
+    )
+    create_indicator(store, slug="c_verified", name="C Verified", fidelity="exact", status="verified")
+    iv = create_version(
+        store, "c_verified", parameters={}, formula_spec={"engine": "concurrent_e2e_engine"},
+        fidelity="exact", status="verified", open_questions=[],
+    )
     create_strategy(store, slug="c_strat", name="Concurrent Strat")
-    sv = create_strategy_version(store, "c_strat")
+    sv = create_strategy_version(store, "c_strat", indicator_version_id=iv["id"])
     bars = [
-        {"time": (now - timedelta(hours=3 - i)).isoformat(), "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}
+        {"time": (now - timedelta(hours=3 - i)).isoformat(), "open": 100, "high": 103 if i >= 2 else 101, "low": 99, "close": 101, "volume": 10}
         for i in range(4)
     ]
-    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", indicator_signals=[])
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
     approve_strategy_version(store, sv["id"], approved_by="tester")
     create_account(store, slug="c_acct", name="Concurrent Account", execution_enabled=True)
 
@@ -150,13 +180,23 @@ def test_worker_restart_preserves_state_and_prevents_duplicates(tmp_path):
     root = tmp_path / "restart_lab"
     now = _utc(16, 0)
     s1 = Store(root)
+    from core.strategy_lab.validation import register_indicator_engine
+    register_indicator_engine(
+        "restart_e2e_engine",
+        lambda b, _p: {"signals": [{"bar_time": b[0]["time"], "confirmed_at": b[0]["time"], "direction": "bullish", "signal_kind": "break"}]},
+    )
+    create_indicator(s1, slug="r_verified", name="R Verified", fidelity="exact", status="verified")
+    iv = create_version(
+        s1, "r_verified", parameters={}, formula_spec={"engine": "restart_e2e_engine"},
+        fidelity="exact", status="verified", open_questions=[],
+    )
     create_strategy(s1, slug="r_strat", name="Restart Strat")
-    sv = create_strategy_version(s1, "r_strat")
+    sv = create_strategy_version(s1, "r_strat", indicator_version_id=iv["id"])
     bars = [
-        {"time": (now - timedelta(hours=3 - i)).isoformat(), "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}
+        {"time": (now - timedelta(hours=3 - i)).isoformat(), "open": 100, "high": 103 if i >= 2 else 101, "low": 99, "close": 101, "volume": 10}
         for i in range(4)
     ]
-    run_backtest(s1, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", indicator_signals=[])
+    run_backtest(s1, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
     approve_strategy_version(s1, sv["id"], approved_by="tester")
     create_account(s1, slug="r_acct", name="Restart Account", execution_enabled=True)
     first = execute_paper_order(

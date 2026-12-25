@@ -17,11 +17,13 @@ Safety guarantees:
 """
 
 import json
+import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+from .eligibility import evaluate_strategy_execution_eligibility, parse_strict_bool
 from .indicators import _parse_iso
 from .media import LabError
 
@@ -110,6 +112,7 @@ def create_account(
     execution_enabled: bool = False,
     risk_limits: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    execution_enabled = parse_strict_bool(execution_enabled, field="invalid_input")
     slug = _validate_slug(slug)
     name = _validate_non_empty(name)
     if kind not in ACCOUNT_KINDS:
@@ -162,6 +165,7 @@ def get_account(store, slug_or_id: str) -> Dict[str, Any]:
 
 
 def set_paused(store, slug_or_id: str, paused: bool) -> Dict[str, Any]:
+    paused = parse_strict_bool(paused, field="invalid_input")
     now = _now_dt().isoformat()
     with store._transaction() as db:
         row = _resolve_account(db, slug_or_id)
@@ -173,6 +177,7 @@ def set_paused(store, slug_or_id: str, paused: bool) -> Dict[str, Any]:
 
 
 def set_execution_enabled(store, slug_or_id: str, enabled: bool) -> Dict[str, Any]:
+    enabled = parse_strict_bool(enabled, field="invalid_input")
     now = _now_dt().isoformat()
     with store._transaction() as db:
         row = _resolve_account(db, slug_or_id)
@@ -439,6 +444,7 @@ def execute_paper_order(
     source_kind: str,
     source_ref: str,
     strategy_version_id: Optional[str] = None,
+    expected_config_hash: Optional[str] = None,
     signal_time: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
@@ -450,7 +456,7 @@ def execute_paper_order(
         raise LabError("invalid_input")
     qty = float(qty)
     price = float(price)
-    if qty <= 0 or price <= 0:
+    if not (math.isfinite(qty) and math.isfinite(price)) or qty <= 0 or price <= 0:
         raise LabError("invalid_input")
     qt = _parse_iso(quote_time)
     cur = _now_dt(now)
@@ -475,20 +481,20 @@ def execute_paper_order(
             reject_reason = "execution_disabled"
         elif acct["paused"] and side == "buy":
             reject_reason = "account_paused"
+        elif qt > cur:
+            reject_reason = "future_quote"
         elif (cur - qt).total_seconds() > float(limits["max_quote_age_seconds"]):
             reject_reason = "stale_quote"
 
-        # 3. Approval gate for strategy orders
+        # 3. Centralized eligibility & approval gate for strategy orders
         if reject_reason is None and source_kind == "strategy_version":
-            if not strategy_version_id:
-                reject_reason = "approval_required"
-            else:
-                sv = db.execute(
-                    "SELECT status FROM strategy_versions WHERE id=?",
-                    (strategy_version_id,),
-                ).fetchone()
-                if sv is None or sv["status"] != "approved":
-                    reject_reason = "approval_required"
+            elig = evaluate_strategy_execution_eligibility(
+                db,
+                strategy_version_id,
+                expected_config_hash=expected_config_hash,
+            )
+            if not elig["paper_execution_allowed"]:
+                reject_reason = elig["reject_reason"] or "approval_required"
 
         # 4. Direct call expiry, cancellation & late-discovery checks (no retrospective fills)
         if reject_reason is None and source_kind == "direct_call":
@@ -516,13 +522,16 @@ def execute_paper_order(
                 "SELECT COUNT(*) FROM paper_positions WHERE account_id=?",
                 (acct["id"],),
             ).fetchone()[0]
-            has_pos = db.execute(
-                "SELECT 1 FROM paper_positions WHERE account_id=? AND symbol=?",
+            existing_pos_row = db.execute(
+                "SELECT cost_basis FROM paper_positions WHERE account_id=? AND symbol=?",
                 (acct["id"], symbol),
-            ).fetchone() is not None
+            ).fetchone()
+            has_pos = existing_pos_row is not None
+            existing_symbol_exposure = float(existing_pos_row["cost_basis"]) if existing_pos_row else 0.0
+            aggregate_exposure = existing_symbol_exposure + notional
             if not has_pos and pos_count >= int(limits["max_open_positions"]):
                 reject_reason = "max_open_positions"
-            elif notional > acct["initial_capital"] * (float(limits["max_exposure_pct"]) / 100.0):
+            elif aggregate_exposure > acct["initial_capital"] * (float(limits["max_exposure_pct"]) / 100.0):
                 reject_reason = "max_exposure_exceeded"
             elif notional + fees > acct["cash"]:
                 reject_reason = "insufficient_cash"

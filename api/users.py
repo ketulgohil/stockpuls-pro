@@ -9,11 +9,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
+from core.auth import SESSION_COOKIE_NAME, is_production_env, rate_limiter
 from core.users import (
+    SESSION_TTL_HOURS,
     generate_session_token,
     hash_password,
     hash_session_token,
@@ -45,10 +47,10 @@ def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     return None
 
 
-async def get_current_user(authorization: Optional[str] = Header(None)) -> User:
-    raw = _extract_bearer(authorization)
+async def resolve_user_from_token(raw: str) -> Optional[User]:
+    """Validate a raw session token against the hashed ``UserSession`` table."""
     if not raw:
-        raise HTTPException(status_code=401, detail="Bearer session token required")
+        return None
     token_hash = hash_session_token(raw)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_factory() as session:
@@ -59,17 +61,45 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> User:
         )
         row = result.first()
         if not row:
-            raise HTTPException(status_code=401, detail="Invalid session token")
+            return None
         user, user_session = row
         if not user.is_active or user_session.expires_at < now:
             await session.execute(delete(UserSession).where(UserSession.id == user_session.id))
             await session.commit()
-            raise HTTPException(status_code=401, detail="Session expired")
+            return None
         return user
 
 
+def _set_session_cookie(response: Response, raw_token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_production_env(),
+        max_age=SESSION_TTL_HOURS * 3600,
+        path="/",
+    )
+
+
+async def get_current_user(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+) -> User:
+    raw = _extract_bearer(authorization) or request.cookies.get(SESSION_COOKIE_NAME)
+    if not raw:
+        raise HTTPException(status_code=401, detail="Bearer session token required")
+    user = await resolve_user_from_token(raw)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token")
+    request.state.auth_identity = f"user:{user.id}"
+    return user
+
+
 @router.post("/register")
-async def register_user(req: RegisterRequest):
+async def register_user(req: RegisterRequest, request: Request, response: Response):
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check(f"register:{client_ip}", limit=10, window_seconds=60)
     email = req.email.strip().lower()
     if "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(status_code=422, detail="Enter a valid email address")
@@ -89,6 +119,7 @@ async def register_user(req: RegisterRequest):
         raw_token, token_hash, expires_at = generate_session_token()
         session.add(UserSession(user_id=user.id, token_hash=token_hash, expires_at=expires_at))
         await session.commit()
+        _set_session_cookie(response, raw_token)
         return {
             "status": "success",
             "user": {"id": user.id, "email": user.email, "display_name": user.display_name, "role": user.role},
@@ -98,8 +129,10 @@ async def register_user(req: RegisterRequest):
 
 
 @router.post("/login")
-async def login_user(req: LoginRequest):
+async def login_user(req: LoginRequest, request: Request, response: Response):
+    client_ip = request.client.host if request.client else "unknown"
     email = req.email.strip().lower()
+    rate_limiter.check(f"login:{client_ip}:{email}", limit=10, window_seconds=60)
     async with async_session_factory() as session:
         result = await session.execute(select(User).where(User.email == email))
         user = result.scalar_one_or_none()
@@ -108,6 +141,7 @@ async def login_user(req: LoginRequest):
         raw_token, token_hash, expires_at = generate_session_token()
         session.add(UserSession(user_id=user.id, token_hash=token_hash, expires_at=expires_at))
         await session.commit()
+        _set_session_cookie(response, raw_token)
         return {
             "status": "success",
             "user": {"id": user.id, "email": user.email, "display_name": user.display_name, "role": user.role},
@@ -117,8 +151,9 @@ async def login_user(req: LoginRequest):
 
 
 @router.post("/logout")
-async def logout_user(authorization: Optional[str] = Header(None)):
-    raw = _extract_bearer(authorization)
+async def logout_user(request: Request, response: Response, authorization: Optional[str] = Header(None)):
+    raw = _extract_bearer(authorization) or request.cookies.get(SESSION_COOKIE_NAME)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     if not raw:
         return {"status": "success", "revoked": False}
     token_hash = hash_session_token(raw)

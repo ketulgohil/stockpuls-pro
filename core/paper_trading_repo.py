@@ -1,6 +1,6 @@
 """Paper trading database repository layer."""
-from typing import List, Optional, Dict
-from datetime import datetime, date
+from typing import List, Optional, Dict, Tuple
+from datetime import datetime, date, timedelta
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,9 +20,12 @@ class PaperTradingRepo:
         return async_session_factory()
 
     # --- Portfolio (current positions) ---
-    async def get_positions(self) -> List[PaperPortfolio]:
+    async def get_positions(self, owner_user_id: Optional[str] = None) -> List[PaperPortfolio]:
         async with await self.get_session() as s:
-            result = await s.execute(select(PaperPortfolio))
+            q = select(PaperPortfolio)
+            if owner_user_id is not None and hasattr(PaperPortfolio, "owner_user_id"):
+                q = q.where(PaperPortfolio.owner_user_id == owner_user_id)
+            result = await s.execute(q)
             return result.scalars().all()
 
     async def upsert_position(self, symbol: str, qty: float, avg_price: float,
@@ -68,57 +71,169 @@ class PaperTradingRepo:
             await s.commit()
             return order
 
-    async def get_orders(self, symbol: str = None, limit: int = 500) -> List[PaperOrder]:
+    async def add_order_idempotent(
+        self,
+        order_id: str,
+        symbol: str,
+        side: str,
+        qty: float,
+        price: float,
+        order_type: str = "MARKET",
+        fees: float = 0.0,
+    ) -> Tuple[PaperOrder, bool]:
+        """Insert an order atomically, deduplicating by ``order_id``.
+
+        Returns ``(order, created)``. A repeated ``order_id`` returns the
+        existing row without mutating ledger state.
+        """
         async with await self.get_session() as s:
-            q = select(PaperOrder).order_by(PaperOrder.filled_at.desc()).limit(limit)
+            existing = await s.get(PaperOrder, order_id)
+            if existing is not None:
+                return existing, False
+            order = PaperOrder(
+                id=order_id, symbol=symbol, side=side, quantity=qty,
+                price=price, order_type=order_type, fees=fees,
+                filled_at=datetime.utcnow()
+            )
+            s.add(order)
+            await s.commit()
+            return order, True
+
+    async def get_orders(
+        self,
+        symbol: str = None,
+        limit: Optional[int] = 500,
+        owner_user_id: Optional[str] = None,
+    ) -> List[PaperOrder]:
+        async with await self.get_session() as s:
+            q = select(PaperOrder).order_by(PaperOrder.filled_at.desc())
+            if limit is not None:
+                q = q.limit(limit)
             if symbol:
                 q = q.where(PaperOrder.symbol == symbol)
+            if owner_user_id is not None and hasattr(PaperOrder, "owner_user_id"):
+                q = q.where(PaperOrder.owner_user_id == owner_user_id)
             result = await s.execute(q)
             return result.scalars().all()
 
-    async def get_closed_trades(self) -> List[Dict]:
-        """Return closed trades with entry/exit for analytics."""
-        async with await self.get_session() as s:
-            orders = await self.get_orders(limit=2000)
-            trades = []
-            # Group by symbol
-            by_symbol = {}
-            for o in reversed(orders):  # oldest first
-                by_symbol.setdefault(o.symbol, []).append(o)
+    @staticmethod
+    def reconstruct_closed_trades(orders: List) -> List[Dict]:
+        """Reconstruct closed trades from full order history with pro-rated fees."""
+        trades = []
+        by_symbol: Dict[str, List] = {}
+        for o in sorted(orders, key=lambda item: item.filled_at):
+            if str(o.side).upper() in ("DEPOSIT", "WITHDRAWAL"):
+                continue
+            by_symbol.setdefault(o.symbol, []).append(o)
 
-            for symbol, sym_orders in by_symbol.items():
-                buy_qty = 0
-                buy_price = 0
-                buy_date = None
-                for o in sym_orders:
-                    if o.side == "BUY":
-                        if buy_qty == 0:
-                            buy_price = o.price
-                            buy_date = o.filled_at.date()
-                            buy_qty = o.quantity
-                        else:
-                            total_qty = buy_qty + o.quantity
-                            buy_price = ((buy_price * buy_qty) + (o.price * o.quantity)) / total_qty
-                            buy_qty = total_qty
-                    elif o.side == "SELL" and buy_qty > 0:
-                        qty = min(o.quantity, buy_qty)
-                        pnl = (o.price - buy_price) * qty
-                        holding_days = (o.filled_at.date() - buy_date).days if buy_date else 0
-                        trades.append({
-                            "symbol": symbol,
-                            "quantity": qty,
-                            "entry_price": buy_price,
-                            "exit_price": o.price,
-                            "realized_pnl": pnl,
-                            "entry_date": buy_date.isoformat() if buy_date else None,
-                            "exit_date": o.filled_at.date().isoformat(),
-                            "holding_days": holding_days,
-                        })
-                        buy_qty -= qty
-                        if buy_qty == 0:
-                            buy_price = 0
-                            buy_date = None
-            return trades
+        for symbol, sym_orders in by_symbol.items():
+            buy_qty = 0.0
+            buy_price = 0.0
+            buy_fee_pool = 0.0
+            buy_date = None
+            for o in sym_orders:
+                side = str(o.side).upper()
+                order_fee = float(getattr(o, "fees", 0.0) or 0.0)
+                if side == "BUY":
+                    if buy_qty == 0:
+                        buy_price = float(o.price)
+                        buy_date = o.filled_at.date()
+                        buy_qty = float(o.quantity)
+                        buy_fee_pool = order_fee
+                    else:
+                        total_qty = buy_qty + float(o.quantity)
+                        buy_price = ((buy_price * buy_qty) + (float(o.price) * float(o.quantity))) / total_qty
+                        buy_qty = total_qty
+                        buy_fee_pool += order_fee
+                elif side == "SELL" and buy_qty > 0:
+                    qty = min(float(o.quantity), buy_qty)
+                    buy_fee_alloc = buy_fee_pool * (qty / buy_qty)
+                    sell_fee_alloc = order_fee * (qty / float(o.quantity)) if float(o.quantity) > 0 else 0.0
+                    total_fees = buy_fee_alloc + sell_fee_alloc
+                    gross_pnl = (float(o.price) - buy_price) * qty
+                    net_pnl = gross_pnl - total_fees
+                    holding_days = (o.filled_at.date() - buy_date).days if buy_date else 0
+                    trades.append({
+                        "symbol": symbol,
+                        "quantity": qty,
+                        "entry_price": buy_price,
+                        "exit_price": float(o.price),
+                        "gross_pnl": round(gross_pnl, 4),
+                        "fees": round(total_fees, 4),
+                        "realized_pnl": round(net_pnl, 4),
+                        "entry_date": buy_date.isoformat() if buy_date else None,
+                        "exit_date": o.filled_at.date().isoformat(),
+                        "holding_days": holding_days,
+                    })
+                    buy_qty -= qty
+                    buy_fee_pool -= buy_fee_alloc
+                    if buy_qty <= 1e-9:
+                        buy_qty = 0.0
+                        buy_price = 0.0
+                        buy_fee_pool = 0.0
+                        buy_date = None
+        return trades
+
+    @staticmethod
+    def compute_equity_curve(
+        orders: List,
+        initial_capital: float,
+        total_portfolio_value: float,
+        *,
+        days: int = 30,
+        today: Optional[date] = None,
+    ) -> List[Dict]:
+        """Build equity curve over actual event dates separating cash flows from trading PnL."""
+        end_day = today or datetime.utcnow().date()
+        cutoff = end_day - timedelta(days=max(1, int(days)) - 1)
+        trades = PaperTradingRepo.reconstruct_closed_trades(orders)
+
+        pnl_by_day: Dict[str, float] = {}
+        flows_by_day: Dict[str, float] = {}
+        for t in trades:
+            d = t.get("exit_date")
+            if d:
+                pnl_by_day[d] = pnl_by_day.get(d, 0.0) + float(t.get("realized_pnl", 0.0))
+        for o in orders:
+            side = str(o.side).upper()
+            d = o.filled_at.date().isoformat()
+            if side == "DEPOSIT":
+                flows_by_day[d] = flows_by_day.get(d, 0.0) + float(o.quantity) * float(o.price)
+            elif side == "WITHDRAWAL":
+                flows_by_day[d] = flows_by_day.get(d, 0.0) - float(o.quantity) * float(o.price)
+
+        all_event_days = sorted(set(pnl_by_day) | set(flows_by_day))
+        total_net_flows = sum(flows_by_day.values())
+        running = float(initial_capital) - total_net_flows
+        points: List[Dict] = []
+        for d in all_event_days:
+            day_pnl = pnl_by_day.get(d, 0.0)
+            day_flow = flows_by_day.get(d, 0.0)
+            running += day_pnl + day_flow
+            if date.fromisoformat(d) >= cutoff:
+                points.append({
+                    "date": d,
+                    "value": round(running, 2),
+                    "realized_pnl": round(day_pnl, 2),
+                    "cash_flow": round(day_flow, 2),
+                })
+
+        today_iso = end_day.isoformat()
+        if not points or points[-1]["date"] != today_iso:
+            points.append({
+                "date": today_iso,
+                "value": round(float(total_portfolio_value), 2),
+                "realized_pnl": round(pnl_by_day.get(today_iso, 0.0), 2),
+                "cash_flow": round(flows_by_day.get(today_iso, 0.0), 2),
+            })
+        else:
+            points[-1]["value"] = round(float(total_portfolio_value), 2)
+        return points
+
+    async def get_closed_trades(self) -> List[Dict]:
+        """Return all closed trades with entry/exit and pro-rated fees for analytics."""
+        orders = await self.get_orders(limit=None)
+        return self.reconstruct_closed_trades(orders)
 
     # --- Equity Snapshots (daily at 15:30 IST) ---
     async def save_equity_snapshot(self, total_value: float, cash: float, date: date = None):

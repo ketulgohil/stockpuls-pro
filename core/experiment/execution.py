@@ -192,13 +192,14 @@ def quote_from_raw(symbol: str, raw: Dict[str, Any], received_at: datetime) -> Q
 
 
 def opposite_depth_available(quote: Quote) -> bool:
-    """Buy fills need ask depth; sell fills need bid depth."""
+    """Buy fills need ask depth; sell fills need bid depth; reject crossed books."""
     return bool(
         quote.depth_present
         and quote.bid is not None
         and quote.ask is not None
         and quote.bid > 0
         and quote.ask > 0
+        and quote.ask >= quote.bid
         and quote.bid_qty > 0
         and quote.ask_qty > 0
     )

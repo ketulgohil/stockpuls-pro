@@ -1,97 +1,82 @@
-"""Tests for paper trading JSON to PostgreSQL migration."""
-import pytest
-import json
-import os
-import tempfile
-from core.paper_trading_migration import migrate_json_to_postgres
-from core.intraday.paper_trading import PaperTradingDesk
+"""Tests for SP-04 paper_portfolio upgrade, data reconciliation, and downgrade rehearsal."""
+
+from datetime import datetime
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, text
 
 
-@pytest.fixture
-def sample_json():
-    # Create a temporary JSON file
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-        data = {
-            "initial_capital": 1000000.0,
-            "cash": 750000.0,
-            "positions": [
-                {
-                    "id": "pos_1",
-                    "symbol": "RELIANCE",
-                    "quantity": 100,
-                    "entry_price": 2500.0,
-                    "stop_loss": 2400.0,
-                    "target": 2600.0,
-                    "status": "OPEN",
-                    "current_price": 2550.0,
-                    "unrealized_pnl": 5000.0,
-                    "realized_pnl": 0.0,
-                    "created_at": "2024-01-15T10:00:00",
-                    "notes": "Test position"
-                },
-                {
-                    "id": "pos_2",
-                    "symbol": "TCS",
-                    "quantity": 50,
-                    "entry_price": 3500.0,
-                    "stop_loss": 3400.0,
-                    "target": 3600.0,
-                    "status": "CLOSED",
-                    "current_price": 3450.0,
-                    "unrealized_pnl": -2500.0,
-                    "realized_pnl": -2500.0,
-                    "created_at": "2024-01-14T10:00:00",
-                    "closed_at": "2024-01-14T14:00:00",
-                    "exit_reason": "STOP_LOSS_HIT",
-                    "exit_price": 3450.0,
-                    "notes": "Test closed position"
-                }
-            ],
-            "updated_at": "2024-01-15T10:00:00"
-        }
-        json.dump(data, f)
-        json_path = f.name
-
-    yield json_path
-
-    # Cleanup
-    if os.path.exists(json_path):
-        os.remove(json_path)
+def _alembic_config(db_path: Path) -> Config:
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(repo_root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(repo_root / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+    return cfg
 
 
-@pytest.mark.asyncio
-async def test_migration_preserves_cash_and_positions(sample_json):
-    desk = PaperTradingDesk(initial_capital=1000000.0, storage_file=sample_json)
-    result = await migrate_json_to_postgres(desk, sample_json)
-
-    # Migration should succeed
-    assert result is True
-
-    # Verify DB has position
-    from core.paper_trading_repo import PaperTradingRepo
-    repo = PaperTradingRepo()
-    positions = await repo.get_positions()
-    assert len(positions) == 1  # Only OPEN positions migrated to portfolio
-    assert positions[0].symbol == "RELIANCE"
-    assert positions[0].quantity == 100
-    assert positions[0].avg_price == 2500.0
+def _snapshot(engine):
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT symbol, quantity, avg_price, current_price, unrealized_pnl, realized_pnl "
+                "FROM paper_portfolio ORDER BY symbol ASC"
+            )
+        ).fetchall()
+    return [tuple(r) for r in rows]
 
 
-@pytest.mark.asyncio
-async def test_migration_skips_if_db_has_data(sample_json):
-    """Second migration should be skipped if DB already has data."""
-    desk = PaperTradingDesk(initial_capital=1000000.0, storage_file=sample_json)
+def test_paper_portfolio_upgrade_reconciles_and_downgrades_cleanly(tmp_path: Path):
+    db_path = tmp_path / "paper_mig.sqlite3"
+    cfg = _alembic_config(db_path)
 
-    # First migration
-    await migrate_json_to_postgres(desk, sample_json)
+    # Start at initial legacy revision (paper_portfolio.id PK, missing users/sessions/app_state)
+    command.upgrade(cfg, "7c2bb074d77f")
 
-    # Second migration should return False (skipped)
-    result = await migrate_json_to_postgres(desk, sample_json)
-    assert result is False
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        assert inspect(engine).get_pk_constraint("paper_portfolio")["constrained_columns"] == ["id"]
+        now = datetime(2026, 12, 20, 10, 0, 0).isoformat(sep=" ")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO paper_portfolio "
+                    "(symbol, quantity, avg_price, current_price, unrealized_pnl, realized_pnl, updated_at) "
+                    "VALUES "
+                    "('RELIANCE', 10.0, 2500.0, 2550.0, 500.0, 120.0, :ts), "
+                    "('TCS', 5.0, 4000.0, 3980.0, -100.0, 0.0, :ts)"
+                ),
+                {"ts": now},
+            )
+        before = _snapshot(engine)
+    finally:
+        engine.dispose()
 
+    # Upgrade to head -> symbol PK + new tables, exact data preserved
+    command.upgrade(cfg, "head")
 
-@pytest.mark.asyncio
-async def test_migration_handles_missing_json():
-    desk = PaperTradingDesk(initial_capital=1000000.0, storage_file="/nonexistent/path.json")
-    result = await migrate_json_to_postgres(desk, "/nonexistent/path.json")
-    assert result is False
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        insp = inspect(engine)
+        assert insp.get_pk_constraint("paper_portfolio")["constrained_columns"] == ["symbol"]
+        assert {"users", "user_sessions", "app_state_records"}.issubset(set(insp.get_table_names()))
+        after = _snapshot(engine)
+        assert after == before
+    finally:
+        engine.dispose()
+
+    # Rehearse rollback back to initial revision -> id PK restored, exact data preserved
+    command.downgrade(cfg, "7c2bb074d77f")
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        insp = inspect(engine)
+        assert insp.get_pk_constraint("paper_portfolio")["constrained_columns"] == ["id"]
+        assert "users" not in set(insp.get_table_names())
+        assert "user_sessions" not in set(insp.get_table_names())
+        assert "app_state_records" not in set(insp.get_table_names())
+        after_rollback = _snapshot(engine)
+        assert after_rollback == before
+    finally:
+        engine.dispose()

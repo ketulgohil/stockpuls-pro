@@ -376,6 +376,8 @@ def approve_extraction(source_id: str, store_root: Path) -> Dict[str, Any]:
         _append_video_watchlist(source_id, mentioned_stocks)
 
     summary["approval_status"] = "approved"
+    summary["paper_execution_allowed"] = False
+    summary["execution_mode"] = "shadow"
     summary["registered_strategy"] = registered["registered_strategy"]
     summary["registered_indicator"] = registered["registered_indicator"]
     summary["approved_at"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()

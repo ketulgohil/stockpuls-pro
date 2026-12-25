@@ -90,7 +90,7 @@ export interface Trial {
   realized_pnl: number;
   unrealized_pnl: number;
   last_scan: string | null;
-  max_entries: number;
+  max_entries: number | null;
   position_cap: number;
   selection_mode?: 'fixed' | 'multi' | 'regime_auto';
   fixed_strategy_id?: string | null;
@@ -127,6 +127,10 @@ export const PAPER_TRIAL_STATUS: Record<string, string> = {
   kill_switch_active: 'Emergency kill switch active — new entries blocked',
   scan_error: 'Scan failed. The server will retry.',
 };
+
+export const formatPaperModeLabel = (mode?: string): string => (
+  mode === 'live' ? 'Paper active' : 'Shadow'
+);
 
 export const formatTrialTime = (value: string) => new Date(value).toLocaleString('en-IN', {
   timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',

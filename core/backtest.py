@@ -19,9 +19,12 @@ def _completed_prices(symbol, period):
     if completed is None:
         return pd.DataFrame()
     timestamps = pd.to_datetime(frame.index, format="mixed", errors="coerce", utc=True).tz_convert(IST)
-    prices = frame[["Close"]].set_axis(timestamps).sort_index()
+    cols = ["Open", "Close"] if "Open" in frame.columns else ["Close"]
+    prices = frame[cols].set_axis(timestamps).sort_index()
     prices = prices.loc[prices.index.date <= completed].copy()
     prices["Close"] = pd.to_numeric(prices["Close"], errors="coerce").astype(float)
+    if "Open" in prices.columns:
+        prices["Open"] = pd.to_numeric(prices["Open"], errors="coerce").astype(float)
     prices = prices.loc[(prices["Close"] > 0) & (prices["Close"] < float("inf"))]
     prices.index = prices.index.strftime("%Y-%m-%d")
     return prices.loc[~prices.index.duplicated(keep="last")]
@@ -61,46 +64,68 @@ def backtest_rsi(
     trades = []
     equity_curve = []
     entry_price = 0
+    pending_action = None  # ("BUY" | "SELL", signal_date, signal_rsi)
+    fee_rate = 5.0 / 10_000.0
+    slip_rate = 5.0 / 10_000.0
+    has_open = "Open" in df.columns
     
     for i in range(start, len(df)):
         rsi_val = df["RSI"].iloc[i]
-        price = df["Close"].iloc[i]
+        price = float(df["Close"].iloc[i])
+        fill_raw = float(df["Open"].iloc[i]) if has_open and not pd.isna(df["Open"].iloc[i]) else price
         date = df.index[i]
-        
+
+        # 1. Execute pending signal at next bar open with fees and slippage
+        if pending_action is not None:
+            action, sig_date, sig_rsi = pending_action
+            pending_action = None
+            if action == "BUY" and shares == 0:
+                buy_fill = fill_raw * (1.0 + slip_rate)
+                qty = int(capital / (buy_fill * (1.0 + fee_rate))) if buy_fill > 0 else 0
+                if qty > 0:
+                    entry_fee = qty * buy_fill * fee_rate
+                    entry_price = buy_fill
+                    shares = qty
+                    capital -= qty * buy_fill + entry_fee
+                    trades.append({
+                        "date": date,
+                        "signal_date": sig_date,
+                        "type": "BUY",
+                        "price": round(buy_fill, 2),
+                        "fees": round(entry_fee, 2),
+                        "rsi": round(float(sig_rsi), 2),
+                        "shares": shares,
+                    })
+            elif action == "SELL" and shares > 0:
+                sell_fill = fill_raw * (1.0 - slip_rate)
+                exit_fee = shares * sell_fill * fee_rate
+                capital += shares * sell_fill - exit_fee
+                gross = (sell_fill - entry_price) * shares
+                pnl = gross - exit_fee
+                pnl_percent = ((sell_fill - entry_price) / entry_price) * 100 if entry_price > 0 else 0.0
+                trades.append({
+                    "date": date,
+                    "signal_date": sig_date,
+                    "type": "SELL",
+                    "price": round(sell_fill, 2),
+                    "fees": round(exit_fee, 2),
+                    "rsi": round(float(sig_rsi), 2),
+                    "shares": shares,
+                    "pnl": round(pnl, 2),
+                    "pnl_percent": round(pnl_percent, 2),
+                })
+                shares = 0
+
         if pd.isna(rsi_val):
-            equity_curve.append({"date": date, "equity": capital + shares * price})
+            equity_curve.append({"date": date, "equity": round(capital + shares * price, 2)})
             continue
-        
+
+        # 2. Schedule next-bar-open order on completed bar close signal
         if rsi_val < rsi_buy and shares == 0:
-            shares = int(capital / price)
-            if shares == 0:
-                equity_curve.append({"date": date, "equity": round(capital, 2)})
-                continue
-            entry_price = price
-            capital -= shares * price
-            trades.append({
-                "date": date,
-                "type": "BUY",
-                "price": round(price, 2),
-                "rsi": round(rsi_val, 2),
-                "shares": shares
-            })
-        
+            pending_action = ("BUY", date, rsi_val)
         elif rsi_val > rsi_sell and shares > 0:
-            capital += shares * price
-            pnl = (price - entry_price) * shares
-            pnl_percent = ((price - entry_price) / entry_price) * 100
-            trades.append({
-                "date": date,
-                "type": "SELL",
-                "price": round(price, 2),
-                "rsi": round(rsi_val, 2),
-                "shares": shares,
-                "pnl": round(pnl, 2),
-                "pnl_percent": round(pnl_percent, 2)
-            })
-            shares = 0
-        
+            pending_action = ("SELL", date, rsi_val)
+
         equity_curve.append({"date": date, "equity": round(capital + shares * price, 2)})
     
     final_equity = capital + shares * df["Close"].iloc[-1]

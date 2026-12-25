@@ -1,30 +1,47 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, request } from './client';
+import { ApiError, clearSessionToken, request, setSessionToken } from './client';
 
 const originalFetch = globalThis.fetch;
 
 describe('api client', () => {
   beforeEach(() => {
+    clearSessionToken();
     localStorage.clear();
   });
 
   afterEach(() => {
+    clearSessionToken();
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
   });
 
-  it('adds auth and JSON headers when a token is present', async () => {
-    localStorage.setItem('auth_token', 'test-token');
+  it('adds auth, credentials, and JSON headers when an in-memory session token is set', async () => {
+    setSessionToken('test-token');
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       expect(headers.get('Authorization')).toBe('Bearer test-token');
       expect(headers.get('Content-Type')).toBe('application/json');
+      expect(init?.credentials).toBe('include');
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const result = await request<{ ok: boolean }>('/health');
     expect(result).toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not read auth tokens from localStorage and includes cookies', async () => {
+    localStorage.setItem('auth_token', 'legacy-localstorage-token');
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('Authorization')).toBeNull();
+      expect(init?.credentials).toBe('include');
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await request<{ ok: boolean }>('/health');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

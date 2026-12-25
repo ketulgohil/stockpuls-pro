@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import os
+import ssl
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator, Dict, Tuple
 
 from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -23,15 +24,44 @@ if not DATABASE_URL:
 # Strip unsupported query parameters for asyncpg (e.g., channel_binding)
 from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
 
-def _strip_asyncpg_params(url: str) -> str:
-    """Remove query parameters not supported by asyncpg."""
+def build_asyncpg_connect_args(url: str) -> Tuple[str, Dict[str, Any]]:
+    """Strip DSN params unsupported by asyncpg while preserving explicit SSL policy.
+
+    Maps PostgreSQL ``sslmode`` values explicitly to ``connect_args['ssl']`` so
+    stripping ``sslmode`` from the URL never silently weakens TLS verification.
+    """
     parsed = urlparse(url)
     query_params = parse_qs(parsed.query)
-    # Remove parameters that asyncpg doesn't support
-    unsupported = {"channel_binding", "sslmode"}  # sslmode handled by asyncpg internally
+    sslmode_vals = query_params.get("sslmode")
+    sslmode = sslmode_vals[0].strip().lower() if sslmode_vals else None
+
+    connect_args: Dict[str, Any] = {}
+    if sslmode == "disable":
+        connect_args["ssl"] = False
+    elif sslmode == "require":
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        connect_args["ssl"] = ctx
+    elif sslmode == "verify-ca":
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        connect_args["ssl"] = ctx
+    elif sslmode == "verify-full":
+        connect_args["ssl"] = ssl.create_default_context()
+
+    unsupported = {"channel_binding", "sslmode"}
     filtered = {k: v for k, v in query_params.items() if k not in unsupported}
     new_query = urlencode(filtered, doseq=True)
-    return urlunparse(parsed._replace(query=new_query))
+    return urlunparse(parsed._replace(query=new_query)), connect_args
+
+
+def _strip_asyncpg_params(url: str) -> str:
+    """Remove query parameters not supported by asyncpg."""
+    cleaned_url, _ = build_asyncpg_connect_args(url)
+    return cleaned_url
+
 
 if DATABASE_URL.startswith("postgresql://"):
     ASYNC_DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
@@ -40,8 +70,8 @@ elif DATABASE_URL.startswith("postgres://"):
 else:
     ASYNC_DATABASE_URL = DATABASE_URL
 
-# Strip unsupported params for asyncpg
-ASYNC_DATABASE_URL = _strip_asyncpg_params(ASYNC_DATABASE_URL)
+# Strip unsupported params for asyncpg while preserving explicit SSL connect_args
+ASYNC_DATABASE_URL, ASYNC_CONNECT_ARGS = build_asyncpg_connect_args(ASYNC_DATABASE_URL)
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy Base & Metadata
@@ -68,6 +98,7 @@ async_engine = create_async_engine(
     pool_pre_ping=True,
     pool_size=10,
     max_overflow=20,
+    connect_args=ASYNC_CONNECT_ARGS,
 )
 
 async_session_factory = async_sessionmaker(

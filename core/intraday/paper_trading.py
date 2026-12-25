@@ -43,6 +43,7 @@ class PaperTradingDesk:
 
     def _save_state(self):
         os.makedirs(os.path.dirname(os.path.abspath(self.storage_file)), exist_ok=True)
+        tmp_file = f"{self.storage_file}.tmp"
         try:
             data = {
                 "initial_capital": self.initial_capital,
@@ -52,12 +53,48 @@ class PaperTradingDesk:
                 "auto_trade_config": self.auto_trade_config,
                 "updated_at": datetime.now().isoformat()
             }
-            tmp_file = f"{self.storage_file}.tmp"
             with open(tmp_file, "w") as f:
                 json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_file, self.storage_file)
         except Exception as e:
             logger.error(f"Failed to save paper trading state to {self.storage_file}: {e}")
+            try:
+                if os.path.exists(tmp_file):
+                    os.remove(tmp_file)
+            except OSError:
+                pass
+            raise
+
+    def archive_and_reset(self, initial_capital: float = 1000000.0) -> Optional[str]:
+        """Archive current state non-destructively before resetting capital and positions."""
+        if float(initial_capital) <= 0:
+            raise ValueError("initial_capital must be positive")
+        archive_path: Optional[str] = None
+        if os.path.exists(self.storage_file):
+            base_dir = os.path.dirname(os.path.abspath(self.storage_file))
+            stem = os.path.splitext(os.path.basename(self.storage_file))[0]
+            stamp = datetime.utcnow().strftime("%Y%m%dT%H%M%S_%f")
+            archive_path = os.path.join(base_dir, f"{stem}.archive.{stamp}.json")
+            with open(self.storage_file, "r", encoding="utf-8") as src:
+                existing_data = src.read()
+            tmp_archive = f"{archive_path}.tmp"
+            with open(tmp_archive, "w", encoding="utf-8") as dst:
+                dst.write(existing_data)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(tmp_archive, archive_path)
+        prev = (self.cash, self.initial_capital, list(self.positions))
+        self.cash = float(initial_capital)
+        self.initial_capital = float(initial_capital)
+        self.positions = []
+        try:
+            self._save_state()
+        except Exception:
+            self.cash, self.initial_capital, self.positions = prev
+            raise
+        return archive_path
 
     def execute_buy(
         self,
@@ -70,15 +107,20 @@ class PaperTradingDesk:
         engine: Optional[Any] = None,
         *,
         entry_time: Optional[str] = None,
+        price_source: Optional[str] = None,
         metadata: Optional[dict] = None,
     ) -> dict:
         clean_symbol = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
 
         price = entry_price
+        resolved_source = price_source
         if price is None and engine is not None:
             quotes = engine.get_latest_quotes()
             quote = quotes.get(clean_symbol, {})
             price = quote.get("last_price") or quote.get("ltp") or quote.get("price")
+            resolved_source = resolved_source or "market_quote"
+        elif price is not None and resolved_source is None:
+            resolved_source = "manual_custom" if engine is None else "market_quote"
 
         if price is None or price <= 0:
             raise ValueError(f"Valid entry price required to execute buy for {clean_symbol}")
@@ -87,6 +129,7 @@ class PaperTradingDesk:
         if self.cash < total_cost:
             raise ValueError(f"Insufficient cash: have {self.cash}, need {total_cost}")
 
+        prev_cash = self.cash
         self.cash -= total_cost
         position_id = str(uuid.uuid4())[:8]
 
@@ -95,6 +138,7 @@ class PaperTradingDesk:
             "symbol": clean_symbol,
             "quantity": quantity,
             "entry_price": price,
+            "price_source": resolved_source or "manual_custom",
             "stop_loss": stop_loss,
             "target": target,
             "notes": notes,
@@ -111,7 +155,12 @@ class PaperTradingDesk:
             position.update(metadata)
 
         self.positions.append(position)
-        self._save_state()
+        try:
+            self._save_state()
+        except Exception:
+            self.positions.pop()
+            self.cash = prev_cash
+            raise
         logger.info(f"Executed BUY paper trade for {quantity} {clean_symbol} @ {price} (SL: {stop_loss}, Target: {target})")
         return position
 

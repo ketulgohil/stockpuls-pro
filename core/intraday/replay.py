@@ -24,6 +24,8 @@ by one strategy consuming another's capital.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -413,6 +415,49 @@ def _run_strategy(strategy, sessions, records, dates, starting_capital, slippage
     }
 
 
+def build_replay_validation_summary(sessions, dates, walk_forward, slippage):
+    """Build a deterministic validation summary for an intraday replay run."""
+    canonical = json.dumps(
+        {
+            "dates": dates,
+            "symbols": sorted(sessions),
+            "sessions": {
+                sym: {
+                    day: [
+                        [slot, bar["open"], bar["high"], bar["low"], bar["close"], bar["volume"]]
+                        for slot, bar in sorted(days[day].items())
+                    ]
+                    for day in sorted(days)
+                }
+                for sym, days in sorted(sessions.items())
+            },
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    data_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    disjoint = False
+    is_range = None
+    oos_range = None
+    if walk_forward:
+        is_sessions = walk_forward["in_sample"]["sessions"]
+        oos_sessions = walk_forward["out_of_sample"]["sessions"]
+        if is_sessions:
+            is_range = {"start_date": is_sessions[0], "end_date": is_sessions[-1]}
+        if oos_sessions:
+            oos_range = {"start_date": oos_sessions[0], "end_date": oos_sessions[-1]}
+        disjoint = bool(is_sessions and oos_sessions and oos_sessions[0] > is_sessions[-1])
+    return {
+        "data_hash": data_hash,
+        "session_count": len(dates),
+        "slippage_rate": float(slippage),
+        "split_disjoint": disjoint,
+        "in_sample_range": is_range,
+        "out_of_sample_range": oos_range,
+        "embargo_sessions": walk_forward["embargo_sessions"] if walk_forward else 0,
+    }
+
+
 def run_replay(sessions, daily, strategies=None, starting_capital=STARTING_CAPITAL,
                slippage=SLIPPAGE_RATE, min_price=DEFAULT_PRICE_FLOOR,
                min_volume=DEFAULT_MIN_VOLUME, split_ratio=0.70, embargo_sessions=1):
@@ -475,7 +520,79 @@ def run_replay(sessions, daily, strategies=None, starting_capital=STARTING_CAPIT
         "strategies": reports,
         "comparison": comparison(reports),
         "walk_forward": walk_forward,
+        "validation_summary": build_replay_validation_summary(sessions, dates, walk_forward, slippage),
         "notes": _NOTES,
+    }
+
+
+def run_rolling_walk_forward(
+    sessions,
+    daily,
+    *,
+    strategies=None,
+    train_sessions: int = 5,
+    test_sessions: int = 2,
+    embargo_sessions: int = 1,
+    step_sessions: int | None = None,
+    starting_capital: float = STARTING_CAPITAL,
+    slippage: float = SLIPPAGE_RATE,
+):
+    """Run disjoint rolling walk-forward folds with explicit embargo separation.
+
+    Returns fold ranges, per-fold in-sample and out-of-sample comparison metrics,
+    and methodology notes stating clearly that historical simulation provides
+    no guarantee of future returns.
+    """
+    if train_sessions < 1 or test_sessions < 1 or embargo_sessions < 0:
+        raise ValueError("invalid rolling walk-forward window sizes")
+    step = int(step_sessions) if step_sessions is not None else int(test_sessions)
+    if step < 1:
+        raise ValueError("step_sessions must be >= 1")
+    selected = list(strategies) if strategies else list(STRATEGY_ORDER)
+    sessions_clean = {_clean(sym): val for sym, val in sessions.items()}
+    daily_clean = {_clean(sym): val for sym, val in daily.items()}
+    dates = sorted({d for sym in sessions_clean for d in sessions_clean[sym]})
+    min_needed = train_sessions + embargo_sessions + test_sessions
+    folds = []
+    start = 0
+    while start + min_needed <= len(dates):
+        train_end = start + train_sessions
+        test_start = train_end + embargo_sessions
+        test_end = test_start + test_sessions
+        train_dates = dates[start:train_end]
+        test_dates = dates[test_start:test_end]
+        is_reports = {
+            name: _run_strategy(name, sessions_clean, {}, train_dates, float(starting_capital), float(slippage))
+            for name in selected
+        }
+        oos_reports = {
+            name: _run_strategy(name, sessions_clean, {}, test_dates, float(starting_capital), float(slippage))
+            for name in selected
+        }
+        folds.append({
+            "fold_index": len(folds),
+            "in_sample_sessions": train_dates,
+            "out_of_sample_sessions": test_dates,
+            "embargo_sessions": embargo_sessions,
+            "disjoint": test_dates[0] > train_dates[-1],
+            "in_sample_net_pnl": {k: v["net_pnl"] for k, v in is_reports.items()},
+            "out_of_sample_net_pnl": {k: v["net_pnl"] for k, v in oos_reports.items()},
+            "out_of_sample_fills": {k: v["fills"] for k, v in oos_reports.items()},
+        })
+        start += step
+
+    return {
+        "fold_count": len(folds),
+        "train_sessions": train_sessions,
+        "test_sessions": test_sessions,
+        "embargo_sessions": embargo_sessions,
+        "step_sessions": step,
+        "folds": folds,
+        "methodology": (
+            "Rolling disjoint walk-forward simulation with next-bar-open fills, "
+            "statutory costs, and embargo separation. Historical results do not "
+            "guarantee future returns."
+        ),
     }
 
 

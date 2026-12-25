@@ -29,12 +29,18 @@ from core.intraday.risk_engine import (
     validate_risk_checks,
 )
 from core.intraday.signals import ConfluenceSignalEngine
+from core.strategy_lab.eligibility import (
+    compute_config_hash,
+    evaluate_trial_strategy_eligibility,
+    is_shadow_only_strategy,
+    resolve_approver,
+)
 from core.strategy_lab.indicators import compute_agp123r_approx, compute_atr
 from core.trader_core.calendar import IST
 from core.upstox.stream import quote_trade_time
 
 STARTING_CAPITAL = 50_000
-MAX_ENTRIES = 5
+MAX_ENTRIES: int | None = None  # None = no entry cap; trade until available cash runs out
 POSITION_CAP = STARTING_CAPITAL * 0.15
 BAR = timedelta(minutes=5)
 MIN_STOP_PCT = 0.0025  # 0.25% minimum stop distance to avoid noise-tight setups
@@ -260,6 +266,8 @@ class PaperTrialDesk(PaperTradingDesk):
         self.last_confirmation_bar = {}
         self.strategy_modes = dict(DEFAULT_STRATEGY_MODES)
         self.strategy_configs = default_strategy_configs()
+        self.strategy_config_history: dict[str, list[dict]] = {}
+        self.strategy_approvals: dict[str, dict] = {}
         self.risk_config = default_risk_config()
         self.selection_mode = "multi"
         self.fixed_strategy_id = None
@@ -284,7 +292,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self.candidates = data.get("candidates", [])
         self.last_confirmation_bar = data.get("last_confirmation_bar", {})
         saved_modes = data.get("strategy_modes") or {}
-        self.strategy_modes = {
+        raw_modes = {
             **DEFAULT_STRATEGY_MODES,
             **{
                 key: mode for key, mode in saved_modes.items()
@@ -298,6 +306,14 @@ class PaperTrialDesk(PaperTradingDesk):
                 base = merged_cfgs.get(key, {})
                 merged_cfgs[key] = {**base, **cfg}
         self.strategy_configs = merged_cfgs
+        if isinstance(data.get("strategy_config_history"), dict):
+            self.strategy_config_history = data["strategy_config_history"]
+        if isinstance(data.get("strategy_approvals"), dict):
+            self.strategy_approvals = data["strategy_approvals"]
+        self.strategy_modes = {
+            key: self._effective_mode_for(key, mode)
+            for key, mode in raw_modes.items()
+        }
         saved_risk = data.get("risk_config") or {}
         if isinstance(saved_risk, dict):
             self.risk_config = {**default_risk_config(), **saved_risk}
@@ -332,6 +348,8 @@ class PaperTrialDesk(PaperTradingDesk):
             "last_confirmation_bar": self.last_confirmation_bar,
             "strategy_modes": self.strategy_modes,
             "strategy_configs": self.strategy_configs,
+            "strategy_config_history": self.strategy_config_history,
+            "strategy_approvals": self.strategy_approvals,
             "risk_config": self.risk_config,
             "selection_mode": self.selection_mode,
             "fixed_strategy_id": self.fixed_strategy_id,
@@ -375,19 +393,123 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
         return self.risk_config
 
+    def _effective_mode_for(self, strategy_id: str, requested_mode: str) -> str:
+        approval = self.strategy_approvals.get(strategy_id) or {}
+        cfg = self.strategy_configs.get(strategy_id)
+        elig = evaluate_trial_strategy_eligibility(
+            strategy_id,
+            requested_mode=requested_mode,
+            config=self._config_hash_payload(cfg) if isinstance(cfg, dict) else None,
+            approved_config_hash=approval.get("config_hash"),
+            verified=bool(approval.get("verified")),
+            approved=approval.get("status") == "approved",
+            deprecated=approval.get("status") == "deprecated",
+        )
+        return elig["effective_mode"]
+
+    def _config_hash_payload(self, cfg: dict) -> dict:
+        return {
+            k: v for k, v in cfg.items()
+            if k not in ("version", "status", "config_hash", "approved_by", "approved_at", "mode")
+        }
+
     def update_strategy_config(self, strategy_id: str, updates: dict):
         if not strategy_id or not isinstance(updates, dict):
             raise ValueError("Valid strategy_id and updates dict required")
-        existing = self.strategy_configs.get(strategy_id, {"strategy_id": strategy_id, "version": 0})
+        if "mode" in updates and updates["mode"] not in STRATEGY_MODES:
+            raise ValueError(f"mode must be one of {', '.join(STRATEGY_MODES)}")
+
+        existing = dict(self.strategy_configs.get(strategy_id, {"strategy_id": strategy_id, "version": 0}))
+        approval = self.strategy_approvals.get(strategy_id)
+        was_approved = (
+            existing.get("status") == "approved"
+            or (isinstance(approval, dict) and approval.get("status") == "approved")
+        )
+        if was_approved:
+            history = self.strategy_config_history.setdefault(strategy_id, [])
+            if not any(h.get("version") == existing.get("version") for h in history):
+                history.append(dict(existing))
+
         new_version = int(existing.get("version", 0)) + 1
         merged = {**existing, **updates, "strategy_id": strategy_id, "version": new_version}
+        if was_approved:
+            merged["status"] = "draft"
+            merged["mode"] = "shadow"
+            merged.pop("approved_by", None)
+            merged.pop("approved_at", None)
+            if isinstance(approval, dict):
+                approval["status"] = "deprecated"
+                self.strategy_approvals[strategy_id] = approval
+        else:
+            merged.setdefault("status", "draft")
+
+        cfg_hash = compute_config_hash(self._config_hash_payload(merged))
+        merged["config_hash"] = cfg_hash
+
+        requested_mode = merged.get("mode", self.strategy_modes.get(strategy_id, "shadow"))
+        if requested_mode == "live":
+            elig = evaluate_trial_strategy_eligibility(
+                strategy_id,
+                requested_mode="live",
+                config=self._config_hash_payload(merged),
+                approved_config_hash=(approval or {}).get("config_hash") if isinstance(approval, dict) else None,
+                verified=bool((approval or {}).get("verified")) if isinstance(approval, dict) else False,
+                approved=bool(isinstance(approval, dict) and approval.get("status") == "approved"),
+                deprecated=bool(isinstance(approval, dict) and approval.get("status") == "deprecated"),
+            )
+            if not elig["paper_execution_allowed"]:
+                raise ValueError(
+                    f"strategy '{strategy_id}' is not eligible for live paper execution: "
+                    + ", ".join(elig["reasons"])
+                )
+
         self.strategy_configs[strategy_id] = merged
-        if "mode" in updates and updates["mode"] in STRATEGY_MODES:
-            self.strategy_modes[strategy_id] = updates["mode"]
-        if "label" in updates:
+        self.strategy_config_history.setdefault(strategy_id, []).append(dict(merged))
+        if "mode" in updates:
+            self.strategy_modes[strategy_id] = self._effective_mode_for(strategy_id, merged["mode"])
+        elif was_approved:
+            self.strategy_modes[strategy_id] = "shadow"
+        if "label" in updates and strategy_id in STRATEGY_LABELS:
             STRATEGY_LABELS[strategy_id] = str(updates["label"])
         self._save_state()
         return merged
+
+    def approve_trial_strategy(
+        self,
+        strategy_id: str,
+        *,
+        approved_by: str | None = None,
+        authenticated_identity: str | None = None,
+        verified: bool = False,
+    ) -> dict:
+        if strategy_id not in self.strategy_configs and strategy_id not in STRATEGY_LABELS:
+            raise ValueError(f"unknown strategy: {strategy_id}")
+        if type(verified) is not bool:
+            raise ValueError("verified must be a strict boolean")
+        if is_shadow_only_strategy(strategy_id) and not verified:
+            raise ValueError(f"strategy '{strategy_id}' requires verified=True before approval")
+        approver = resolve_approver(authenticated_identity, approved_by)
+        cfg = dict(self.strategy_configs.get(strategy_id, {"strategy_id": strategy_id, "version": 1}))
+        cfg_hash = compute_config_hash(self._config_hash_payload(cfg))
+        now_iso = datetime.now(IST).isoformat()
+        approval_record = {
+            "strategy_id": strategy_id,
+            "version": int(cfg.get("version", 1)),
+            "config_hash": cfg_hash,
+            "approved_by": approver,
+            "approved_at": now_iso,
+            "verified": verified,
+            "status": "approved",
+        }
+        cfg["status"] = "approved"
+        cfg["config_hash"] = cfg_hash
+        cfg["approved_by"] = approver
+        cfg["approved_at"] = now_iso
+        self.strategy_configs[strategy_id] = cfg
+        self.strategy_approvals[strategy_id] = approval_record
+        self.strategy_config_history.setdefault(strategy_id, []).append(dict(cfg))
+        self._save_state()
+        return approval_record
 
     def trigger_kill_switch(self, reason: str, close_existing: bool | None = None, now: datetime | None = None):
         ts = (now or datetime.now(IST)).isoformat()
@@ -428,17 +550,18 @@ class PaperTrialDesk(PaperTradingDesk):
                 "strategy_configs": self.strategy_configs,
                 "decision_log_count": len(self.decision_log),
                 "strategies": [
-                    {"key": key, "label": label, "mode": self.strategy_modes.get(key, "shadow")}
+                    {"key": key, "label": label, "mode": self.strategy_mode(key)}
                     for key, label in STRATEGY_LABELS.items()
                 ],
                 "review_sessions": self.review_history.available_sessions(),
                 "discovery": self.discovery.review()}
 
     def strategy_mode(self, strategy):
-        return self.strategy_modes.get(strategy, "shadow")
+        requested = self.strategy_modes.get(strategy, "shadow")
+        return self._effective_mode_for(strategy, requested)
 
     def set_strategy_modes(self, modes):
-        """Update per-strategy modes. Unknown keys or values are rejected."""
+        """Update per-strategy modes. Unknown keys, bad values, or ineligible live promotions are rejected."""
         unknown = sorted(key for key in modes if key not in STRATEGY_LABELS)
         if unknown:
             raise ValueError("unknown strategies: %s" % ", ".join(unknown))
@@ -446,6 +569,24 @@ class PaperTrialDesk(PaperTradingDesk):
         if invalid:
             raise ValueError("mode must be one of %s, not %s" % (
                 ", ".join(STRATEGY_MODES), ", ".join(invalid)))
+        for key, mode in modes.items():
+            if mode == "live":
+                approval = self.strategy_approvals.get(key) or {}
+                cfg = self.strategy_configs.get(key)
+                elig = evaluate_trial_strategy_eligibility(
+                    key,
+                    requested_mode="live",
+                    config=self._config_hash_payload(cfg) if isinstance(cfg, dict) else None,
+                    approved_config_hash=approval.get("config_hash"),
+                    verified=bool(approval.get("verified")),
+                    approved=approval.get("status") == "approved",
+                    deprecated=approval.get("status") == "deprecated",
+                )
+                if not elig["paper_execution_allowed"]:
+                    raise ValueError(
+                        "strategy %r is not eligible for live mode: %s"
+                        % (key, ", ".join(elig["reasons"]))
+                    )
         self.strategy_modes.update(modes)
         for key, mode in modes.items():
             if key in self.strategy_configs:
@@ -750,7 +891,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 result, reason, approved = "Shadow mode: candidate recorded, not filled", "shadow_mode", 0
             elif self.kill_switch.get("active"):
                 result, reason, approved = "Kill switch active: new entries blocked", "kill_switch", 0
-            elif len(entries) >= MAX_ENTRIES or open_count >= MAX_ENTRIES:
+            elif MAX_ENTRIES is not None and (len(entries) >= MAX_ENTRIES or open_count >= MAX_ENTRIES):
                 result, reason, approved = "Daily or open position limit reached", "daily_limit", 0
             elif proposed < 1:
                 result, reason, approved = "Above available position budget", "budget", 0
@@ -936,11 +1077,15 @@ class PaperTrialDesk(PaperTradingDesk):
                 snap = compute_indicator_snapshot(hist)
                 ev = evaluate_strategy_entry(strategy, snap)
                 if ev["qualified"] and ev["direction"] == "LONG":
-                    # Fill on next bar open when available to avoid close-fill lookahead
-                    if i + 1 < len(candles_5m):
-                        raw_entry = float(candles_5m[i + 1].get("open", candles_5m[i + 1]["close"]))
-                    else:
-                        raw_entry = float(bar["close"])
+                    # Never fill without a next eligible bar in the same session.
+                    if i + 1 >= len(candles_5m):
+                        continue
+                    next_bar = candles_5m[i + 1]
+                    next_bar_time = str(next_bar.get("timestamp") or next_bar.get("time") or "")
+                    next_session_day = next_bar_time[:10] if len(next_bar_time) >= 10 else session_day
+                    if next_session_day != session_day:
+                        continue
+                    raw_entry = float(next_bar.get("open", next_bar["close"]))
                     fill_entry = apply_slippage(raw_entry, "BUY", slip)
                     sizing = calculate_position_size(
                         available_cash=cash,
@@ -960,8 +1105,9 @@ class PaperTrialDesk(PaperTradingDesk):
                             "strategy": strategy_id,
                             "strategy_version": ev["strategy_version"],
                             "direction": "LONG",
-                            "entry_time": bar_time,
-                            "created_at": bar_time,
+                            "signal_time": bar_time,
+                            "entry_time": next_bar_time,
+                            "created_at": next_bar_time,
                             "entry_price": round(fill_entry, 4),
                             "stop_loss": ev["stop_loss"],
                             "target": ev["target_1"],

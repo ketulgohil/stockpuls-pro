@@ -2,7 +2,7 @@ import asyncio
 import logging
 from datetime import datetime, time
 from typing import Dict, List, Optional, Any, Callable
-from core.upstox.client import UpstoxClient
+from core.upstox.client import UpstoxClient, get_rate_limit_wait
 from core.trader_core import IST
 
 logger = logging.getLogger("upstox_stream")
@@ -158,7 +158,7 @@ class UpstoxMarketEngine:
     async def _poll_loop(self):
         while self._running:
             await self.poll_once()
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(max(5.0, get_rate_limit_wait()))
 
     def subscribe(self, callback: Callable):
         if callback not in self._subscribers:
@@ -182,6 +182,13 @@ class UpstoxMarketEngine:
                     cumulative_volume: Optional[int] = None):
         clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
         quote_volume = volume if cumulative_volume is None else cumulative_volume
+
+        # Reject out-of-order ticks before mutating quote cache or candles
+        existing_candles = self._candles_5m.get(clean_sym)
+        minute_bucket = (timestamp.minute // 5) * 5
+        bucket_time = timestamp.replace(minute=minute_bucket, second=0, microsecond=0).isoformat()
+        if existing_candles and bucket_time < existing_candles[-1]["timestamp"]:
+            return
 
         # Update quote cache — merge into the existing full quote (vwap,
         # change %, ohlc) instead of replacing it with a minimal dict.
@@ -239,6 +246,9 @@ class UpstoxMarketEngine:
             self._candles_5m[clean_sym] = []
 
         candles = self._candles_5m[clean_sym]
+        if candles and bucket_time < candles[-1]["timestamp"]:
+            # Reject out-of-order ticks that would corrupt historical bar order
+            return
         if candles and candles[-1]["timestamp"] == bucket_time:
             c = candles[-1]
             c["high"] = max(c["high"], price)
@@ -260,6 +270,19 @@ class UpstoxMarketEngine:
 
     def get_latest_quotes(self) -> Dict[str, dict]:
         return self._quotes
+
+    def get_normalized_quotes(self, now: Optional[datetime] = None, *, market_open: bool = True) -> Dict[str, dict]:
+        """Return latest quotes normalized through ``core.trader_core.contracts``."""
+        from core.trader_core.contracts import MarketDataValidationError, normalize_quote_dict
+
+        out: Dict[str, dict] = {}
+        for sym, q in self._quotes.items():
+            try:
+                norm = normalize_quote_dict(sym, q, provider="upstox", now=now, market_open=market_open)
+                out[norm.symbol] = norm.to_dict()
+            except MarketDataValidationError:
+                continue
+        return out
 
     def get_5m_candles(self, symbol: str) -> List[dict]:
         clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()

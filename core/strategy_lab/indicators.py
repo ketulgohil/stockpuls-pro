@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
+from .eligibility import evaluate_indicator_eligibility
 from .media import LabError
 
 FIDELITIES = ("exact", "approximate", "modified")
@@ -181,10 +182,11 @@ def _decode_version(row) -> Dict[str, Any]:
     item = dict(row)
     for key in ("parameters", "formula_spec", "open_questions", "evidence_refs", "overlay_schema"):
         item[key] = json.loads(item[key]) if isinstance(item[key], str) else item[key]
-    item["paper_execution_allowed"] = (
-        item["status"] == "verified"
-        and len(item["open_questions"]) == 0
-    )
+    elig = evaluate_indicator_eligibility(item)
+    item["paper_execution_allowed"] = elig["paper_execution_allowed"]
+    item["shadow_eligible"] = elig["shadow_eligible"]
+    item["research_verified"] = elig["research_verified"]
+    item["eligibility_reasons"] = elig["reasons"]
     return item
 
 

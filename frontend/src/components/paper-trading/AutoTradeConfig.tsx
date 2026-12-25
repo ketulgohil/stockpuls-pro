@@ -253,7 +253,7 @@ export function AutoTradeConfig() {
         <div className="rounded-lg border border-border bg-card p-4">
           <p role="status" className="font-medium">{PAPER_TRIAL_STATUS[data.status] ?? data.status}</p>
           <p className="text-sm text-muted-foreground">
-            {data.max_entries} entries per day · {formatQuotePrice(data.position_cap)} maximum per position · Long-only · {(data.product_type ?? 'MIS') === 'CNC' ? 'CNC (Delivery — holds overnight)' : 'MIS (Intraday — session exit)'}
+            {data.max_entries == null ? 'Until cash available' : `${data.max_entries} entries per day`} · {formatQuotePrice(data.position_cap)} maximum per position · Long-only · {(data.product_type ?? 'MIS') === 'CNC' ? 'CNC (Delivery — holds overnight)' : 'MIS (Intraday — session exit)'}
           </p>
           {data.last_scan && <p className="text-sm text-muted-foreground">Last scan {formatTrialTime(data.last_scan)} IST</p>}
           <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -306,7 +306,7 @@ export function AutoTradeConfig() {
           <h3 className="font-semibold">Strategy execution</h3>
           <p className="text-sm text-muted-foreground">Shadow records signals. Paper execution can open simulated positions when entries are enabled.</p>
           <p className="mt-2 text-xs text-muted-foreground">
-            {data.max_entries} entries per session · {formatQuotePrice(data.position_cap)} maximum per position. Pausing entries keeps stop-loss, target, and session exits active.
+            {data.max_entries == null ? 'Until cash available' : `${data.max_entries} entries per session`} · {formatQuotePrice(data.position_cap)} maximum per position. Pausing entries keeps stop-loss, target, and session exits active.
           </p>
           {!data.strategies?.length ? <p className="mt-3 text-sm text-muted-foreground">Strategy settings are unavailable.</p> :
             <form className="mt-4 space-y-3" onSubmit={event => {
@@ -316,7 +316,7 @@ export function AutoTradeConfig() {
               <div className="grid gap-3 md:grid-cols-3">
                 {data.strategies.map(strategy => <label key={strategy.key} className="min-w-0 rounded-lg border border-border bg-muted/20 p-3 text-sm">
                   <span className="block font-medium">{strategy.label}</span>
-                  <span className="block text-xs text-muted-foreground">Saved: {strategy.mode === 'live' ? 'Paper execution' : 'Shadow'}</span>
+                  <span className="block text-xs text-muted-foreground">Saved: {strategy.mode === 'live' ? 'Paper active' : 'Shadow'}</span>
                   <select className="mt-3 w-full rounded border bg-card p-2 text-sm" value={draft[strategy.key] ?? strategy.mode}
                     aria-label={strategy.label + ' execution mode'} disabled={busy || needsKey}
                     onChange={event => {
@@ -326,7 +326,7 @@ export function AutoTradeConfig() {
                       setFeedback('');
                     }}>
                     <option value="shadow">Shadow</option>
-                    <option value="live">Paper execution</option>
+                    <option value="live">Paper active</option>
                   </select>
                 </label>)}
               </div>
@@ -398,8 +398,8 @@ export function AutoTradeConfig() {
                   ['risk_per_trade_pct', 'Risk / trade (%)'],
                   ['max_daily_loss_pct', 'Max daily loss (%)'],
                   ['max_total_drawdown_pct', 'Max drawdown (%)'],
-                  ['max_open_positions', 'Max open positions'],
-                  ['max_trades_per_day', 'Max trades / day'],
+                  ['max_open_positions', 'Max open positions (0 = unlimited)'],
+                  ['max_trades_per_day', 'Max trades / day (0 = unlimited)'],
                   ['max_consecutive_losses', 'Max losing streak'],
                   ['min_risk_reward', 'Min R:R ratio'],
                   ['slippage_rate', 'Slippage rate'],

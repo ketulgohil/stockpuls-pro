@@ -26,10 +26,35 @@ from core.strategy_lab.paper import (
     set_execution_enabled,
     set_paused,
 )
+from core.strategy_lab.indicators import create_indicator, create_version, seed_agp123r
+from core.strategy_lab.validation import register_indicator_engine
+
+
+def _create_approved_strategy_version(store, slug, bars):
+    engine_name = f"paper_test_engine_{slug}"
+    register_indicator_engine(
+        engine_name,
+        lambda b, _p: {"signals": [{"bar_time": b[0]["time"], "confirmed_at": b[0]["time"], "direction": "bullish", "signal_kind": "break"}]},
+    )
+    create_indicator(store, slug=engine_name, name=engine_name, fidelity="exact", status="verified")
+    iv = create_version(
+        store,
+        engine_name,
+        parameters={},
+        formula_spec={"engine": engine_name},
+        fidelity="exact",
+        status="verified",
+        open_questions=[],
+    )
+    create_strategy(store, slug=slug, name=f"Strat {slug}")
+    sv = create_strategy_version(store, slug, indicator_version_id=iv["id"])
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
+    return approve_strategy_version(store, sv["id"], approved_by="tester")
 from core.strategy_lab.strategies import (
     approve_strategy_version,
     create_strategy,
     create_strategy_version,
+    deprecate_strategy_version,
     run_backtest,
 )
 
@@ -81,14 +106,11 @@ def test_two_portfolios_trade_same_symbol_isolated(store):
     a1 = create_account(store, slug="alpha", name="Alpha", execution_enabled=True)
     a2 = create_account(store, slug="beta", name="Beta", execution_enabled=True)
 
-    create_strategy(store, slug="s1", name="Strat 1")
-    sv = create_strategy_version(store, "s1")
     bars = [
-        {"time": _utc(-3600 * (3 - i)).isoformat(), "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}
+        {"time": _utc(-3600 * (3 - i)).isoformat(), "open": 100, "high": 103 if i >= 2 else 101, "low": 99, "close": 101, "volume": 10}
         for i in range(4)
     ]
-    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", indicator_signals=[])
-    approve_strategy_version(store, sv["id"], approved_by="tester")
+    sv = _create_approved_strategy_version(store, "s1", bars)
 
     o1 = execute_paper_order(
         store, "alpha", execution_key="k1", symbol="BTCUSD", side="buy",
@@ -210,6 +232,61 @@ def test_gates_stale_quote_pause_risk_and_idempotency(store):
     )
     assert r4["reject_reason"] == "account_paused"
 
+    # Strict boolean validation (no bool("false") coercion)
+    with pytest.raises(LabError, match="invalid_input"):
+        set_execution_enabled(store, "guarded", "false")
+    with pytest.raises(LabError, match="invalid_input"):
+        set_paused(store, "guarded", "false")
+
+
+def test_deprecated_unresolved_and_hash_mismatch_rejected(store):
+    now = _utc()
+    create_account(store, slug="strict", name="Strict", execution_enabled=True)
+    bars = [
+        {"time": _utc(-3600 * (3 - i)).isoformat(), "open": 100, "high": 103 if i >= 2 else 101, "low": 99, "close": 101, "volume": 10}
+        for i in range(4)
+    ]
+    approved = _create_approved_strategy_version(store, "s_strict", bars)
+
+    # Config hash mismatch rejected
+    mismatch = execute_paper_order(
+        store, "strict", execution_key="h1", symbol="BTCUSD", side="buy",
+        qty=1, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="sig-hash",
+        strategy_version_id=approved["id"],
+        expected_config_hash="0" * 64,
+        now=now,
+    )
+    assert mismatch["status"] == "rejected"
+    assert mismatch["reject_reason"] == "config_hash_mismatch"
+
+    # Deprecated approved version rejected
+    deprecate_strategy_version(store, approved["id"], reason="Retired")
+    dep = execute_paper_order(
+        store, "strict", execution_key="h2", symbol="BTCUSD", side="buy",
+        qty=1, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="sig-dep",
+        strategy_version_id=approved["id"],
+        now=now,
+    )
+    assert dep["status"] == "rejected"
+    assert dep["reject_reason"] == "approval_deprecated"
+
+    # Tampered approved status backed by unresolved AGP123R open_questions is STILL rejected
+    seeded = seed_agp123r(store)
+    sv_agp = create_strategy_version(store, "s_strict", indicator_version_id=seeded["version"]["id"])
+    with sqlite3.connect(str(store.path)) as db:
+        db.execute("UPDATE strategy_versions SET status='approved' WHERE id=?", (sv_agp["id"],))
+    blocked = execute_paper_order(
+        store, "strict", execution_key="h3", symbol="BTCUSD", side="buy",
+        qty=1, price=100.0, quote_time=now.isoformat(),
+        source_kind="strategy_version", source_ref="sig-agp",
+        strategy_version_id=sv_agp["id"],
+        now=now,
+    )
+    assert blocked["status"] == "rejected"
+    assert blocked["reject_reason"] == "open_questions_unresolved"
+
 
 def test_migration_from_v5_and_rollback(tmp_path):
     root = tmp_path / "upgrade_v6"
@@ -275,6 +352,18 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
     )
     assert res.status_code == 200
     assert res.json()["execution_enabled"] is False
+    bad_exec = client.post(
+        "/api/strategy-lab/paper/accounts/api_acct/execution",
+        headers=headers,
+        json={"enabled": "false"},
+    )
+    assert bad_exec.status_code == 422
+    bad_pause = client.post(
+        "/api/strategy-lab/paper/accounts/api_acct/pause",
+        headers=headers,
+        json={"paused": "false"},
+    )
+    assert bad_pause.status_code == 422
     rec = client.get("/api/strategy-lab/paper/accounts/api_acct/reconcile", headers=headers)
     assert rec.status_code == 200
     assert rec.json()["live_execution_enabled"] is False

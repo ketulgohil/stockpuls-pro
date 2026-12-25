@@ -303,6 +303,12 @@ def test_walk_forward_uses_disjoint_windows_and_reports_coverage():
     assert split["embargo_sessions"] == 1
     assert split["out_of_sample"]["comparison"][0]["strategy"] == "orb"
     assert result["sessions_by_symbol"] == {"TEST": days}
+    summary = result["validation_summary"]
+    assert summary["split_disjoint"] is True
+    assert summary["in_sample_range"] == {"start_date": "2026-11-16", "end_date": "2026-11-17"}
+    assert summary["out_of_sample_range"] == {"start_date": "2026-11-19", "end_date": "2026-11-19"}
+    assert summary["embargo_sessions"] == 1
+    assert len(summary["data_hash"]) == 64
 
 
 def test_replay_counts_stale_daily_candle_as_skip(monkeypatch):

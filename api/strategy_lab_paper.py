@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from core.auth import verify_api_key
 from core.strategy_lab import LabError, Store
 from core.strategy_lab import paper
+from core.strategy_lab.eligibility import parse_strict_bool
 
 router = APIRouter(
     prefix="/api/strategy-lab/paper",
@@ -24,6 +25,15 @@ _ERROR_STATUS = {
     "duplicate_account": 409,
     "call_closed": 409,
     "reconciliation_failed": 409,
+    "approval_required": 409,
+    "approval_deprecated": 409,
+    "open_questions_unresolved": 409,
+    "indicator_deprecated": 409,
+    "indicator_not_verified": 409,
+    "indicator_not_exact": 409,
+    "indicator_not_found": 404,
+    "shadow_only_strategy": 409,
+    "config_hash_mismatch": 409,
     "unsafe_storage": 503,
     "storage_error": 503,
     "unsupported_schema": 503,
@@ -86,12 +96,20 @@ def get_account(slug_or_id: str):
 
 @router.post("/accounts/{slug_or_id}/pause", name="pause_strategy_lab_paper_account")
 def pause_account(slug_or_id: str, payload: dict = Depends(_json_body)):
-    return _call(paper.set_paused, slug_or_id, bool(payload.get("paused", True)))
+    try:
+        paused = parse_strict_bool(payload.get("paused"), default=True, field="invalid_input")
+    except LabError as exc:
+        raise HTTPException(422, detail=exc.code) from None
+    return _call(paper.set_paused, slug_or_id, paused)
 
 
 @router.post("/accounts/{slug_or_id}/execution", name="set_strategy_lab_execution")
 def set_execution(slug_or_id: str, payload: dict = Depends(_json_body)):
-    return _call(paper.set_execution_enabled, slug_or_id, bool(payload.get("enabled", False)))
+    try:
+        enabled = parse_strict_bool(payload.get("enabled"), default=False, field="invalid_input")
+    except LabError as exc:
+        raise HTTPException(422, detail=exc.code) from None
+    return _call(paper.set_execution_enabled, slug_or_id, enabled)
 
 
 @router.post("/accounts/{slug_or_id}/orders", name="execute_strategy_lab_paper_order")
@@ -111,6 +129,7 @@ def execute_order(slug_or_id: str, payload: dict = Depends(_json_body)):
         source_kind=payload["source_kind"],
         source_ref=payload["source_ref"],
         strategy_version_id=payload.get("strategy_version_id"),
+        expected_config_hash=payload.get("expected_config_hash"),
         signal_time=payload.get("signal_time"),
     )
 

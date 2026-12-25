@@ -57,7 +57,7 @@ it('connects after a 401, refreshes with the verified key and hides private data
   expect(await screen.findByText(video.label)).toBeVisible();
   expect(write).not.toHaveBeenCalled();
   expect(localStorage.getItem('auth_token')).toBe('existing');
-  expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer existing');
+  expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Authorization')).toBeNull();
   click('Refresh');
   expect(await screen.findByLabelText('StockPulse API key')).toHaveValue('');
   expect(screen.queryByText(video.label)).toBeNull();

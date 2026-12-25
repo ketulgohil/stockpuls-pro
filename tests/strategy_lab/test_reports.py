@@ -46,13 +46,24 @@ def test_market_close_scheduling():
 def test_daily_report_reconciles_separates_backtests_and_warns_small_sample(store):
     now = _utc(16, 0)
     create_account(store, slug="alpha", name="Alpha", execution_enabled=True)
+    from core.strategy_lab.indicators import create_indicator, create_version
+    from core.strategy_lab.validation import register_indicator_engine
+    register_indicator_engine(
+        "reports_test_engine",
+        lambda b, _p: {"signals": [{"bar_time": b[0]["time"], "confirmed_at": b[0]["time"], "direction": "bullish", "signal_kind": "break"}]},
+    )
+    create_indicator(store, slug="reports_exact", name="Reports Exact", fidelity="exact", status="verified")
+    iv = create_version(
+        store, "reports_exact", parameters={}, formula_spec={"engine": "reports_test_engine"},
+        fidelity="exact", status="verified", open_questions=[],
+    )
     create_strategy(store, slug="s1", name="Strat 1")
-    sv = create_strategy_version(store, "s1")
+    sv = create_strategy_version(store, "s1", indicator_version_id=iv["id"])
     bars = [
-        {"time": (now - timedelta(hours=3 - i)).isoformat(), "open": 100, "high": 102, "low": 99, "close": 101, "volume": 10}
+        {"time": (now - timedelta(hours=3 - i)).isoformat(), "open": 100, "high": 103 if i >= 2 else 101, "low": 99, "close": 101, "volume": 10}
         for i in range(4)
     ]
-    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", indicator_signals=[])
+    run_backtest(store, sv["id"], "BTCUSD", "1h", bars, split="out_of_sample", data_verified=True, data_source="verified_feed")
     approve_strategy_version(store, sv["id"], approved_by="tester")
 
     # One filled buy + one rejected buy (stale quote)

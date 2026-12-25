@@ -22,8 +22,20 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from .indicators import _parse_iso, _validate_bars, compute_agp123r_approx
+from .eligibility import (
+    check_strategy_approval_eligibility,
+    compute_strategy_version_hash,
+    parse_strict_bool,
+    resolve_approver,
+)
+from .indicators import _parse_iso, _validate_bars
 from .media import LabError
+from .validation import (
+    DEFAULT_MIN_COVERAGE_RATIO,
+    DEFAULT_MIN_TRADES,
+    build_validation_artifact,
+    resolve_indicator_signals,
+)
 
 FIDELITIES = ("exact", "approximate", "modified")
 STRATEGY_STATUSES = ("draft", "approved", "deprecated")
@@ -170,6 +182,7 @@ def _decode_version(row) -> Dict[str, Any]:
     item = dict(row)
     for key in ("rules", "session", "exits", "sizing", "costs"):
         item[key] = json.loads(item[key]) if isinstance(item[key], str) else item[key]
+    item["config_hash"] = compute_strategy_version_hash(item)
     return item
 
 
@@ -305,42 +318,107 @@ def get_strategy_version(store, version_id: str) -> Dict[str, Any]:
         return _decode_version(row)
 
 
+def build_draft_from_spec(spec: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Build a deterministic strategy draft config from a validated schema dict.
+
+    Rejects unknown top-level keys and any executable code fields.
+    """
+    if not isinstance(spec, dict):
+        raise LabError("invalid_input")
+    allowed_sections = {"rules", "session", "exits", "sizing", "costs"}
+    forbidden_keys = set(spec.keys()) - allowed_sections
+    if forbidden_keys:
+        raise LabError("invalid_input")
+    return _merge_and_validate_config(
+        spec.get("rules"),
+        spec.get("session"),
+        spec.get("exits"),
+        spec.get("sizing"),
+        spec.get("costs"),
+    )
+
+
+def diff_strategy_versions(store, from_version_id: str, to_version_id: str) -> Dict[str, Any]:
+    """Compute a structured, auditable diff between two strategy versions."""
+    left = get_strategy_version(store, from_version_id)
+    right = get_strategy_version(store, to_version_id)
+    if left["strategy_id"] != right["strategy_id"]:
+        raise LabError("invalid_input")
+
+    changes: Dict[str, Any] = {}
+    for field in ("indicator_version_id", "status", "rules", "session", "exits", "sizing", "costs"):
+        if left.get(field) != right.get(field):
+            if isinstance(left.get(field), dict) and isinstance(right.get(field), dict):
+                sub_keys = sorted(set(left[field]) | set(right[field]))
+                section_diff = {
+                    k: {"from": left[field].get(k), "to": right[field].get(k)}
+                    for k in sub_keys
+                    if left[field].get(k) != right[field].get(k)
+                }
+                if section_diff:
+                    changes[field] = section_diff
+            else:
+                changes[field] = {"from": left.get(field), "to": right.get(field)}
+
+    return {
+        "strategy_id": left["strategy_id"],
+        "from_version": {"id": left["id"], "version": left["version"], "config_hash": left["config_hash"]},
+        "to_version": {"id": right["id"], "version": right["version"], "config_hash": right["config_hash"]},
+        "identical": left["config_hash"] == right["config_hash"] and left["status"] == right["status"],
+        "changes": changes,
+    }
+
+
 def approve_strategy_version(
     store,
     version_id: str,
     *,
-    approved_by: str,
+    approved_by: Optional[str] = None,
+    authenticated_identity: Optional[str] = None,
     approval_note: Optional[str] = None,
     confirm_approximate: bool = False,
 ) -> Dict[str, Any]:
-    approved_by = _validate_non_empty(approved_by)
+    effective_approver = resolve_approver(authenticated_identity, approved_by)
     now = _now()
     with store._transaction() as db:
         ver = db.execute("SELECT * FROM strategy_versions WHERE id=?", (version_id,)).fetchone()
         if ver is None:
             raise LabError("not_found")
-        oos = db.execute(
-            "SELECT 1 FROM strategy_backtests WHERE strategy_version_id=? AND split='out_of_sample' LIMIT 1",
-            (version_id,),
-        ).fetchone()
-        if oos is None:
-            raise LabError("backtest_required")
-        if ver["indicator_version_id"]:
-            iv = db.execute(
-                "SELECT open_questions FROM indicator_versions WHERE id=?",
-                (ver["indicator_version_id"],),
-            ).fetchone()
-            if iv and json.loads(iv["open_questions"]) and not confirm_approximate:
-                raise LabError("open_questions_unresolved")
+        check_strategy_approval_eligibility(
+            db,
+            ver,
+            confirm_approximate=confirm_approximate,
+        )
         db.execute(
             """UPDATE strategy_versions
                SET status='approved', approved_by=?, approval_note=?, approved_at=?
                WHERE id=?""",
-            (approved_by, approval_note, now, version_id),
+            (effective_approver, approval_note, now, version_id),
         )
         db.execute(
             "UPDATE trading_strategies SET status='approved', updated_at=? WHERE id=?",
             (now, ver["strategy_id"]),
+        )
+        updated = db.execute("SELECT * FROM strategy_versions WHERE id=?", (version_id,)).fetchone()
+        return _decode_version(updated)
+
+
+def deprecate_strategy_version(
+    store,
+    version_id: str,
+    *,
+    reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    now = _now()
+    with store._transaction() as db:
+        ver = db.execute("SELECT * FROM strategy_versions WHERE id=?", (version_id,)).fetchone()
+        if ver is None:
+            raise LabError("not_found")
+        db.execute(
+            """UPDATE strategy_versions
+               SET status='deprecated', approval_note=COALESCE(?, approval_note)
+               WHERE id=?""",
+            (reason, version_id),
         )
         updated = db.execute("SELECT * FROM strategy_versions WHERE id=?", (version_id,)).fetchone()
         return _decode_version(updated)
@@ -730,26 +808,50 @@ def run_backtest(
     indicator_signals: Optional[List[Dict[str, Any]]] = None,
     initial_capital: float = 100_000.0,
     same_bar_policy: str = "stop_first",
+    run_kind: Optional[str] = None,
+    data_source: Optional[str] = None,
+    data_verified: bool = False,
+    min_trades: int = DEFAULT_MIN_TRADES,
+    min_coverage_ratio: float = DEFAULT_MIN_COVERAGE_RATIO,
 ) -> Dict[str, Any]:
     if split not in SPLITS:
         raise LabError("invalid_split")
+    data_verified = parse_strict_bool(data_verified, field="invalid_input")
     bars = _validate_bars(bars_input)
     version = get_strategy_version(store, version_id)
 
-    if indicator_signals is None:
-        if version["indicator_version_id"] is not None:
-            with store._transaction() as db:
-                iv_row = db.execute(
-                    "SELECT parameters FROM indicator_versions WHERE id=?",
-                    (version["indicator_version_id"],),
-                ).fetchone()
-                iv_params = json.loads(iv_row["parameters"]) if iv_row else None
-        else:
-            iv_params = None
-        indicator_signals = compute_agp123r_approx(bars, iv_params)["signals"]
+    indicator_version: Optional[Dict[str, Any]] = None
+    if version["indicator_version_id"] is not None:
+        with store._transaction() as db:
+            iv_row = db.execute(
+                "SELECT * FROM indicator_versions WHERE id=?",
+                (version["indicator_version_id"],),
+            ).fetchone()
+            if iv_row is not None:
+                indicator_version = dict(iv_row)
+                for key in ("parameters", "formula_spec", "open_questions"):
+                    if isinstance(indicator_version.get(key), str):
+                        indicator_version[key] = json.loads(indicator_version[key])
+
+    resolved_signals, signal_origin, engine_name = resolve_indicator_signals(
+        indicator_version,
+        bars,
+        supplied_signals=indicator_signals,
+    )
+
+    # Caller-supplied fixture signals are never eligible for approval.
+    effective_run_kind = run_kind
+    if signal_origin == "external_fixture" or not data_verified:
+        effective_run_kind = "external_fixture"
+    elif effective_run_kind is None:
+        effective_run_kind = "verified_validation"
+
+    effective_source = data_source or (
+        "external_fixture" if effective_run_kind == "external_fixture" else "verified_feed"
+    )
 
     strat_signals = evaluate_strategy_signals(
-        bars, indicator_signals, rules=version["rules"], session=version["session"]
+        bars, resolved_signals, rules=version["rules"], session=version["session"]
     )
     replay = replay_bars(
         bars,
@@ -759,6 +861,24 @@ def run_backtest(
         costs=version["costs"],
         initial_capital=initial_capital,
         same_bar_policy=same_bar_policy,
+    )
+
+    artifact = build_validation_artifact(
+        version_id=version_id,
+        version_config_hash=version["config_hash"],
+        bars=bars,
+        timeframe=timeframe,
+        split=split,
+        costs=version["costs"],
+        trade_count=replay["metrics"]["trade_count"],
+        signal_origin=signal_origin,
+        indicator_engine=engine_name,
+        indicator_signals=resolved_signals,
+        run_kind=effective_run_kind,
+        data_source=effective_source,
+        data_verified=data_verified,
+        min_trades=min_trades,
+        min_coverage_ratio=min_coverage_ratio,
     )
 
     backtest_id = uuid4().hex
@@ -771,6 +891,7 @@ def run_backtest(
         "exits": version["exits"],
         "sizing": version["sizing"],
         "costs": version["costs"],
+        "validation_artifact": artifact,
     }
     with store._transaction() as db:
         db.execute(
@@ -790,6 +911,40 @@ def run_backtest(
         )
         row = db.execute("SELECT * FROM strategy_backtests WHERE id=?", (backtest_id,)).fetchone()
         return _decode_backtest(row)
+
+
+def get_validation_artifact(
+    store,
+    version_id: str,
+    *,
+    backtest_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return the persisted validation artifact for a strategy version backtest."""
+    with store._transaction() as db:
+        if backtest_id is not None:
+            row = db.execute(
+                "SELECT * FROM strategy_backtests WHERE id=? AND strategy_version_id=?",
+                (backtest_id, version_id),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "SELECT * FROM strategy_backtests WHERE strategy_version_id=? AND split='out_of_sample' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (version_id,),
+            ).fetchone()
+        if row is None:
+            raise LabError("not_found")
+        decoded = _decode_backtest(row)
+        artifact = (decoded.get("config") or {}).get("validation_artifact")
+        if not isinstance(artifact, dict):
+            raise LabError("validation_evidence_invalid")
+        return {
+            "backtest_id": decoded["id"],
+            "strategy_version_id": decoded["strategy_version_id"],
+            "split": decoded["split"],
+            "metrics": decoded["metrics"],
+            "validation_artifact": artifact,
+        }
 
 
 def list_backtests(store, version_id: str, *, split: Optional[str] = None) -> List[Dict[str, Any]]:

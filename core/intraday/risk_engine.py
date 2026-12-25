@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any, Callable, Dict, List, Optional
 
 DEFAULT_RISK_CONFIG: Dict[str, Any] = {
     "risk_per_trade_pct": 1.0,
     "max_daily_loss_pct": 3.0,
     "max_total_drawdown_pct": 10.0,
-    "max_open_positions": 5,
-    "max_trades_per_day": 5,
+    "max_open_positions": 0,  # 0 = unlimited (gated by available capital)
+    "max_trades_per_day": 0,  # 0 = unlimited (gated by available capital)
     "max_exposure_per_instrument_pct": 15.0,
     "max_capital_utilization_pct": 80.0,
     "max_consecutive_losses": 3,
@@ -36,6 +37,29 @@ def apply_slippage(price: float, side: str = "BUY", slippage_rate: float = 0.000
     return round(adjusted, 4)
 
 
+def validate_order_inputs(*, entry_price: float, stop_loss: float, target: float, quantity: int, estimated_costs: float = 0.0) -> Optional[str]:
+    """Validate finite, positive order inputs before sizing or execution."""
+    for name, val in (
+        ("entry_price", entry_price),
+        ("stop_loss", stop_loss),
+        ("target", target),
+        ("estimated_costs", estimated_costs),
+    ):
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            return f"invalid_{name}"
+        if not math.isfinite(fval):
+            return f"non_finite_{name}"
+    if float(entry_price) <= 0 or float(stop_loss) <= 0 or float(target) <= 0:
+        return "non_positive_price"
+    if float(estimated_costs) < 0:
+        return "negative_costs"
+    if isinstance(quantity, bool) or not isinstance(quantity, (int, float)) or not math.isfinite(float(quantity)) or int(quantity) <= 0:
+        return "invalid_quantity"
+    return None
+
+
 def calculate_position_size(
     *,
     available_cash: float,
@@ -50,7 +74,12 @@ def calculate_position_size(
     cost_fn: Optional[Callable[[float, float, int], float]] = None,
 ) -> Dict[str, Any]:
     """Calculate dynamic risk-based position size respecting capital, exposure, and costs."""
-    if entry_price <= 0 or available_cash <= 0 or total_capital <= 0:
+    if (
+        not all(math.isfinite(float(x)) for x in (entry_price, stop_loss, available_cash, total_capital, risk_per_trade_pct, max_exposure_pct, max_utilization_pct, current_invested))
+        or entry_price <= 0
+        or available_cash <= 0
+        or total_capital <= 0
+    ):
         return {"quantity": 0, "reason": "invalid_capital_or_price", "risk_budget": 0.0, "risk_per_share": 0.0}
 
     risk_per_share = abs(entry_price - stop_loss)
@@ -73,12 +102,12 @@ def calculate_position_size(
     if lot_size > 1:
         raw_qty = (raw_qty // lot_size) * lot_size
 
-    # Reduce quantity if estimated round-trip costs push total risk over budget or cash over limit.
+    # Strict risk budget enforcement inclusive of estimated round-trip costs (no tolerance overrun).
     if raw_qty > 0 and cost_fn is not None:
         while raw_qty > 0:
             est_cost = float(cost_fn(entry_price, stop_loss, raw_qty))
             if raw_qty * entry_price + est_cost <= available_cash and (
-                raw_qty * risk_per_share + est_cost <= risk_budget * 1.15
+                raw_qty * risk_per_share + est_cost <= risk_budget
             ):
                 break
             raw_qty -= lot_size if lot_size > 1 else 1
@@ -165,11 +194,13 @@ def validate_risk_checks(
     streak_ok = streak < int(cfg["max_consecutive_losses"])
     _rec("consecutive_losses", streak_ok, f"Losing streak {streak} < {cfg['max_consecutive_losses']}")
 
-    # Open positions and daily trade count
-    _rec("open_positions", open_positions_count < int(cfg["max_open_positions"]),
-         f"{open_positions_count} open < {cfg['max_open_positions']}")
-    _rec("daily_trade_limit", today_entries_count < int(cfg["max_trades_per_day"]),
-         f"{today_entries_count} today < {cfg['max_trades_per_day']}")
+    # Open positions and daily trade count (0 or negative = unlimited, gated by capital)
+    max_open = int(cfg.get("max_open_positions") or 0)
+    _rec("open_positions", max_open <= 0 or open_positions_count < max_open,
+         f"{open_positions_count} open (unlimited)" if max_open <= 0 else f"{open_positions_count} open < {max_open}")
+    max_daily = int(cfg.get("max_trades_per_day") or 0)
+    _rec("daily_trade_limit", max_daily <= 0 or today_entries_count < max_daily,
+         f"{today_entries_count} today (unlimited)" if max_daily <= 0 else f"{today_entries_count} today < {max_daily}")
 
     # Capital check
     cost_needed = entry_price * quantity + estimated_costs

@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -294,6 +294,7 @@ class WorkerRuntimeManager:
         self.last_heartbeat_at: Optional[str] = None
         self.reconciliation: Optional[ReconciliationReport] = None
         self._heartbeat_task: Optional[asyncio.Task] = None
+        self._standby_task: Optional[asyncio.Task] = None
         self._stop_fn: Optional[StopFn] = None
         self._jobs_started = False
 
@@ -308,6 +309,7 @@ class WorkerRuntimeManager:
         *,
         disabled: bool = False,
         now: Optional[datetime] = None,
+        _standby_retry: bool = False,
     ) -> bool:
         """Attempt to acquire the singleton lease and start background workers.
 
@@ -333,6 +335,10 @@ class WorkerRuntimeManager:
                 prior.owner_id if prior else "unknown",
                 prior.fencing_token if prior else "?",
             )
+            if not _standby_retry and self._standby_task is None:
+                self._standby_task = asyncio.create_task(
+                    self._standby_loop(start_fn, stop_fn)
+                )
             return False
 
         took_over = prior is not None and (prior.owner_id != self.owner_id or prior.expires_at <= _now_epoch(now_dt))
@@ -350,6 +356,7 @@ class WorkerRuntimeManager:
         self.lease_lost_reason = None
         self.last_heartbeat_at = now_dt.isoformat()
         self.status = "active"
+        start_monotonic = time.monotonic()
         try:
             await start_fn()
         except Exception:
@@ -358,9 +365,37 @@ class WorkerRuntimeManager:
             self.status = "stopped"
             self._jobs_started = False
             raise
+        elapsed = time.monotonic() - start_monotonic
+        verification_now = now_dt + timedelta(seconds=elapsed)
+        if not self.lease.verify(self.owner_id, acquired.fencing_token, now=verification_now):
+            self.status = "lease_lost"
+            self.lease_lost_reason = "lease_expired_or_taken_over_during_startup"
+            self.lease_info = None
+            self._jobs_started = False
+            try:
+                await stop_fn()
+            except Exception as exc:
+                logger.exception("Error stopping workers after startup lease loss: %s", exc)
+            return False
         self._jobs_started = True
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         return True
+
+    async def _standby_loop(self, start_fn: StartFn, stop_fn: StopFn) -> None:
+        """Retry lease acquisition while in standby, without enabling overlap."""
+        try:
+            while self.status == "standby":
+                await asyncio.sleep(self.heartbeat_interval_seconds)
+                if self.status != "standby":
+                    break
+                await self.start(
+                    start_fn,
+                    stop_fn,
+                    _standby_retry=True,
+                )
+        finally:
+            if self._standby_task is asyncio.current_task():
+                self._standby_task = None
 
     async def heartbeat_once(self, now: Optional[datetime] = None) -> bool:
         """Renew the held lease once. On lease loss, immediately stop owned jobs."""
@@ -396,6 +431,10 @@ class WorkerRuntimeManager:
 
     async def stop(self) -> None:
         """Cancel heartbeat loop, stop background jobs if started, and release lease."""
+        if self._standby_task is not None:
+            self._standby_task.cancel()
+            await asyncio.gather(self._standby_task, return_exceptions=True)
+            self._standby_task = None
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
             await asyncio.gather(self._heartbeat_task, return_exceptions=True)

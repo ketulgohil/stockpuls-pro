@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -229,6 +230,76 @@ async def test_startup_failure_releases_lease_cleanly(tmp_path):
     assert mgr.status == "stopped"
     assert mgr.lease_info is None
     assert mgr.lease.current() is None
+
+
+@pytest.mark.asyncio
+async def test_lease_expiring_during_start_does_not_enable_workers(tmp_path):
+    db_path = tmp_path / "slow_start.sqlite"
+    t0 = datetime(2026, 12, 25, 4, 0, tzinfo=timezone.utc)
+    events = []
+    lease = SingletonWorkerLease(db_path)
+    mgr = WorkerRuntimeManager(
+        lease,
+        owner_id="slow-inst",
+        ttl_seconds=10,
+        heartbeat_interval_seconds=60,
+    )
+
+    async def slow_start():
+        events.append("start")
+        # Simulate initialization taking longer than the acquired lease.
+        await asyncio.sleep(0)
+        assert lease.acquire("takeover", ttl_seconds=30, now=t0 + timedelta(seconds=11))
+
+    async def stop():
+        events.append("stop")
+
+    assert await mgr.start(slow_start, stop, now=t0) is False
+    assert events == ["start", "stop"]
+    assert mgr.status == "lease_lost"
+    assert mgr.lease_info is None
+    assert mgr.lease.current() is not None
+    assert mgr.lease.current().owner_id == "takeover"
+
+
+@pytest.mark.asyncio
+async def test_standby_retries_and_takes_over_after_lease_expiry(tmp_path):
+    db_path = tmp_path / "standby_retry.sqlite"
+    started = []
+    t0 = datetime.now(timezone.utc)
+
+    async def start_a():
+        started.append("a")
+
+    async def start_b():
+        started.append("b")
+
+    async def noop():
+        return None
+
+    mgr_a = WorkerRuntimeManager(
+        SingletonWorkerLease(db_path),
+        owner_id="owner-a",
+        ttl_seconds=0.05,
+        heartbeat_interval_seconds=60,
+    )
+    mgr_b = WorkerRuntimeManager(
+        SingletonWorkerLease(db_path),
+        owner_id="owner-b",
+        ttl_seconds=0.05,
+        heartbeat_interval_seconds=0.01,
+    )
+
+    try:
+        assert await mgr_a.start(start_a, noop, now=t0) is True
+        assert await mgr_b.start(start_b, noop, now=t0) is False
+        assert mgr_b.status == "standby"
+        await asyncio.sleep(0.08)
+        assert mgr_b.status == "active"
+        assert started == ["a", "b"]
+    finally:
+        await mgr_a.stop()
+        await mgr_b.stop()
 
 
 def test_readiness_distinguishes_market_closed_stale_feed_and_calendar(tmp_path):

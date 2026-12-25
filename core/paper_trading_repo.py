@@ -1,5 +1,6 @@
 """Paper trading database repository layer."""
-from typing import List, Optional, Dict, Tuple
+import math
+from typing import Callable, List, Optional, Dict, Tuple
 from datetime import datetime, date, timedelta
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
@@ -7,6 +8,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import PaperPortfolio, PaperOrder
 from db.database import async_session_factory
+
+
+class IdempotencyConflictError(ValueError):
+    """Raised when an idempotency key is reused with different request parameters."""
+
+
+def _order_matches(
+    existing: PaperOrder,
+    *,
+    symbol: str,
+    side: str,
+    qty: float,
+    price: float,
+    order_type: str,
+) -> bool:
+    return (
+        str(existing.symbol).upper() == str(symbol).upper()
+        and str(existing.side).upper() == str(side).upper()
+        and str(existing.order_type).upper() == str(order_type).upper()
+        and math.isclose(float(existing.quantity), float(qty), rel_tol=0.0, abs_tol=1e-9)
+        and math.isclose(float(existing.price), float(price), rel_tol=0.0, abs_tol=1e-9)
+    )
 
 
 class PaperTradingRepo:
@@ -85,15 +108,26 @@ class PaperTradingRepo:
         price: float,
         order_type: str = "MARKET",
         fees: float = 0.0,
+        *,
+        on_before_commit: Optional[Callable[[], None]] = None,
     ) -> Tuple[PaperOrder, bool]:
         """Insert an order atomically, deduplicating by ``order_id``.
 
-        Handles concurrent duplicate inserts via ``IntegrityError`` rollback
-        and re-fetch. Returns ``(order, created)``.
+        - Rejects identical ``order_id`` reused with different parameters via
+          ``IdempotencyConflictError``.
+        - Executes optional ``on_before_commit`` hook after ``flush()`` and
+          before ``commit()`` so downstream state persistence failure rolls back
+          the DB transaction cleanly.
+        - Handles concurrent duplicate inserts via ``IntegrityError`` rollback
+          and re-fetch (still enforcing parameter match).
         """
         async with await self.get_session() as s:
             existing = await s.get(PaperOrder, order_id)
             if existing is not None:
+                if not _order_matches(existing, symbol=symbol, side=side, qty=qty, price=price, order_type=order_type):
+                    raise IdempotencyConflictError(
+                        f"Idempotency key '{order_id}' already used with different order parameters"
+                    )
                 return existing, False
             order = PaperOrder(
                 id=order_id, symbol=symbol, side=side, quantity=qty,
@@ -102,13 +136,23 @@ class PaperTradingRepo:
             )
             s.add(order)
             try:
+                await s.flush()
+                if on_before_commit is not None:
+                    on_before_commit()
                 await s.commit()
                 return order, True
             except IntegrityError:
                 await s.rollback()
                 raced = await s.get(PaperOrder, order_id)
                 if raced is not None:
+                    if not _order_matches(raced, symbol=symbol, side=side, qty=qty, price=price, order_type=order_type):
+                        raise IdempotencyConflictError(
+                            f"Idempotency key '{order_id}' already used with different order parameters"
+                        )
                     return raced, False
+                raise
+            except Exception:
+                await s.rollback()
                 raise
 
     async def get_orders(

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 import pandas as pd
+import pytest
 
 from core.indicators import (
     bollinger_bandwidth,
@@ -169,9 +170,15 @@ def test_paper_trial_persistence_kill_switch_and_backtest(tmp_path):
     storage = tmp_path / "paper_auto_trial.json"
     desk = PaperTrialDesk(storage)
 
-    updated = desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 70, "mode": "live"})
+    # Editing an unapproved strategy to mode="live" must be rejected
+    with pytest.raises(ValueError, match="not eligible for live paper execution"):
+        desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 70, "mode": "live"})
+
+    updated = desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 70})
     assert updated["version"] == 2
-    assert updated["mode"] == "live"
+    desk.approve_trial_strategy("vwap_ema_trend", approved_by="ops", verified=True)
+    desk.set_strategy_modes({"vwap_ema_trend": "live"})
+    assert desk.strategy_configs["vwap_ema_trend"]["mode"] == "live"
 
     desk.set_selection_mode("regime_auto")
     desk.set_risk_config({"risk_per_trade_pct": 1.25})

@@ -208,6 +208,101 @@ def run_backtest(version_id: str, request: Request, payload: dict = Depends(_jso
     )
 
 
+@router.post("/versions/{version_id}/validate", name="run_trusted_validation")
+async def run_trusted_validation(version_id: str, request: Request, payload: dict = Depends(_json_body)):
+    """Server-owned provider-backed validation workflow.
+
+    Fetches authoritative historical bars from the server's configured provider
+    (never caller-supplied bars/signals), splits chronologically into disjoint
+    in-sample (70%) and out-of-sample (30%) windows, and records verified
+    validation artifacts eligible for human approval.
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check(f"backtest:{client_ip}", limit=15, window_seconds=60)
+
+    symbol = str(payload.get("symbol") or "").strip().upper()
+    timeframe = str(payload.get("timeframe") or "5m").strip().lower()
+    if not symbol:
+        raise HTTPException(422, detail="invalid_input")
+    if "bars" in payload or "data_verified" in payload or "indicator_signals" in payload:
+        raise HTTPException(422, detail="caller_supplied_validation_data_not_allowed")
+
+    interval_map = {"1m": "1minute", "5m": "5minute", "15m": "15minute", "30m": "30minute", "1h": "60minute", "1d": "day"}
+    provider_interval = interval_map.get(timeframe)
+    if not provider_interval:
+        raise HTTPException(422, detail="unknown_timeframe")
+
+    provider_fn = getattr(request.app.state, "validation_bar_provider", None)
+    if provider_fn is not None:
+        raw_bars = await provider_fn(symbol, provider_interval)
+    else:
+        try:
+            from core.upstox.client import UpstoxClient
+            client = UpstoxClient()
+            raw_bars = await client.get_candles(symbol, interval=provider_interval)
+        except Exception as exc:
+            raise HTTPException(503, detail=f"provider_unavailable: {type(exc).__name__}") from None
+
+    if not isinstance(raw_bars, list) or len(raw_bars) < 20:
+        raise HTTPException(503, detail="insufficient_provider_bars")
+
+    split_idx = int(len(raw_bars) * 0.70)
+    in_sample_bars = raw_bars[:split_idx]
+    out_of_sample_bars = raw_bars[split_idx:]
+    if not in_sample_bars or not out_of_sample_bars:
+        raise HTTPException(503, detail="insufficient_provider_bars")
+
+    same_bar_policy = str(payload.get("same_bar_policy") or "stop_first")
+    initial_capital = float(payload.get("initial_capital", 100_000.0))
+
+    in_sample_bt = _call(
+        strategies.run_backtest,
+        version_id,
+        symbol,
+        timeframe,
+        in_sample_bars,
+        split="in_sample",
+        indicator_signals=None,
+        initial_capital=initial_capital,
+        same_bar_policy=same_bar_policy,
+        run_kind="verified_validation",
+        data_source="upstox_historical",
+        data_verified=True,
+        min_trades=1,
+        min_coverage_ratio=0.80,
+    )
+    out_of_sample_bt = _call(
+        strategies.run_backtest,
+        version_id,
+        symbol,
+        timeframe,
+        out_of_sample_bars,
+        split="out_of_sample",
+        indicator_signals=None,
+        initial_capital=initial_capital,
+        same_bar_policy=same_bar_policy,
+        run_kind="verified_validation",
+        data_source="upstox_historical",
+        data_verified=True,
+        min_trades=1,
+        min_coverage_ratio=0.80,
+    )
+    artifact = _call(
+        strategies.get_validation_artifact,
+        version_id,
+        backtest_id=out_of_sample_bt["id"],
+    )
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "data_source": "upstox_historical",
+        "data_verified": True,
+        "in_sample_backtest_id": in_sample_bt["id"],
+        "out_of_sample_backtest_id": out_of_sample_bt["id"],
+        "validation_artifact": artifact["validation_artifact"],
+    }
+
+
 @router.get("/versions/{version_id}/validation-artifact", name="get_validation_artifact")
 def get_validation_artifact(version_id: str, backtest_id: Optional[str] = None):
     return _call(strategies.get_validation_artifact, version_id, backtest_id=backtest_id)

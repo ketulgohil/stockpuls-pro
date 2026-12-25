@@ -12,11 +12,12 @@ from core.intraday.paper_trading import PaperTradingDesk
 from core.paper_trading_repo import PaperTradingRepo
 
 
-def _order(symbol, side, qty, price, day, fees=0.0, order_id="o"):
+def _order(symbol, side, qty, price, day, fees=0.0, order_id="o", order_type=None):
     return SimpleNamespace(
         id=order_id,
         symbol=symbol,
         side=side,
+        order_type=order_type or side,
         quantity=float(qty),
         price=float(price),
         fees=float(fees),
@@ -126,6 +127,7 @@ def test_add_order_idempotent_handles_concurrent_integrity_error():
     # re-fetch after rollback returns the winning row.
     session.get = AsyncMock(side_effect=[None, existing_order])
     session.add = MagicMock()
+    session.flush = AsyncMock()
     session.commit = AsyncMock(side_effect=IntegrityError("dup", {}, Exception("unique")))
     session.rollback = AsyncMock()
 
@@ -136,6 +138,70 @@ def test_add_order_idempotent_handles_concurrent_integrity_error():
     assert created is False
     assert order.id == "dup-key"
     assert session.rollback.await_count == 1
+
+
+def test_failed_before_commit_rolls_back_db_transaction():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.get = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+
+    repo = PaperTradingRepo(session=session)
+
+    def fail_json_write():
+        raise OSError("disk full before commit")
+
+    with pytest.raises(OSError, match="disk full before commit"):
+        asyncio.run(
+            repo.add_order_idempotent(
+                "dep-fail-1",
+                "CASH",
+                "DEPOSIT",
+                5000.0,
+                1.0,
+                order_type="DEPOSIT",
+                on_before_commit=fail_json_write,
+            )
+        )
+    assert session.flush.await_count == 1
+    assert session.commit.await_count == 0
+    assert session.rollback.await_count == 1
+
+
+def test_idempotency_key_conflict_rejected_with_409(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from fastapi import HTTPException
+    from core.paper_trading_repo import IdempotencyConflictError
+    from api import paper_trading
+
+    existing_dep = _order("CASH", "DEPOSIT", 1000.0, 1.0, date(2026, 12, 20), order_id="idem-1", order_type="DEPOSIT")
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.get = AsyncMock(return_value=existing_dep)
+    repo = PaperTradingRepo(session=session)
+
+    # Same key with different amount must raise IdempotencyConflictError
+    with pytest.raises(IdempotencyConflictError):
+        asyncio.run(
+            repo.add_order_idempotent("idem-1", "CASH", "DEPOSIT", 5000.0, 1.0, order_type="DEPOSIT")
+        )
+
+    # Withdraw endpoint with same key reused for different amount returns 409
+    existing_wdr = _order("CASH", "WITHDRAWAL", 1000.0, 1.0, date(2026, 12, 20), order_id="w-idem-1", order_type="WITHDRAWAL")
+    monkeypatch.setattr(paper_trading.repo, "get_order", AsyncMock(return_value=existing_wdr))
+    req = paper_trading.CapitalRequest(amount=2500.0, idempotency_key="w-idem-1")
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(paper_trading.withdraw_capital(req, auth=True))
+    assert exc_info.value.status_code == 409
 
 
 def test_withdraw_replay_checked_before_balance_validation(monkeypatch):

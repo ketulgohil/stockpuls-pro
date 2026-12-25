@@ -336,30 +336,42 @@ def evaluate_trial_strategy_eligibility(
     verified: bool = False,
     approved: bool = False,
     deprecated: bool = False,
+    is_exit: bool = False,
 ) -> Dict[str, Any]:
     """Centralized eligibility check for the intraday paper trial engine.
 
-    Shadow-only strategies (currently ``agp123r``) can never execute paper
-    fills unless explicitly verified, approved, non-deprecated, and matching
-    their approved config hash.
+    Every automated strategy entry requires explicit verification, approval,
+    non-deprecated status, and an exact matching ``approved_config_hash``.
+    Risk-reducing position exits (``is_exit=True``) remain permitted even if
+    a strategy's approval has been revoked or deprecated.
     """
     config_hash = compute_config_hash(config) if isinstance(config, dict) else None
     shadow_only = is_shadow_only_strategy(strategy_id)
     shadow_eligible = not deprecated
 
+    if is_exit:
+        return {
+            "strategy_id": strategy_id,
+            "shadow_only": shadow_only,
+            "research_approved": bool(approved and not deprecated),
+            "shadow_eligible": shadow_eligible,
+            "paper_execution_allowed": True,
+            "risk_reducing_exit": True,
+            "effective_mode": requested_mode,
+            "config_hash": config_hash,
+            "reasons": [],
+        }
+
     reasons: List[str] = []
     if deprecated:
         reasons.append("approval_deprecated")
-
-    if shadow_only:
-        if not verified:
-            reasons.append("indicator_not_verified")
-        if not approved:
-            reasons.append("approval_required")
-
-    # Enforce config hash integrity for ALL strategies with an approval hash,
-    # ensuring edited/tampered configs never inherit authority from older versions.
-    if approved_config_hash is not None and config_hash != approved_config_hash:
+    if not verified:
+        reasons.append("indicator_not_verified")
+    if not approved:
+        reasons.append("approval_required")
+    if approved_config_hash is None:
+        reasons.append("approval_hash_required")
+    elif config_hash != approved_config_hash:
         reasons.append("config_hash_mismatch")
 
     paper_execution_allowed = len(reasons) == 0
@@ -374,6 +386,7 @@ def evaluate_trial_strategy_eligibility(
         "research_approved": bool(approved and not deprecated),
         "shadow_eligible": shadow_eligible,
         "paper_execution_allowed": paper_execution_allowed,
+        "risk_reducing_exit": False,
         "effective_mode": effective_mode,
         "config_hash": config_hash,
         "reasons": reasons,

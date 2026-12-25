@@ -11,7 +11,7 @@ from core.intraday.paper_trial import PaperTrialDesk
 from core.trader_core.calendar import IST
 from core.trader_core.service import MarketDataService
 from api.market import market_sessions
-from core.paper_trading_repo import PaperTradingRepo
+from core.paper_trading_repo import IdempotencyConflictError, PaperTradingRepo
 from core.paper_trading_analytics import calculate_performance_metrics
 from core.paper_backtest_compare import compare_paper_vs_backtest
 from core.auth import verify_api_key
@@ -48,24 +48,46 @@ async def get_capital(auth: bool = Depends(verify_api_key)):
     }
 
 
+def _persist_cash_delta(delta: float, prev_cash: float, prev_initial: float) -> None:
+    paper_desk.cash = prev_cash + delta
+    paper_desk.initial_capital = prev_initial + delta
+    paper_desk._save_state()
+
+
+def _restore_cash_state(prev_cash: float, prev_initial: float, wrote_json: bool) -> None:
+    paper_desk.cash = prev_cash
+    paper_desk.initial_capital = prev_initial
+    if wrote_json:
+        try:
+            paper_desk._save_state()
+        except Exception:
+            pass
+
+
 @router.post("/capital/add")
 async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
     prev_cash = paper_desk.cash
     prev_initial = paper_desk.initial_capital
     order_id = req.idempotency_key or f"DEP_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+    state_written = False
+
+    def _before_commit() -> None:
+        nonlocal state_written
+        _persist_cash_delta(req.amount, prev_cash, prev_initial)
+        state_written = True
+
     try:
         _order, created = await repo.add_order_idempotent(
             order_id=order_id,
             symbol="CASH", side="DEPOSIT", qty=req.amount, price=1.0,
-            order_type="DEPOSIT"
+            order_type="DEPOSIT",
+            on_before_commit=_before_commit,
         )
-        if created:
-            paper_desk.cash += req.amount
-            paper_desk.initial_capital += req.amount
-            paper_desk._save_state()
+    except IdempotencyConflictError as exc:
+        _restore_cash_state(prev_cash, prev_initial, state_written)
+        raise HTTPException(409, str(exc)) from None
     except Exception:
-        paper_desk.cash = prev_cash
-        paper_desk.initial_capital = prev_initial
+        _restore_cash_state(prev_cash, prev_initial, state_written)
         raise
 
     summary = paper_desk.get_summary()
@@ -81,11 +103,22 @@ async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key))
 
 @router.post("/capital/withdraw")
 async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
-    # Check idempotency replay BEFORE balance validation so a retried
-    # withdrawal after cash dropped returns duplicate=True instead of 400.
+    # Check idempotency replay (and parameter match) BEFORE balance validation so a retried
+    # withdrawal after cash dropped returns duplicate=True instead of 400, while a reused
+    # key with different parameters returns 409 Conflict.
     if req.idempotency_key:
         existing = await repo.get_order(req.idempotency_key)
         if existing is not None:
+            if (
+                str(existing.symbol).upper() != "CASH"
+                or str(existing.side).upper() != "WITHDRAWAL"
+                or str(existing.order_type).upper() != "WITHDRAWAL"
+                or abs(float(existing.quantity) - float(req.amount)) > 1e-9
+            ):
+                raise HTTPException(
+                    409,
+                    f"Idempotency key '{req.idempotency_key}' already used with different order parameters",
+                )
             summary = paper_desk.get_summary()
             return {
                 "status": "success",
@@ -102,19 +135,25 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
     prev_cash = paper_desk.cash
     prev_initial = paper_desk.initial_capital
     order_id = req.idempotency_key or f"WDR_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+    state_written = False
+
+    def _before_commit() -> None:
+        nonlocal state_written
+        _persist_cash_delta(-req.amount, prev_cash, prev_initial)
+        state_written = True
+
     try:
         _order, created = await repo.add_order_idempotent(
             order_id=order_id,
             symbol="CASH", side="WITHDRAWAL", qty=req.amount, price=1.0,
-            order_type="WITHDRAWAL"
+            order_type="WITHDRAWAL",
+            on_before_commit=_before_commit,
         )
-        if created:
-            paper_desk.cash -= req.amount
-            paper_desk.initial_capital -= req.amount
-            paper_desk._save_state()
+    except IdempotencyConflictError as exc:
+        _restore_cash_state(prev_cash, prev_initial, state_written)
+        raise HTTPException(409, str(exc)) from None
     except Exception:
-        paper_desk.cash = prev_cash
-        paper_desk.initial_capital = prev_initial
+        _restore_cash_state(prev_cash, prev_initial, state_written)
         raise
 
     summary = paper_desk.get_summary()

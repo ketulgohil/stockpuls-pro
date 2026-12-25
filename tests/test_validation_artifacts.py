@@ -19,6 +19,7 @@ from core.strategy_lab.strategies import (
     run_backtest,
 )
 from core.strategy_lab.validation import (
+    analyze_bar_coverage,
     check_signal_leakage,
     check_split_separation,
     register_indicator_engine,
@@ -304,3 +305,49 @@ def test_unknown_timeframe_single_bar_and_zero_thresholds_rejected(tmp_path):
             data_verified=True,
             min_coverage_ratio=0.01,
         )
+
+
+def test_coverage_excludes_weekends_holidays_and_overnight_gaps():
+    # Intraday 5m bars: Friday 15:15-15:25 then Monday 09:15-09:25 (weekend + overnight excluded)
+    fri_bars = [
+        {"time": f"2026-12-18T15:{m:02d}:00+05:30", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 100.0}
+        for m in (15, 20, 25)
+    ]
+    mon_bars = [
+        {"time": f"2026-12-21T09:{m:02d}:00+05:30", "open": 101.0, "high": 102.0, "low": 100.0, "close": 101.5, "volume": 100.0}
+        for m in (15, 20, 25)
+    ]
+    cov_intraday = analyze_bar_coverage(fri_bars + mon_bars, "5m")
+    assert cov_intraday["coverage_ratio"] == 1.0
+    assert cov_intraday["gap_count"] == 0
+    assert cov_intraday["sufficient"] is True
+
+    # Daily bars spanning weekend + holiday (2026-12-25) -> 100% coverage, 0 gaps
+    daily_dates = ["2026-12-24", "2026-12-28"]
+    daily_bars = [
+        {"time": f"{d}T15:30:00+05:30", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 100.0}
+        for d in daily_dates
+    ]
+    cov_daily = analyze_bar_coverage(daily_bars, "1d", holidays={"2026-12-25"})
+    assert cov_daily["expected_bars"] == 2
+    assert cov_daily["gap_count"] == 0
+    assert cov_daily["coverage_ratio"] == 1.0
+    assert cov_daily["sufficient"] is True
+
+
+def test_trusted_validation_endpoint_rejects_caller_supplied_bars():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.strategy_lab_strategies as strat_api
+
+    app = FastAPI()
+    app.include_router(strat_api.router)
+    app.dependency_overrides[strat_api.verify_api_key] = lambda: True
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/strategy-lab/strategies/versions/ver1/validate",
+        json={"symbol": "RELIANCE", "timeframe": "5m", "bars": [], "data_verified": True},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "caller_supplied_validation_data_not_allowed"

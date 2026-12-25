@@ -168,3 +168,36 @@ def test_trial_edit_never_inherits_prior_approval(tmp_path):
     edited = desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 90})
     assert edited["status"] == "draft"
     assert desk.strategy_mode("vwap_ema_trend") == "shadow"
+
+
+def test_all_automated_strategies_require_approval_and_exits_remain_allowed():
+    # Built-in non-shadow strategy without approval hash/verification must be blocked for new entries
+    blocked = evaluate_trial_strategy_eligibility(
+        "vwap_ema_trend",
+        requested_mode="live",
+        config={"min_alignment_score": 60},
+        approved_config_hash=None,
+        verified=False,
+        approved=False,
+        deprecated=False,
+    )
+    assert blocked["paper_execution_allowed"] is False
+    assert blocked["effective_mode"] == "shadow"
+    assert "indicator_not_verified" in blocked["reasons"]
+    assert "approval_required" in blocked["reasons"]
+    assert "approval_hash_required" in blocked["reasons"]
+
+    # Risk-reducing exit remains allowed even when approval is revoked/deprecated
+    exit_ok = evaluate_trial_strategy_eligibility(
+        "vwap_ema_trend",
+        requested_mode="live",
+        config={"min_alignment_score": 99},
+        approved_config_hash="0" * 64,
+        verified=False,
+        approved=False,
+        deprecated=True,
+        is_exit=True,
+    )
+    assert exit_ok["paper_execution_allowed"] is True
+    assert exit_ok["risk_reducing_exit"] is True
+    assert exit_ok["reasons"] == []

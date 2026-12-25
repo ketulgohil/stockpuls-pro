@@ -18,9 +18,9 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .indicators import _parse_iso, compute_agp123r_approx
 from .media import LabError
@@ -141,13 +141,35 @@ def resolve_indicator_signals(
     return signals, "registered_engine", engine_name
 
 
+def _is_trading_day(d: date, holidays: Set[date]) -> bool:
+    return d.weekday() < 5 and d not in holidays
+
+
+def _parse_holidays(holidays: Optional[Set[Any]]) -> Set[date]:
+    parsed: Set[date] = set()
+    if not holidays:
+        return parsed
+    for item in holidays:
+        if isinstance(item, date) and not isinstance(item, datetime):
+            parsed.add(item)
+        elif isinstance(item, datetime):
+            parsed.add(item.date())
+        elif isinstance(item, str):
+            try:
+                parsed.add(date.fromisoformat(item[:10]))
+            except ValueError:
+                continue
+    return parsed
+
+
 def analyze_bar_coverage(
     bars: List[Dict[str, Any]],
     timeframe: str,
     *,
     min_coverage_ratio: float = DEFAULT_MIN_COVERAGE_RATIO,
+    holidays: Optional[Set[Any]] = None,
 ) -> Dict[str, Any]:
-    """Check bar continuity, gaps, and coverage ratio for a timeframe."""
+    """Check bar continuity, gaps, and coverage ratio excluding weekends, holidays, and overnight gaps."""
     if not (0.0 < float(min_coverage_ratio) <= 1.0):
         raise LabError("invalid_input")
     bar_count = len(bars)
@@ -183,14 +205,47 @@ def analyze_bar_coverage(
             "reason": "insufficient_bars",
         }
 
+    holiday_dates = _parse_holidays(holidays)
     dts = [b["dt"] if isinstance(b.get("dt"), datetime) else _parse_iso(b["time"]) for b in bars]
-    span_seconds = (dts[-1] - dts[0]).total_seconds()
-    expected_bars = max(1, int(round(span_seconds / step_seconds)) + 1)
-    gap_count = 0
-    for prev_dt, cur_dt in zip(dts, dts[1:]):
-        delta = (cur_dt - prev_dt).total_seconds()
-        if delta > step_seconds * 1.5:
-            gap_count += max(1, int(round(delta / step_seconds)) - 1)
+
+    if step_seconds >= 86400:
+        # Daily (or multi-day) bars: count only Mon-Fri non-holiday trading dates in range.
+        start_d = dts[0].date()
+        end_d = dts[-1].date()
+        trading_days: List[date] = []
+        cur = start_d
+        while cur <= end_d:
+            if _is_trading_day(cur, holiday_dates):
+                trading_days.append(cur)
+            cur += timedelta(days=1)
+        expected_bars = max(1, len(trading_days))
+        seen_days = {dt.date() for dt in dts if _is_trading_day(dt.date(), holiday_dates)}
+        gap_count = max(0, len(trading_days) - len(seen_days))
+    else:
+        # Intraday bars: group by trading date so overnight, weekend, and holiday spans
+        # are excluded from expected_bars and gap_count.
+        by_day: Dict[date, List[datetime]] = {}
+        for dt in dts:
+            d = dt.date()
+            if not _is_trading_day(d, holiday_dates):
+                continue
+            by_day.setdefault(d, []).append(dt)
+
+        expected_bars = 0
+        gap_count = 0
+        for day_dts in by_day.values():
+            day_dts_sorted = sorted(day_dts)
+            if len(day_dts_sorted) == 1:
+                expected_bars += 1
+                continue
+            span = (day_dts_sorted[-1] - day_dts_sorted[0]).total_seconds()
+            expected_bars += max(1, int(round(span / step_seconds)) + 1)
+            for prev_dt, cur_dt in zip(day_dts_sorted, day_dts_sorted[1:]):
+                delta = (cur_dt - prev_dt).total_seconds()
+                if delta > step_seconds * 1.5:
+                    gap_count += max(1, int(round(delta / step_seconds)) - 1)
+        if expected_bars == 0:
+            expected_bars = 1
 
     coverage_ratio = min(1.0, bar_count / expected_bars)
     sufficient = coverage_ratio >= float(min_coverage_ratio)

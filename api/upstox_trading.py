@@ -212,15 +212,13 @@ def close_paper_position(
 @router.post(
     "/paper/reset",
     summary="Reset paper portfolio",
-    description="Wipes all virtual trades and resets cash to initial capital."
+    description="Archives current virtual trades and resets cash to initial capital."
 )
 def reset_paper_portfolio(initial_capital: float = 10000000.0, auth: bool = Depends(verify_api_key)):
-    paper_desk.cash = initial_capital
-    paper_desk.initial_capital = initial_capital
-    paper_desk.positions = []
-    paper_desk._save_state()
+    archive_file = paper_desk.archive_and_reset(initial_capital)
     summary = paper_desk.get_summary()
     summary["virtual_cash"] = summary.get("cash", 0.0)
+    summary["archive_file"] = archive_file
     return {"status": "success", "summary": summary}
 
 @router.post(

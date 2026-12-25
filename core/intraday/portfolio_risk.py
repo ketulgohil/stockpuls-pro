@@ -244,7 +244,11 @@ def _correlation_summary(
         str(symbol): len(series) for symbol, series in returns_by_symbol.items()
     }
     input_issue = _correlation_input_issue(returns_by_symbol)
-    pairs = compute_pairwise_correlations(returns_by_symbol, min_observations)
+    pairs = (
+        []
+        if input_issue
+        else compute_pairwise_correlations(returns_by_symbol, min_observations)
+    )
     return {
         "status": "available" if pairs else "unavailable",
         "reason": (
@@ -319,6 +323,14 @@ def _synchronize_returns(
         isinstance(item, Mapping) for item in series_b
     )
     if timestamped:
+        for series in (series_a, series_b):
+            timestamps = [
+                item.get("timestamp") or item.get("at") or item.get("time")
+                for item in series
+            ]
+            if len(set(map(str, timestamps))) != len(timestamps):
+                return None
+
         def indexed(series: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
             result: Dict[str, Any] = {}
             for item in series:
@@ -361,6 +373,7 @@ def _correlation_input_issue(
 ) -> Optional[str]:
     if any(not isinstance(symbol, str) for symbol in returns_by_symbol):
         return "invalid_symbol_keys"
+    timestamp_sets: Dict[str, set[str]] = {}
     for series in returns_by_symbol.values():
         has_mappings = any(isinstance(item, Mapping) for item in series)
         if not has_mappings:
@@ -380,6 +393,7 @@ def _correlation_input_issue(
                 return "invalid_timestamped_observations"
             if len(set(map(str, timestamps))) != len(timestamps):
                 return "duplicate_timestamps"
+            timestamp_sets[str(len(timestamp_sets))] = set(map(str, timestamps))
             values = [
                 item.get("return", item.get("value")) for item in series
             ]
@@ -388,6 +402,17 @@ def _correlation_input_issue(
                 return "invalid_return_values"
         except (TypeError, ValueError):
             return "invalid_return_values"
+    if timestamp_sets and len(timestamp_sets) != len(returns_by_symbol):
+        return "invalid_timestamped_observations"
+    if timestamp_sets and len({frozenset(values) for values in timestamp_sets.values()}) > 1:
+        return "unsynchronized_observations"
+    raw_lengths = [
+        len(series)
+        for series in returns_by_symbol.values()
+        if not any(isinstance(item, Mapping) for item in series)
+    ]
+    if raw_lengths and len(set(raw_lengths)) > 1:
+        return "unsynchronized_observations"
     return None
 
 

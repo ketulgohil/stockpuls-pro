@@ -117,7 +117,7 @@ def test_portfolio_risk_marks_correlation_unavailable_for_mismatched_or_short_se
     )
 
     assert result["correlation"]["status"] == "unavailable"
-    assert result["correlation"]["reason"] == "insufficient_or_unsynchronized_observations"
+    assert result["correlation"]["reason"] == "unsynchronized_observations"
     assert result["correlation"]["pairs"] == []
 
 
@@ -286,6 +286,44 @@ def test_invalid_freshness_is_unavailable_even_without_positions():
         "invalid_mark_freshness_seconds",
         "invalid_now",
     ]
+
+
+def test_aggregate_helper_rejects_duplicate_timestamp_input():
+    assert compute_pairwise_correlations(
+        {
+            "A": [
+                {"timestamp": "2026-01-01", "return": 1.0},
+                {"timestamp": "2026-01-01", "return": 2.0},
+            ],
+            "B": [
+                {"timestamp": "2026-01-01", "return": 1.0},
+                {"timestamp": "2026-01-01", "return": 2.0},
+            ],
+        },
+        min_observations=2,
+    ) == []
+
+
+def test_malformed_pair_prevents_valid_pair_from_making_summary_available():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[],
+        correlation_returns={
+            "A": [1.0, 2.0, 3.0],
+            "B": [2.0, 4.0, 6.0],
+            "BROKEN": [
+                {"timestamp": "2026-01-01", "return": 1.0},
+                {"timestamp": "2026-01-01", "return": 2.0},
+            ],
+        },
+        correlation_min_observations=3,
+    )
+
+    assert result["correlation"]["status"] == "unavailable"
+    assert result["correlation"]["reason"] == "duplicate_timestamps"
+    assert result["correlation"]["pairs"] == []
 
 
 def test_risk_summary_endpoint_isolates_accounts(monkeypatch):

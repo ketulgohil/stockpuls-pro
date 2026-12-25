@@ -79,7 +79,7 @@ def backtest_rsi(
         if pending_action is not None:
             action, sig_date, sig_rsi = pending_action
             pending_action = None
-            if action == "BUY" and shares == 0:
+            if has_open and not pd.isna(df["Open"].iloc[i]) and float(df["Open"].iloc[i]) > 0 and action == "BUY" and shares == 0:
                 buy_fill = fill_raw * (1.0 + slip_rate)
                 qty = int(capital / (buy_fill * (1.0 + fee_rate))) if buy_fill > 0 else 0
                 if qty > 0:
@@ -96,12 +96,12 @@ def backtest_rsi(
                         "rsi": round(float(sig_rsi), 2),
                         "shares": shares,
                     })
-            elif action == "SELL" and shares > 0:
+            elif has_open and not pd.isna(df["Open"].iloc[i]) and float(df["Open"].iloc[i]) > 0 and action == "SELL" and shares > 0:
                 sell_fill = fill_raw * (1.0 - slip_rate)
                 exit_fee = shares * sell_fill * fee_rate
                 capital += shares * sell_fill - exit_fee
                 gross = (sell_fill - entry_price) * shares
-                pnl = gross - exit_fee
+                pnl = gross - entry_fee - exit_fee
                 pnl_percent = ((sell_fill - entry_price) / entry_price) * 100 if entry_price > 0 else 0.0
                 trades.append({
                     "date": date,

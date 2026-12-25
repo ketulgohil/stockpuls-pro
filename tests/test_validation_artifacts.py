@@ -416,3 +416,118 @@ def test_trusted_validation_endpoint_normalizes_upstox_candles_and_passes_date_r
     assert body["validation_artifact"]["run_kind"] == "verified_validation"
     assert body["validation_artifact"]["data_verified"] is True
     assert body["validation_artifact"]["coverage"]["coverage_ratio"] == 1.0
+    assert body["calendar_revision"].startswith("NSE:EQUITY:")
+    assert body["validation_artifact"]["calendar_revision"] == body["calendar_revision"]
+    assert body["validation_artifact"]["dataset_ref"]["normalizer_version"] == "upstox_candle_v1"
+    assert body["validation_artifact"]["dataset_ref"]["requested_from"] == "2026-12-01"
+    assert body["validation_artifact"]["dataset_ref"]["requested_to"] == "2026-12-20"
+
+
+def test_normalize_provider_bars_rejects_bad_ohlcv_and_conflicting_duplicates():
+    import api.strategy_lab_strategies as strat_api
+
+    base = {
+        "timestamp": "2026-12-01T09:15:00+05:30",
+        "open": 100.0,
+        "high": 105.0,
+        "low": 99.0,
+        "close": 102.0,
+        "volume": 500.0,
+    }
+    # Identical duplicate collapses to one row
+    deduped = strat_api._normalize_provider_bars([base, dict(base)])
+    assert len(deduped) == 1
+
+    # Conflicting duplicate rejected
+    conflict = dict(base, close=104.0)
+    with pytest.raises(ValueError, match="conflicting_duplicate_bar"):
+        strat_api._normalize_provider_bars([base, conflict])
+
+    # NaN / non-positive / negative volume / broken OHLC bounds rejected
+    with pytest.raises(ValueError, match="non_finite_bar_ohlcv"):
+        strat_api._normalize_provider_bars([dict(base, close=float("nan"))])
+    with pytest.raises(ValueError, match="non_positive_bar_price"):
+        strat_api._normalize_provider_bars([dict(base, low=0.0)])
+    with pytest.raises(ValueError, match="negative_bar_volume"):
+        strat_api._normalize_provider_bars([dict(base, volume=-1.0)])
+    with pytest.raises(ValueError, match="invalid_bar_ohlc_bounds"):
+        strat_api._normalize_provider_bars([dict(base, high=101.0, close=102.0)])
+
+
+def test_trusted_validation_rejects_expired_calendar_and_invalid_provider_bars(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.strategy_lab_strategies as strat_api
+
+    store, _iv, sv = _setup_registered_strategy(tmp_path, engine_name="sp02_cal_guard")
+    monkeypatch.setattr(strat_api, "Store", lambda: store)
+
+    async def bad_provider(symbol, interval, *, from_date, to_date):
+        return [
+            {
+                "timestamp": "2026-12-01T09:15:00+05:30",
+                "open": 100.0,
+                "high": 102.0,
+                "low": 99.0,
+                "close": float("nan"),
+                "volume": 100.0,
+            }
+        ]
+
+    app = FastAPI()
+    app.state.validation_bar_provider = bad_provider
+    app.include_router(strat_api.router)
+    app.dependency_overrides[strat_api.verify_api_key] = lambda: True
+    client = TestClient(app)
+
+    # Out-of-calendar-range dates fail closed with 503 calendar_unavailable
+    r_cal = client.post(
+        f"/api/strategy-lab/strategies/versions/{sv['id']}/validate",
+        json={"symbol": "RELIANCE", "timeframe": "5m", "from_date": "2030-01-01", "to_date": "2030-01-20"},
+    )
+    assert r_cal.status_code == 503
+    assert "calendar_unavailable" in r_cal.json()["detail"]
+
+    # NaN bar from provider fails closed with 503 invalid_provider_bars
+    r_bad = client.post(
+        f"/api/strategy-lab/strategies/versions/{sv['id']}/validate",
+        json={"symbol": "RELIANCE", "timeframe": "5m", "from_date": "2026-12-01", "to_date": "2026-12-20"},
+    )
+    assert r_bad.status_code == 503
+    assert "invalid_provider_bars" in r_bad.json()["detail"]
+
+
+def test_coverage_detects_missing_boundary_trading_days():
+    # Daily bars omit 2026-12-01 (Tue) and 2026-12-04 (Fri) from requested window
+    bars = [
+        {"time": "2026-12-02T15:30:00+05:30", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 100.0},
+        {"time": "2026-12-03T15:30:00+05:30", "open": 100.5, "high": 102.0, "low": 100.0, "close": 101.5, "volume": 100.0},
+    ]
+    cov = analyze_bar_coverage(
+        bars,
+        "1d",
+        range_start="2026-12-01",
+        range_end="2026-12-04",
+    )
+    assert cov["expected_bars"] == 4
+    assert cov["gap_count"] == 2
+    assert cov["coverage_ratio"] == 0.5
+    assert cov["sufficient"] is False
+
+    # Intraday bars omit a whole middle weekday (2026-12-02)
+    intraday = [
+        {"time": f"2026-12-01T09:{m:02d}:00+05:30", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 100.0}
+        for m in (15, 20, 25)
+    ] + [
+        {"time": f"2026-12-03T09:{m:02d}:00+05:30", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 100.0}
+        for m in (15, 20, 25)
+    ]
+    cov_id = analyze_bar_coverage(
+        intraday,
+        "5m",
+        range_start="2026-12-01",
+        range_end="2026-12-03",
+    )
+    assert cov_id["expected_bars"] == 9
+    assert cov_id["gap_count"] == 3
+    assert cov_id["sufficient"] is False

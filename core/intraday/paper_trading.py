@@ -1,8 +1,9 @@
 import os
 import json
+import math
 import uuid
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 
 logger = logging.getLogger("paper_trading")
@@ -17,6 +18,8 @@ class PaperTradingDesk:
         self.storage_file = storage_file
         self.cash = initial_capital
         self.positions: List[dict] = []
+        self.reset_generation: int = 0
+        self.last_reset_key: Optional[str] = None
         # Auto-trade configuration
         self.auto_trade_enabled = False
         self.auto_trade_config = {
@@ -35,6 +38,8 @@ class PaperTradingDesk:
                     self.initial_capital = data.get("initial_capital", self.initial_capital)
                     self.cash = data.get("cash", self.cash)
                     self.positions = data.get("positions", [])
+                    self.reset_generation = int(data.get("reset_generation", 0) or 0)
+                    self.last_reset_key = data.get("last_reset_key")
                     self.auto_trade_enabled = bool(data.get("auto_trade_enabled", self.auto_trade_enabled))
                     if isinstance(data.get("auto_trade_config"), dict):
                         self.auto_trade_config = {**self.auto_trade_config, **data["auto_trade_config"]}
@@ -49,6 +54,8 @@ class PaperTradingDesk:
                 "initial_capital": self.initial_capital,
                 "cash": self.cash,
                 "positions": self.positions,
+                "reset_generation": self.reset_generation,
+                "last_reset_key": self.last_reset_key,
                 "auto_trade_enabled": self.auto_trade_enabled,
                 "auto_trade_config": self.auto_trade_config,
                 "updated_at": datetime.now().isoformat()
@@ -67,16 +74,30 @@ class PaperTradingDesk:
                 pass
             raise
 
-    def archive_and_reset(self, initial_capital: float = 1000000.0) -> Optional[str]:
-        """Archive current state non-destructively before resetting capital and positions."""
-        if float(initial_capital) <= 0:
-            raise ValueError("initial_capital must be positive")
+    def archive_and_reset(
+        self,
+        initial_capital: float = 1000000.0,
+        *,
+        idempotency_key: Optional[str] = None,
+    ) -> Optional[str]:
+        """Archive current state non-destructively before resetting capital and positions.
+
+        Increments ``reset_generation`` so equity epochs remain separated. If
+        ``idempotency_key`` matches the previous reset key, returns ``None``
+        without archiving or erasing state.
+        """
+        new_cap = float(initial_capital)
+        if not math.isfinite(new_cap) or new_cap <= 0:
+            raise ValueError("initial_capital must be a finite positive number")
+        if idempotency_key and self.last_reset_key == idempotency_key:
+            logger.info("Duplicate reset request ignored for key=%s", idempotency_key)
+            return None
         archive_path: Optional[str] = None
         if os.path.exists(self.storage_file):
             base_dir = os.path.dirname(os.path.abspath(self.storage_file))
             stem = os.path.splitext(os.path.basename(self.storage_file))[0]
-            stamp = datetime.utcnow().strftime("%Y%m%dT%H%M%S_%f")
-            archive_path = os.path.join(base_dir, f"{stem}.archive.{stamp}.json")
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%f")
+            archive_path = os.path.join(base_dir, f"{stem}.gen{self.reset_generation}.archive.{stamp}.json")
             with open(self.storage_file, "r", encoding="utf-8") as src:
                 existing_data = src.read()
             tmp_archive = f"{archive_path}.tmp"
@@ -85,14 +106,29 @@ class PaperTradingDesk:
                 dst.flush()
                 os.fsync(dst.fileno())
             os.replace(tmp_archive, archive_path)
-        prev = (self.cash, self.initial_capital, list(self.positions))
-        self.cash = float(initial_capital)
-        self.initial_capital = float(initial_capital)
+        prev = (
+            self.cash,
+            self.initial_capital,
+            list(self.positions),
+            self.reset_generation,
+            self.last_reset_key,
+        )
+        self.cash = new_cap
+        self.initial_capital = new_cap
         self.positions = []
+        self.reset_generation += 1
+        if idempotency_key:
+            self.last_reset_key = idempotency_key
         try:
             self._save_state()
         except Exception:
-            self.cash, self.initial_capital, self.positions = prev
+            (
+                self.cash,
+                self.initial_capital,
+                self.positions,
+                self.reset_generation,
+                self.last_reset_key,
+            ) = prev
             raise
         return archive_path
 
@@ -122,10 +158,12 @@ class PaperTradingDesk:
         elif price is not None and resolved_source is None:
             resolved_source = "manual_custom" if engine is None else "market_quote"
 
-        if price is None or price <= 0:
+        if price is None or not math.isfinite(float(price)) or float(price) <= 0:
             raise ValueError(f"Valid entry price required to execute buy for {clean_symbol}")
+        if not math.isfinite(float(quantity)) or int(quantity) <= 0:
+            raise ValueError(f"Valid positive quantity required to execute buy for {clean_symbol}")
 
-        total_cost = price * quantity
+        total_cost = float(price) * int(quantity)
         if self.cash < total_cost:
             raise ValueError(f"Insufficient cash: have {self.cash}, need {total_cost}")
 

@@ -828,6 +828,11 @@ def run_backtest(
     data_verified: bool = False,
     min_trades: int = DEFAULT_MIN_TRADES,
     min_coverage_ratio: float = DEFAULT_MIN_COVERAGE_RATIO,
+    holidays: Optional[Any] = None,
+    calendar_revision: Optional[str] = None,
+    range_start: Optional[str] = None,
+    range_end: Optional[str] = None,
+    dataset_ref: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if split not in SPLITS:
         raise LabError("invalid_split")
@@ -894,6 +899,11 @@ def run_backtest(
         data_verified=data_verified,
         min_trades=min_trades,
         min_coverage_ratio=min_coverage_ratio,
+        holidays=holidays,
+        calendar_revision=calendar_revision,
+        range_start=range_start,
+        range_end=range_end,
+        dataset_ref=dataset_ref,
     )
 
     backtest_id = uuid4().hex

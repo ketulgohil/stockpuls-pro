@@ -208,25 +208,70 @@ def run_backtest(version_id: str, request: Request, payload: dict = Depends(_jso
     )
 
 
+NORMALIZER_VERSION = "upstox_candle_v1"
+
+
 def _normalize_provider_bars(raw_bars: list) -> list[dict]:
-    """Normalize Upstox-style candles (`timestamp`) into Strategy Lab bars (`time`)."""
-    by_time: dict[str, dict] = {}
+    """Normalize and strictly validate Upstox-style candles (`timestamp` -> `time`).
+
+    Rejects non-finite OHLCV, non-positive prices, negative volume, invalid OHLC
+    bounds, and conflicting duplicate timestamps. Identical duplicates are
+    deduplicated and output is sorted chronologically by parsed timestamp.
+    """
+    import math
+    from datetime import datetime
+
+    by_epoch: dict[float, dict] = {}
     for row in raw_bars:
         if not isinstance(row, dict):
-            continue
+            raise ValueError("invalid_provider_bar_row")
         ts = row.get("time") or row.get("timestamp")
         if not ts:
-            continue
-        time_str = str(ts)
-        by_time[time_str] = {
+            raise ValueError("missing_bar_timestamp")
+        time_str = str(ts).strip()
+        try:
+            dt = datetime.fromisoformat(time_str.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("invalid_bar_timestamp") from exc
+
+        try:
+            o = float(row["open"])
+            h = float(row["high"])
+            l = float(row["low"])
+            c = float(row["close"])
+            v = float(row.get("volume", 0.0) or 0.0)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("invalid_bar_ohlcv") from exc
+
+        if not all(math.isfinite(x) for x in (o, h, l, c, v)):
+            raise ValueError("non_finite_bar_ohlcv")
+        if o <= 0 or h <= 0 or l <= 0 or c <= 0:
+            raise ValueError("non_positive_bar_price")
+        if v < 0:
+            raise ValueError("negative_bar_volume")
+        if h < max(o, c, l) or l > min(o, c, h):
+            raise ValueError("invalid_bar_ohlc_bounds")
+
+        bar = {
             "time": time_str,
-            "open": float(row["open"]),
-            "high": float(row["high"]),
-            "low": float(row["low"]),
-            "close": float(row["close"]),
-            "volume": float(row.get("volume", 0.0) or 0.0),
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c,
+            "volume": v,
         }
-    return [by_time[k] for k in sorted(by_time)]
+        key = dt.timestamp() if dt.tzinfo is not None else dt.replace(tzinfo=None).timestamp()
+        existing = by_epoch.get(key)
+        if existing is not None:
+            if any(
+                not math.isclose(existing[k], bar[k], rel_tol=0.0, abs_tol=1e-9)
+                for k in ("open", "high", "low", "close", "volume")
+            ):
+                raise ValueError("conflicting_duplicate_bar")
+            continue
+        by_epoch[key] = bar
+
+    return [by_epoch[k] for k in sorted(by_epoch)]
 
 
 @router.post("/versions/{version_id}/validate", name="run_trusted_validation")
@@ -235,11 +280,13 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
 
     Fetches authoritative historical bars from the server's configured provider
     over an explicit historical date range (never caller-supplied bars/signals),
-    normalizes provider candles (`timestamp` -> `time`), splits chronologically
-    into disjoint in-sample (70%) and out-of-sample (30%) windows, and records
+    normalizes and validates provider candles (`timestamp` -> `time`), checks
+    the exchange calendar for holidays/expiry, splits chronologically into
+    disjoint in-sample (70%) and out-of-sample (30%) windows, and records
     verified validation artifacts eligible for human approval.
     """
     from datetime import date, timedelta
+    from core.trader_core.calendar import CalendarError, get_default_calendar
 
     client_ip = request.client.host if request.client else "unknown"
     rate_limiter.check(f"backtest:{client_ip}", limit=15, window_seconds=60)
@@ -268,6 +315,15 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
     if fd >= td:
         raise HTTPException(422, detail="invalid_date_range")
 
+    try:
+        cal = get_default_calendar()
+        cal.check_valid_for_date(fd)
+        cal.check_valid_for_date(td)
+    except CalendarError as exc:
+        raise HTTPException(503, detail=f"calendar_unavailable: {type(exc).__name__}") from None
+    holidays = set(cal.holidays.keys())
+    calendar_revision = f"{cal.exchange}:{cal.segment}:{cal.metadata.version}:{str(cal.metadata.checksum)[:12]}"
+
     provider_fn = getattr(request.app.state, "validation_bar_provider", None)
     if provider_fn is not None:
         raw_bars = await provider_fn(symbol, provider_interval, from_date=from_date, to_date=to_date)
@@ -287,7 +343,10 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
     if not isinstance(raw_bars, list):
         raise HTTPException(503, detail="insufficient_provider_bars")
 
-    bars = _normalize_provider_bars(raw_bars)
+    try:
+        bars = _normalize_provider_bars(raw_bars)
+    except ValueError as exc:
+        raise HTTPException(503, detail=f"invalid_provider_bars: {exc}") from None
     if len(bars) < 20:
         raise HTTPException(503, detail="insufficient_provider_bars")
 
@@ -299,6 +358,15 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
 
     same_bar_policy = str(payload.get("same_bar_policy") or "stop_first")
     initial_capital = float(payload.get("initial_capital", 100_000.0))
+    dataset_ref = {
+        "provider": "upstox_historical",
+        "symbol": symbol,
+        "interval": provider_interval,
+        "requested_from": from_date,
+        "requested_to": to_date,
+        "returned_bar_count": len(bars),
+        "normalizer_version": NORMALIZER_VERSION,
+    }
 
     in_sample_bt = _call(
         strategies.run_backtest,
@@ -315,6 +383,9 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
         data_verified=True,
         min_trades=1,
         min_coverage_ratio=0.80,
+        holidays=holidays,
+        calendar_revision=calendar_revision,
+        dataset_ref=dataset_ref,
     )
     out_of_sample_bt = _call(
         strategies.run_backtest,
@@ -331,6 +402,9 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
         data_verified=True,
         min_trades=1,
         min_coverage_ratio=0.80,
+        holidays=holidays,
+        calendar_revision=calendar_revision,
+        dataset_ref=dataset_ref,
     )
     artifact = _call(
         strategies.get_validation_artifact,
@@ -344,6 +418,8 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
         "to_date": to_date,
         "data_source": "upstox_historical",
         "data_verified": True,
+        "calendar_revision": calendar_revision,
+        "holidays_excluded_count": len(holidays),
         "in_sample_backtest_id": in_sample_bt["id"],
         "out_of_sample_backtest_id": out_of_sample_bt["id"],
         "validation_artifact": artifact["validation_artifact"],

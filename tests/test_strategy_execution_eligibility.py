@@ -234,3 +234,99 @@ def test_operator_endpoint_approves_and_activates_builtin_strategy(tmp_path, mon
     )
     assert resp_unverified.status_code == 400
     assert "indicator_not_verified" in resp_unverified.json()["detail"]
+
+
+def test_trial_approve_binds_version_hash_and_artifact_and_revoke_demotes(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.paper_trading as pt_api
+
+    desk = PaperTrialDesk(tmp_path / "bind_revoke_trial.json")
+    monkeypatch.setattr(pt_api, "trial_desk", desk)
+
+    app = FastAPI()
+    app.include_router(pt_api.router)
+    app.dependency_overrides[pt_api.require_operator] = lambda: True
+    client = TestClient(app)
+
+    # Wrong expected_version or expected_config_hash rejected
+    r_bad_ver = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/approve",
+        json={"verified": True, "approved_by": "ops", "expected_version": 99},
+    )
+    assert r_bad_ver.status_code == 400
+    assert "version mismatch" in r_bad_ver.json()["detail"]
+
+    r_bad_hash = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/approve",
+        json={"verified": True, "approved_by": "ops", "expected_config_hash": "0" * 64},
+    )
+    assert r_bad_hash.status_code == 400
+    assert "config_hash mismatch" in r_bad_hash.json()["detail"]
+
+    # Valid approval records reason + artifact metadata
+    r_ok = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/approve",
+        json={
+            "verified": True,
+            "approved_by": "ops",
+            "reason": "OOS validation passed",
+            "artifact_id": "bt_oos_123",
+            "artifact_hash": "a" * 64,
+            "activate_live": True,
+        },
+    )
+    assert r_ok.status_code == 200
+    approval = r_ok.json()["approval"]
+    assert approval["reason"] == "OOS validation passed"
+    assert approval["artifact_id"] == "bt_oos_123"
+    assert approval["artifact_hash"] == "a" * 64
+    assert r_ok.json()["mode"] == "live"
+
+    # Revoke demotes strategy to shadow and sets deprecated=True
+    r_rev = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/revoke",
+        json={"revoked_by": "ops", "reason": "Drift detected"},
+    )
+    assert r_rev.status_code == 200
+    rev_body = r_rev.json()
+    assert rev_body["approval"]["status"] == "deprecated"
+    assert rev_body["approval"]["deprecated"] is True
+    assert rev_body["approval"]["revoke_reason"] == "Drift detected"
+    assert rev_body["mode"] == "shadow"
+
+    # Risk-reducing exit remains permitted after revoke
+    exit_ok = evaluate_trial_strategy_eligibility(
+        "vwap_ema_trend",
+        requested_mode="shadow",
+        deprecated=True,
+        verified=False,
+        approved=False,
+        is_exit=True,
+    )
+    assert exit_ok["paper_execution_allowed"] is True
+    assert exit_ok["risk_reducing_exit"] is True
+
+
+def test_trial_approve_and_revoke_require_operator_auth(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.paper_trading as pt_api
+
+    desk = PaperTrialDesk(tmp_path / "auth_trial.json")
+    monkeypatch.setattr(pt_api, "trial_desk", desk)
+
+    app = FastAPI()
+    app.include_router(pt_api.router)
+    client = TestClient(app)
+
+    r_app = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/approve",
+        json={"verified": True, "approved_by": "ops"},
+    )
+    r_rev = client.post(
+        "/api/paper/auto-trial/strategies/vwap_ema_trend/revoke",
+        json={"revoked_by": "ops"},
+    )
+    assert r_app.status_code in (401, 403)
+    assert r_rev.status_code in (401, 403)

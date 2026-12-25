@@ -143,12 +143,20 @@ Return ONLY valid JSON matching this structure:
             has_levels = any(
                 data.get(k) is not None for k in ("invalidation_level", "target_resistance", "key_support")
             )
+            if has_levels and not verified_citations:
+                # Suppress model-supplied price levels when no cited evidence supports them.
+                data["invalidation_level"] = None
+                data["target_resistance"] = None
+                data["key_support"] = None
+                levels_mode = "none"
+            else:
+                levels_mode = "model_supplied" if has_levels else "none"
             # Strip any caller/model attempts to grant execution authority, fabricate refs, or claim calibration
             data["is_fallback"] = False
             data["source"] = "model"
             data["evidence_ids"] = evidence_ids
             data["claim_citations"] = verified_citations
-            data["levels_mode"] = "model_supplied" if has_levels else "none"
+            data["levels_mode"] = levels_mode
             data["freshness_summary"] = freshness_summary
             data["unavailable_data"] = [] if findings else ["findings"]
             data["execution_authorized"] = False
@@ -163,6 +171,7 @@ Return ONLY valid JSON matching this structure:
         freshness_summary = GeminiSynthesizer._freshness_summary(findings)
         bull_points: List[str] = []
         bear_points: List[str] = []
+        neutral_points: List[str] = []
         citations: List[ClaimCitation] = []
         for eid, f in zip(evidence_ids, findings):
             headline_upper = f.headline.upper()
@@ -172,14 +181,12 @@ Return ONLY valid JSON matching this structure:
             elif "OVERBOUGHT" in headline_upper or "BEARISH" in headline_upper or "BEARISH" in metrics_str:
                 bear_points.append(f.headline)
             else:
-                bull_points.append(f.headline)
+                neutral_points.append(f.headline)
             citations.append(ClaimCitation(claim=f.headline, evidence_ids=[eid], freshness=f.freshness))
 
         bull_case = "; ".join(bull_points) if bull_points else "No bullish evidence available"
         bear_case = "; ".join(bear_points) if bear_points else "No bearish evidence available"
-        if not findings:
-            bias = "NEUTRAL"
-        elif len(bull_points) == len(bear_points):
+        if not findings or len(bull_points) == len(bear_points):
             bias = "NEUTRAL"
         elif len(bull_points) > len(bear_points):
             bias = "MODERATE_BULLISH"

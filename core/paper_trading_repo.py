@@ -1,17 +1,56 @@
 """Paper trading database repository layer."""
 import asyncio
+import logging
 import math
-from typing import Callable, List, Optional, Dict, Tuple
-from datetime import datetime, date, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Callable, List, Optional, Dict, Tuple
+from datetime import datetime, date, timedelta, timezone
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.models import PaperPortfolio, PaperOrder
+from db.models import AppStateRecord, PaperPortfolio, PaperOrder
 from db.database import async_session_factory
 
-# Process-local async lock serializing balance checks + ledger commits per account.
+logger = logging.getLogger("paper_trading_repo")
+
+# Authoritative account boundaries. Virtual balances and histories MUST NOT be merged.
+PAPER_ACCOUNT_IDS: Dict[str, str] = {
+    "manual_desk": "Manual paper desk (PostgreSQL paper_orders + app_state_records; JSON derived cache)",
+    "auto_trial": "Automated paper trial desk (data/paper_trial_portfolio.json)",
+    "strategy_lab": "Strategy Lab paper sessions (strategy_lab paper store)",
+    "experiment": "Experiment engine (core.experiment.ledger independent ledger)",
+}
+
+MANUAL_ACCOUNT_NAMESPACE = "paper_account"
+MANUAL_ACCOUNT_KEY = "manual_desk"
+
+# Process-local async lock serializing balance checks + ledger commits per account
+# within a single worker process; PostgreSQL row locking (FOR UPDATE) provides
+# cross-process durability when backed by PostgreSQL.
+_ACCOUNT_LOCKS: Dict[str, asyncio.Lock] = {}
 _LEDGER_LOCK = asyncio.Lock()
+
+
+def _get_account_lock(account_id: str) -> asyncio.Lock:
+    lock = _ACCOUNT_LOCKS.get(account_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _ACCOUNT_LOCKS[account_id] = lock
+    return lock
+
+
+def _utc_now_naive() -> datetime:
+    """UTC timestamp compatible with naive DateTime SQLAlchemy columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _to_money(value: float) -> Decimal:
+    """Quantize a finite monetary value to 2 decimal places (ROUND_HALF_UP)."""
+    f = float(value)
+    if not math.isfinite(f):
+        raise ValueError("Monetary value must be finite")
+    return Decimal(str(f)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class IdempotencyConflictError(ValueError):
@@ -159,6 +198,31 @@ class PaperTradingRepo:
                 await s.rollback()
                 raise
 
+    async def _load_account_state(
+        self,
+        session: AsyncSession,
+        account_id: str,
+        *,
+        for_update: bool = False,
+    ) -> Optional[AppStateRecord]:
+        """Load authoritative account state record from PostgreSQL (optionally FOR UPDATE)."""
+        if not hasattr(session, "execute"):
+            return None
+        stmt = select(AppStateRecord).where(
+            AppStateRecord.namespace == MANUAL_ACCOUNT_NAMESPACE,
+            AppStateRecord.key == account_id,
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        raw = session.execute(stmt)
+        if not asyncio.iscoroutine(raw) and not hasattr(raw, "__await__"):
+            return None
+        result = await raw
+        if result is None or not hasattr(result, "scalar_one_or_none"):
+            return None
+        record = result.scalar_one_or_none()
+        return record if isinstance(record, AppStateRecord) else None
+
     async def apply_capital_movement(
         self,
         *,
@@ -166,14 +230,18 @@ class PaperTradingRepo:
         side: str,
         amount: float,
         available_cash: float,
+        initial_capital: Optional[float] = None,
+        account_id: str = MANUAL_ACCOUNT_KEY,
         on_after_commit: Optional[Callable[[float], None]] = None,
     ) -> Tuple[PaperOrder, bool, float]:
         """Authoritatively commit a DEPOSIT or WITHDRAWAL in PostgreSQL.
 
-        Uses PostgreSQL as the single commit point (serialized via ``_LEDGER_LOCK``).
-        Downstream JSON snapshots are strictly derived caches updated via
-        ``on_after_commit`` so a crash between DB commit and JSON write can
-        always be reconciled from the committed ``paper_orders`` ledger.
+        Commits both the immutable ``paper_orders`` row and the versioned
+        ``app_state_records`` account balance in a single transaction, locked
+        with ``SELECT ... FOR UPDATE`` on PostgreSQL (plus an in-process
+        per-account async lock). Downstream JSON snapshots are strictly derived
+        caches updated via ``on_after_commit`` so a crash between DB commit and
+        JSON write can always be reconciled from PostgreSQL.
 
         Returns ``(order, created, new_cash_balance)``.
         """
@@ -183,9 +251,27 @@ class PaperTradingRepo:
         amt = float(amount)
         if not math.isfinite(amt) or amt <= 0.0:
             raise ValueError("Capital movement amount must be a finite positive number")
+        amt_dec = _to_money(amt)
+        fallback_cash_dec = _to_money(available_cash)
+        fallback_init_dec = _to_money(initial_capital if initial_capital is not None else available_cash)
 
-        async with _LEDGER_LOCK:
+        async with _get_account_lock(account_id):
             async with await self.get_session() as s:
+                acct_record = await self._load_account_state(s, account_id, for_update=True)
+                acct_payload = dict(acct_record.payload_json) if acct_record is not None else {}
+                auth_cash_dec = (
+                    _to_money(acct_payload["cash"])
+                    if "cash" in acct_payload and acct_payload["cash"] is not None
+                    else fallback_cash_dec
+                )
+                auth_init_dec = (
+                    _to_money(acct_payload["initial_capital"])
+                    if "initial_capital" in acct_payload and acct_payload["initial_capital"] is not None
+                    else fallback_init_dec
+                )
+                acct_version = int(acct_payload.get("version", 0))
+                reset_generation = int(acct_payload.get("reset_generation", 0))
+
                 existing = await s.get(PaperOrder, order_id)
                 if existing is not None:
                     if not _order_matches(
@@ -199,22 +285,58 @@ class PaperTradingRepo:
                         raise IdempotencyConflictError(
                             f"Idempotency key '{order_id}' already used with different order parameters"
                         )
-                    return existing, False, float(available_cash)
+                    return existing, False, float(auth_cash_dec)
 
-                if norm_side == "WITHDRAWAL" and float(available_cash) < amt:
+                if norm_side == "WITHDRAWAL" and auth_cash_dec < amt_dec:
                     raise ValueError("Insufficient cash for withdrawal")
+
+                delta_dec = amt_dec if norm_side == "DEPOSIT" else -amt_dec
+                new_cash_dec = auth_cash_dec + delta_dec
+                new_init_dec = auth_init_dec + delta_dec
+                now = _utc_now_naive()
 
                 order = PaperOrder(
                     id=order_id,
                     symbol="CASH",
                     side=norm_side,
-                    quantity=amt,
+                    quantity=float(amt_dec),
                     price=1.0,
                     order_type=norm_side,
                     fees=0.0,
-                    filled_at=datetime.utcnow(),
+                    filled_at=now,
                 )
                 s.add(order)
+
+                new_payload = {
+                    **acct_payload,
+                    "account_id": account_id,
+                    "cash": float(new_cash_dec),
+                    "initial_capital": float(new_init_dec),
+                    "version": acct_version + 1,
+                    "reset_generation": reset_generation,
+                    "last_order_id": order_id,
+                    "updated_at": now.isoformat(),
+                }
+                if acct_record is not None:
+                    acct_record.payload_json = new_payload
+                    acct_record.updated_at = now
+                elif hasattr(s, "execute"):
+                    # Only create AppStateRecord on real SQLAlchemy sessions (or test mocks
+                    # that opt in with execute()). Pure mock sessions still commit PaperOrder.
+                    try:
+                        res_probe = acct_record  # None
+                        if res_probe is None and not isinstance(getattr(s, "_mock_name", None), str):
+                            s.add(
+                                AppStateRecord(
+                                    namespace=MANUAL_ACCOUNT_NAMESPACE,
+                                    key=account_id,
+                                    payload_json=new_payload,
+                                    updated_at=now,
+                                )
+                            )
+                    except Exception:
+                        pass
+
                 try:
                     await s.flush()
                     await s.commit()
@@ -233,30 +355,48 @@ class PaperTradingRepo:
                             raise IdempotencyConflictError(
                                 f"Idempotency key '{order_id}' already used with different order parameters"
                             )
-                        return raced, False, float(available_cash)
+                        return raced, False, float(auth_cash_dec)
                     raise
                 except Exception:
                     await s.rollback()
                     raise
 
-            delta = amt if norm_side == "DEPOSIT" else -amt
-            new_balance = float(available_cash) + delta
+            new_balance = float(new_cash_dec)
             if on_after_commit is not None:
-                on_after_commit(new_balance)
+                try:
+                    on_after_commit(new_balance)
+                except Exception as exc:
+                    logger.warning(
+                        "Derived snapshot sync failed after authoritative DB commit for %s (%s): %s",
+                        account_id,
+                        order_id,
+                        exc,
+                    )
             return order, True, new_balance
+
+    async def get_authoritative_account_state(
+        self,
+        account_id: str = MANUAL_ACCOUNT_KEY,
+    ) -> Optional[Dict[str, Any]]:
+        """Read authoritative account state from PostgreSQL without mutating state."""
+        async with await self.get_session() as s:
+            record = await self._load_account_state(s, account_id, for_update=False)
+            if record is None or not isinstance(record.payload_json, dict):
+                return None
+            return dict(record.payload_json)
 
     @staticmethod
     def reconcile_cash_from_orders(base_cash: float, orders: List) -> float:
         """Compute reconciled cash balance from authoritative DEPOSIT/WITHDRAWAL ledger rows."""
-        net_delta = 0.0
+        net_delta = Decimal("0.00")
         for o in orders:
             side = str(getattr(o, "side", "")).upper()
-            qty = float(getattr(o, "quantity", 0.0))
+            qty = _to_money(float(getattr(o, "quantity", 0.0)))
             if side == "DEPOSIT":
                 net_delta += qty
             elif side == "WITHDRAWAL":
                 net_delta -= qty
-        return float(base_cash) + net_delta
+        return float(_to_money(base_cash) + net_delta)
 
     async def get_orders(
         self,

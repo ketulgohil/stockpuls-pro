@@ -350,7 +350,14 @@ class WorkerRuntimeManager:
         self.lease_lost_reason = None
         self.last_heartbeat_at = now_dt.isoformat()
         self.status = "active"
-        await start_fn()
+        try:
+            await start_fn()
+        except Exception:
+            self.lease.release(self.owner_id, acquired.fencing_token)
+            self.lease_info = None
+            self.status = "stopped"
+            self._jobs_started = False
+            raise
         self._jobs_started = True
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         return True
@@ -428,7 +435,8 @@ def default_db_probe() -> Tuple[bool, str]:
             conn.execute(text("SELECT 1"))
         return True, "ok"
     except Exception as exc:
-        return False, f"{type(exc).__name__}: {exc}"
+        # Never expose raw exception text (may contain DSNs/hostnames) on /ready.
+        return False, type(exc).__name__
 
 
 def evaluate_readiness(
@@ -437,13 +445,14 @@ def evaluate_readiness(
     upstox_engine: Any = None,
     paper_trial_desk: Any = None,
     db_probe: Optional[Callable[[], Tuple[bool, str]]] = None,
+    calendar_ok: Optional[bool] = None,
     require_market_data: bool = False,
 ) -> Tuple[int, Dict[str, Any]]:
     """Compute HTTP status code and structured readiness payload.
 
     Returns 503 when the database is unreachable or the worker lease is lost.
-    Returns 200 with ``status="degraded"`` when the market data feed is unavailable
-    (unless ``require_market_data=True``).
+    Distinguishes market closure from feed outages and stale quotes, and never
+    exposes sensitive error text in public readiness payloads.
     """
     probe = db_probe or default_db_probe
     db_ok, db_detail = probe()
@@ -457,20 +466,29 @@ def evaluate_readiness(
     if worker_status == "lease_lost":
         reasons.append("worker_lease_lost")
 
-    upstox_auth = bool(getattr(getattr(upstox_engine, "client", None), "is_authenticated", False))
-    upstox_running = bool(getattr(upstox_engine, "is_running", False))
-    market_data_ok = upstox_auth and upstox_running
-    if not market_data_ok:
-        reasons.append("market_data_unavailable")
+    cal_valid = True if calendar_ok is None else bool(calendar_ok)
+    if not cal_valid:
+        reasons.append("calendar_unavailable")
 
     kill_switch_active = bool(getattr(paper_trial_desk, "kill_switch", {}).get("active")) if paper_trial_desk is not None else False
     trial_status = str(getattr(paper_trial_desk, "status", "unknown")) if paper_trial_desk is not None else "unknown"
+    market_closed = trial_status == "market_closed"
+    feed_stale = (not market_closed) and trial_status == "no_fresh_quotes"
 
-    not_ready = (not db_ok) or (worker_status == "lease_lost") or (require_market_data and not market_data_ok)
+    upstox_auth = bool(getattr(getattr(upstox_engine, "client", None), "is_authenticated", False))
+    upstox_running = bool(getattr(upstox_engine, "is_running", False))
+    market_data_ok = upstox_auth and upstox_running and not feed_stale
+    if not market_closed:
+        if not (upstox_auth and upstox_running):
+            reasons.append("market_data_unavailable")
+        elif feed_stale:
+            reasons.append("market_data_stale")
+
+    not_ready = (not db_ok) or (worker_status == "lease_lost") or (require_market_data and not market_data_ok and not market_closed)
     if not_ready:
         overall = "not_ready"
         http_status = 503
-    elif not market_data_ok or kill_switch_active:
+    elif (not market_data_ok and not market_closed) or kill_switch_active or not cal_valid:
         overall = "degraded"
         http_status = 200
     else:
@@ -482,11 +500,14 @@ def evaluate_readiness(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "checks": {
             "database": {"ok": db_ok, "detail": db_detail},
+            "calendar": {"ok": cal_valid},
             "worker_runtime": worker_snap,
             "market_data": {
                 "ok": market_data_ok,
                 "authenticated": upstox_auth,
                 "engine_running": upstox_running,
+                "market_closed": market_closed,
+                "feed_stale": feed_stale,
             },
             "paper_trial": {
                 "status": trial_status,

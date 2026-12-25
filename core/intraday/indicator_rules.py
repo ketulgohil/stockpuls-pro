@@ -440,103 +440,209 @@ def default_strategy_configs() -> Dict[str, Dict[str, Any]]:
     return copy.deepcopy(DEFAULT_STRATEGY_TEMPLATES)
 
 
-def detect_market_regime(snapshot: Dict[str, Any]) -> Dict[str, Any]:
-    """Classify the current market regime from a unified indicator snapshot."""
+REGIME_CLASSIFIER_VERSION = "regime_v2"
+
+
+def _build_regime_snapshot(
+    *,
+    regime: str,
+    heuristic_score: float,
+    reasons: List[str],
+    feature_values: Dict[str, Any],
+    missing_features: List[str],
+    trend_strength: str,
+    volatility_state: str,
+    data_quality: str,
+    scope: str = "instrument",
+    instrument_id: Optional[str] = None,
+    timeframe: Optional[str] = None,
+    as_of: Optional[str] = None,
+    previous_regime: Optional[str] = None,
+) -> Dict[str, Any]:
+    return {
+        "regime": regime,
+        "confidence": heuristic_score,
+        "heuristic_score": heuristic_score,
+        "recommended_strategies": list(REGIME_STRATEGY_MAP.get(regime, [])),
+        "reasons": reasons,
+        "classifier_version": REGIME_CLASSIFIER_VERSION,
+        "scope": scope,
+        "instrument_id": instrument_id,
+        "timeframe": timeframe,
+        "as_of": as_of,
+        "trend_strength": trend_strength,
+        "volatility_state": volatility_state,
+        "feature_values": feature_values,
+        "missing_features": missing_features,
+        "data_quality": data_quality,
+        "previous_regime": previous_regime,
+    }
+
+
+def detect_market_regime(
+    snapshot: Dict[str, Any],
+    *,
+    scope: str = "instrument",
+    instrument_id: Optional[str] = None,
+    timeframe: Optional[str] = None,
+    as_of: Optional[str] = None,
+    previous_regime: Optional[str] = None,
+    require_confirm: bool = False,
+    confirmed: bool = True,
+) -> Dict[str, Any]:
+    """Classify the current market regime from a unified indicator snapshot.
+
+    Returns both legacy fields (``regime``, ``confidence``, ``recommended_strategies``,
+    ``reasons``) and structured v2 evidence fields. ``heuristic_score`` is an
+    uncalibrated rule score, not a probability.
+    """
+    resolved_as_of = as_of or (snapshot.get("as_of") if isinstance(snapshot, dict) else None)
     if not snapshot or not snapshot.get("valid") or (snapshot.get("bar_count") or 0) < 15:
-        return {
-            "regime": "INSUFFICIENT_DATA",
-            "confidence": 0.0,
-            "recommended_strategies": [],
-            "reasons": ["Fewer than 15 completed bars available"],
-        }
+        return _build_regime_snapshot(
+            regime="INSUFFICIENT_DATA",
+            heuristic_score=0.0,
+            reasons=["Fewer than 15 completed bars available"],
+            feature_values={},
+            missing_features=["adx_14", "atr_pct", "rvol", "supertrend_dir", "ema_9", "ema_21", "vwap", "htf_trend"],
+            trend_strength="unknown",
+            volatility_state="unknown",
+            data_quality="insufficient",
+            scope=scope,
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            as_of=resolved_as_of,
+            previous_regime=previous_regime,
+        )
 
     adx_val = snapshot.get("adx_14")
-    atr_pct = snapshot.get("atr_pct") or 0.0
-    rvol = snapshot.get("rvol") or 0.0
-    st_dir = snapshot.get("supertrend_dir") or 0
+    atr_pct_raw = snapshot.get("atr_pct")
+    rvol_raw = snapshot.get("rvol")
+    st_dir_raw = snapshot.get("supertrend_dir")
     ema9 = snapshot.get("ema_9")
     ema21 = snapshot.get("ema_21")
-    close = snapshot.get("close") or 0.0
-    vwap = snapshot.get("vwap") or close
+    close = snapshot.get("close")
+    vwap_raw = snapshot.get("vwap")
     bb_squeeze = bool(snapshot.get("bb_squeeze"))
-    htf = snapshot.get("htf_trend") or "neutral"
+    htf_raw = snapshot.get("htf_trend")
 
-    reasons: List[str] = []
+    tracked_inputs = {
+        "adx_14": adx_val,
+        "atr_pct": atr_pct_raw,
+        "rvol": rvol_raw,
+        "supertrend_dir": st_dir_raw,
+        "ema_9": ema9,
+        "ema_21": ema21,
+        "vwap": vwap_raw,
+        "htf_trend": htf_raw,
+    }
+    missing_features = [k for k, v in tracked_inputs.items() if v is None]
+    feature_values = {
+        "close": close,
+        "adx_14": adx_val,
+        "atr_pct": atr_pct_raw,
+        "rvol": rvol_raw,
+        "supertrend_dir": st_dir_raw,
+        "ema_9": ema9,
+        "ema_21": ema21,
+        "vwap": vwap_raw,
+        "bb_squeeze": bb_squeeze,
+        "htf_trend": htf_raw,
+    }
+    data_quality = "partial" if missing_features else "ok"
+
+    atr_pct = float(atr_pct_raw) if atr_pct_raw is not None else 0.0
+    rvol = float(rvol_raw) if rvol_raw is not None else 0.0
+    st_dir = st_dir_raw or 0
+    close_val = float(close) if close is not None else 0.0
+    vwap = float(vwap_raw) if vwap_raw is not None else close_val
+    htf = htf_raw or "neutral"
+
+    if atr_pct_raw is None:
+        volatility_state = "unknown"
+    elif atr_pct >= 2.5:
+        volatility_state = "high"
+    elif bb_squeeze or atr_pct <= 0.6:
+        volatility_state = "low"
+    else:
+        volatility_state = "normal"
+
+    if adx_val is None:
+        trend_strength = "unknown"
+    elif adx_val >= 22:
+        trend_strength = "strong"
+    elif adx_val < 20:
+        trend_strength = "weak"
+    else:
+        trend_strength = "moderate"
+
+    def _finish(regime: str, score: float, reasons: List[str]) -> Dict[str, Any]:
+        final_regime = regime
+        final_reasons = list(reasons)
+        if (
+            require_confirm
+            and not confirmed
+            and previous_regime
+            and previous_regime in REGIME_STRATEGY_MAP
+            and regime != previous_regime
+        ):
+            final_regime = previous_regime
+            final_reasons.append(f"Transition to {regime} pending confirmation; holding {previous_regime}")
+        return _build_regime_snapshot(
+            regime=final_regime,
+            heuristic_score=score,
+            reasons=final_reasons,
+            feature_values=feature_values,
+            missing_features=missing_features,
+            trend_strength=trend_strength,
+            volatility_state=volatility_state,
+            data_quality=data_quality,
+            scope=scope,
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            as_of=resolved_as_of,
+            previous_regime=previous_regime,
+        )
 
     if atr_pct >= 2.5:
-        reasons.append(f"Elevated ATR ({atr_pct:.2f}% of price)")
-        return {
-            "regime": "HIGH_VOLATILITY",
-            "confidence": 0.8,
-            "recommended_strategies": REGIME_STRATEGY_MAP["HIGH_VOLATILITY"],
-            "reasons": reasons,
-        }
+        return _finish("HIGH_VOLATILITY", 0.8, [f"Elevated ATR ({atr_pct:.2f}% of price)"])
 
     if bb_squeeze and rvol >= 1.5:
-        reasons.append(f"Bollinger squeeze with RVOL {rvol:.2f}x")
-        return {
-            "regime": "HIGH_VOL_BREAKOUT",
-            "confidence": 0.78,
-            "recommended_strategies": REGIME_STRATEGY_MAP["HIGH_VOL_BREAKOUT"],
-            "reasons": reasons,
-        }
+        return _finish("HIGH_VOL_BREAKOUT", 0.78, [f"Bollinger squeeze with RVOL {rvol:.2f}x"])
 
     if bb_squeeze and (adx_val is None or adx_val < 20):
-        reasons.append("Bollinger Band squeeze with weak ADX")
-        return {
-            "regime": "LOW_VOL_CONSOLIDATION",
-            "confidence": 0.75,
-            "recommended_strategies": REGIME_STRATEGY_MAP["LOW_VOL_CONSOLIDATION"],
-            "reasons": reasons,
-        }
+        return _finish("LOW_VOL_CONSOLIDATION", 0.75, ["Bollinger Band squeeze with weak ADX"])
 
     bullish_votes = sum([
         bool(ema9 is not None and ema21 is not None and ema9 > ema21),
         st_dir == 1,
-        close > vwap if vwap else False,
+        bool(vwap and close_val > vwap),
         htf == "bullish",
     ])
     bearish_votes = sum([
         bool(ema9 is not None and ema21 is not None and ema9 < ema21),
         st_dir == -1,
-        close < vwap if vwap else False,
+        bool(vwap and close_val < vwap),
         htf == "bearish",
     ])
 
     if adx_val is not None and adx_val >= 22:
         if bullish_votes >= 3:
-            reasons.append(f"ADX {adx_val:.1f}, {bullish_votes}/4 bullish trend signals")
-            return {
-                "regime": "STRONG_BULLISH_TREND",
-                "confidence": min(0.95, 0.55 + bullish_votes * 0.1),
-                "recommended_strategies": REGIME_STRATEGY_MAP["STRONG_BULLISH_TREND"],
-                "reasons": reasons,
-            }
+            return _finish(
+                "STRONG_BULLISH_TREND",
+                min(0.95, 0.55 + bullish_votes * 0.1),
+                [f"ADX {adx_val:.1f}, {bullish_votes}/4 bullish trend signals"],
+            )
         if bearish_votes >= 3:
-            reasons.append(f"ADX {adx_val:.1f}, {bearish_votes}/4 bearish trend signals")
-            return {
-                "regime": "STRONG_BEARISH_TREND",
-                "confidence": min(0.95, 0.55 + bearish_votes * 0.1),
-                "recommended_strategies": REGIME_STRATEGY_MAP["STRONG_BEARISH_TREND"],
-                "reasons": reasons,
-            }
+            return _finish(
+                "STRONG_BEARISH_TREND",
+                min(0.95, 0.55 + bearish_votes * 0.1),
+                [f"ADX {adx_val:.1f}, {bearish_votes}/4 bearish trend signals"],
+            )
 
     if adx_val is not None and adx_val < 20:
-        reasons.append(f"Weak trend strength (ADX {adx_val:.1f})")
-        return {
-            "regime": "SIDEWAYS",
-            "confidence": 0.7,
-            "recommended_strategies": REGIME_STRATEGY_MAP["SIDEWAYS"],
-            "reasons": reasons,
-        }
+        return _finish("SIDEWAYS", 0.7, [f"Weak trend strength (ADX {adx_val:.1f})"])
 
-    reasons.append(f"Mixed signals (bull={bullish_votes}, bear={bearish_votes})")
-    return {
-        "regime": "CONFLICTING",
-        "confidence": 0.5,
-        "recommended_strategies": REGIME_STRATEGY_MAP["CONFLICTING"],
-        "reasons": reasons,
-    }
+    return _finish("CONFLICTING", 0.5, [f"Mixed signals (bull={bullish_votes}, bear={bearish_votes})"])
 
 
 def _eval_condition(
@@ -963,14 +1069,25 @@ def select_strategies_for_regime(
     selection_mode: str = "multi",
     fixed_strategy_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Select active indicator strategies according to selection mode."""
+    """Select active indicator strategies according to selection mode.
+
+    If a strategy defines an explicit ``allowed_regimes`` list, it acts as an
+    opt-in filter (never grants approval or bypasses eligibility checks).
+    """
     enabled = [s for s in strategy_configs.values() if s.get("enabled", True)]
+
+    def _regime_permitted(cfg: Dict[str, Any]) -> bool:
+        allowed_regimes = cfg.get("allowed_regimes")
+        if allowed_regimes is None:
+            return True
+        return regime in set(allowed_regimes)
+
     if selection_mode == "fixed":
         if fixed_strategy_id and fixed_strategy_id in strategy_configs:
             target = strategy_configs[fixed_strategy_id]
-            return [target] if target.get("enabled", True) else []
-        return enabled[:1]
+            return [target] if target.get("enabled", True) and _regime_permitted(target) else []
+        return [s for s in enabled if _regime_permitted(s)][:1]
     if selection_mode == "regime_auto":
         allowed = set(REGIME_STRATEGY_MAP.get(regime, []))
-        return [s for s in enabled if s["strategy_id"] in allowed]
-    return enabled
+        return [s for s in enabled if s["strategy_id"] in allowed and _regime_permitted(s)]
+    return [s for s in enabled if _regime_permitted(s)]

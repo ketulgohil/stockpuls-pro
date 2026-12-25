@@ -1,0 +1,145 @@
+"""Read-only Portfolio Risk Intelligence snapshot per paper account.
+
+Does not replace ``core.intraday.risk_engine`` enforcement or merge independent
+accounts. Explicitly flags missing marks, unknown sectors, and insufficient
+correlation observations. Planned stop risk is explicitly labelled as NOT a
+guaranteed maximum loss (gaps/slippage may exceed planned stop distance).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+
+def compute_portfolio_risk_summary(
+    *,
+    account_id: str,
+    cash: float,
+    initial_capital: float,
+    positions: Sequence[Dict[str, Any]],
+    risk_config: Optional[Dict[str, Any]] = None,
+    sector_map: Optional[Mapping[str, str]] = None,
+    high_water_equity: Optional[float] = None,
+    as_of: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Compute a reconciled read-only risk snapshot for a single paper account."""
+    cfg = risk_config or {}
+    sectors = sector_map or {}
+    open_positions = [p for p in positions if str(p.get("status") or "OPEN").upper() == "OPEN"]
+
+    instrument_exposure: Dict[str, float] = {}
+    sector_exposure: Dict[str, float] = {}
+    gross_exposure = 0.0
+    net_exposure = 0.0
+    planned_stop_risk = 0.0
+    missing_marks: List[str] = []
+    missing_stops: List[str] = []
+    unknown_sector_symbols: List[str] = []
+
+    for pos in open_positions:
+        sym = str(pos.get("symbol") or "UNKNOWN").upper()
+        qty = float(pos.get("quantity") or 0.0)
+        mark = pos.get("current_price")
+        entry = float(pos.get("entry_price") or 0.0)
+        if mark is None or not math.isfinite(float(mark)) or float(mark) <= 0:
+            missing_marks.append(sym)
+            mark_price = entry
+        else:
+            mark_price = float(mark)
+
+        direction = str(pos.get("direction") or "LONG").upper()
+        notional = abs(qty * mark_price)
+        signed = notional if direction != "SHORT" else -notional
+        gross_exposure += notional
+        net_exposure += signed
+        instrument_exposure[sym] = round(instrument_exposure.get(sym, 0.0) + notional, 2)
+
+        sec = sectors.get(sym)
+        if not sec:
+            sec = "UNKNOWN"
+            if sym not in unknown_sector_symbols:
+                unknown_sector_symbols.append(sym)
+        sector_exposure[sec] = round(sector_exposure.get(sec, 0.0) + notional, 2)
+
+        stop = pos.get("stop_loss")
+        if stop is not None and math.isfinite(float(stop)) and float(stop) > 0:
+            dist = abs(entry - float(stop))
+            planned_stop_risk += dist * abs(qty)
+        else:
+            missing_stops.append(sym)
+
+    free_cash = float(cash)
+    total_equity = free_cash + net_exposure
+    hwm = float(high_water_equity) if high_water_equity is not None else max(float(initial_capital), total_equity)
+    drawdown_amt = max(0.0, hwm - total_equity)
+    drawdown_pct = (drawdown_amt / hwm * 100.0) if hwm > 0 else 0.0
+
+    utilization_pct = (gross_exposure / total_equity * 100.0) if total_equity > 0 else 0.0
+    max_util_pct = float(cfg.get("max_capital_utilization_pct", 80.0))
+    max_inst_pct = float(cfg.get("max_exposure_per_instrument_pct", 15.0))
+    max_dd_pct = float(cfg.get("max_total_drawdown_pct", 10.0))
+
+    breaches: List[str] = []
+    if utilization_pct > max_util_pct:
+        breaches.append("max_capital_utilization_exceeded")
+    if drawdown_pct > max_dd_pct:
+        breaches.append("max_total_drawdown_exceeded")
+    for sym, exp_val in instrument_exposure.items():
+        if total_equity > 0 and (exp_val / total_equity * 100.0) > max_inst_pct:
+            breaches.append(f"instrument_exposure_exceeded:{sym}")
+
+    return {
+        "account_id": account_id,
+        "as_of": as_of,
+        "free_cash": round(free_cash, 2),
+        "total_equity": round(total_equity, 2),
+        "gross_exposure": round(gross_exposure, 2),
+        "net_exposure": round(net_exposure, 2),
+        "utilization_pct": round(utilization_pct, 2),
+        "open_positions_count": len(open_positions),
+        "planned_stop_risk": round(planned_stop_risk, 2),
+        "planned_stop_note": "Planned stop distance is NOT guaranteed maximum loss; gaps/slippage can exceed it.",
+        "high_water_equity": round(hwm, 2),
+        "drawdown_amount": round(drawdown_amt, 2),
+        "drawdown_pct": round(drawdown_pct, 2),
+        "instrument_exposure": instrument_exposure,
+        "sector_exposure": sector_exposure,
+        "missing_marks": sorted(set(missing_marks)),
+        "missing_stops": sorted(set(missing_stops)),
+        "unknown_sector_symbols": sorted(set(unknown_sector_symbols)),
+        "limits": {
+            "max_capital_utilization_pct": max_util_pct,
+            "max_exposure_per_instrument_pct": max_inst_pct,
+            "max_total_drawdown_pct": max_dd_pct,
+        },
+        "limit_breaches": breaches,
+    }
+
+
+def compute_pairwise_correlation(
+    series_a: Sequence[float],
+    series_b: Sequence[float],
+    *,
+    min_observations: int = 10,
+) -> Optional[float]:
+    """Pearson correlation over synchronized return series; ``None`` if undefined."""
+    if len(series_a) != len(series_b) or len(series_a) < min_observations:
+        return None
+    pairs = [
+        (float(a), float(b))
+        for a, b in zip(series_a, series_b)
+        if a is not None and b is not None and math.isfinite(float(a)) and math.isfinite(float(b))
+    ]
+    if len(pairs) < min_observations:
+        return None
+    n = len(pairs)
+    mean_a = sum(a for a, _ in pairs) / n
+    mean_b = sum(b for _, b in pairs) / n
+    cov = sum((a - mean_a) * (b - mean_b) for a, b in pairs)
+    var_a = sum((a - mean_a) ** 2 for a, _ in pairs)
+    var_b = sum((b - mean_b) ** 2 for _, b in pairs)
+    denom = math.sqrt(var_a * var_b)
+    if denom <= 0:
+        return None
+    return round(cov / denom, 4)

@@ -174,13 +174,32 @@ def _fresh_quotes(quotes, now, start):
         when = quote_trade_time(quote.get("last_trade_time"))
         try:
             price = float(quote.get("last_price") or 0)
-            volume = int(quote.get("volume") or 0)
+            raw_volume = quote.get("volume")
+            volume = float(raw_volume) if raw_volume is not None else 0.0
             vwap = float(quote.get("vwap") or 0)
+            bid = quote.get("bid")
+            ask = quote.get("ask")
+            if bid is not None and ask is not None:
+                bid_f = float(bid)
+                ask_f = float(ask)
+                if not (math.isfinite(bid_f) and math.isfinite(ask_f)):
+                    continue
+                if bid_f > 0 and ask_f > 0 and bid_f > ask_f:
+                    # Reject crossed book snapshots for automated paper fills.
+                    continue
         except (TypeError, ValueError, OverflowError):
             continue
+        if not math.isfinite(volume) or volume < 0:
+            continue
         if when and when >= start and timedelta(0) <= now - when <= timedelta(seconds=90) and math.isfinite(price) and price > 0:
-            fresh[symbol.removesuffix(".NS")] = {**quote, "last_price": price, "volume": max(volume, 0),
-                                                  "vwap": vwap if math.isfinite(vwap) else 0.0, "when": when}
+            fresh[symbol.removesuffix(".NS")] = {
+                **quote,
+                "last_price": price,
+                "volume": int(volume),
+                "vwap": vwap if math.isfinite(vwap) else 0.0,
+                "when": when,
+                "provider_timestamp": when.isoformat(),
+            }
     return fresh
 
 
@@ -481,6 +500,11 @@ class PaperTrialDesk(PaperTradingDesk):
         approved_by: str | None = None,
         authenticated_identity: str | None = None,
         verified: bool = False,
+        reason: str | None = None,
+        expected_version: int | None = None,
+        expected_config_hash: str | None = None,
+        artifact_id: str | None = None,
+        artifact_hash: str | None = None,
     ) -> dict:
         if strategy_id not in self.strategy_configs and strategy_id not in STRATEGY_LABELS:
             raise ValueError(f"unknown strategy: {strategy_id}")
@@ -490,15 +514,24 @@ class PaperTrialDesk(PaperTradingDesk):
             raise ValueError(f"strategy '{strategy_id}' requires verified=True before approval")
         approver = resolve_approver(authenticated_identity, approved_by)
         cfg = dict(self.strategy_configs.get(strategy_id, {"strategy_id": strategy_id, "version": 1}))
+        current_version = int(cfg.get("version", 1))
+        if expected_version is not None and current_version != int(expected_version):
+            raise ValueError(f"strategy version mismatch: expected {expected_version}, got {current_version}")
         cfg_hash = compute_config_hash(self._config_hash_payload(cfg))
+        if expected_config_hash is not None and cfg_hash != expected_config_hash:
+            raise ValueError("strategy config_hash mismatch")
         now_iso = datetime.now(IST).isoformat()
         approval_record = {
             "strategy_id": strategy_id,
-            "version": int(cfg.get("version", 1)),
+            "version": current_version,
             "config_hash": cfg_hash,
             "approved_by": approver,
             "approved_at": now_iso,
+            "reason": reason,
+            "artifact_id": artifact_id,
+            "artifact_hash": artifact_hash,
             "verified": verified,
+            "deprecated": False,
             "status": "approved",
         }
         cfg["status"] = "approved"
@@ -510,6 +543,40 @@ class PaperTrialDesk(PaperTradingDesk):
         self.strategy_config_history.setdefault(strategy_id, []).append(dict(cfg))
         self._save_state()
         return approval_record
+
+    def revoke_trial_strategy(
+        self,
+        strategy_id: str,
+        *,
+        revoked_by: str | None = None,
+        authenticated_identity: str | None = None,
+        reason: str | None = None,
+    ) -> dict:
+        """Revoke approval for a trial strategy, forcing shadow mode while preserving exits."""
+        if strategy_id not in self.strategy_configs and strategy_id not in STRATEGY_LABELS:
+            raise ValueError(f"unknown strategy: {strategy_id}")
+        actor = resolve_approver(authenticated_identity, revoked_by)
+        now_iso = datetime.now(IST).isoformat()
+        cfg = dict(self.strategy_configs.get(strategy_id, {"strategy_id": strategy_id, "version": 1}))
+        cfg["status"] = "deprecated"
+        cfg["revoked_by"] = actor
+        cfg["revoked_at"] = now_iso
+        cfg["revoke_reason"] = reason
+        self.strategy_configs[strategy_id] = cfg
+        approval = dict(self.strategy_approvals.get(strategy_id, {"strategy_id": strategy_id}))
+        approval.update({
+            "status": "deprecated",
+            "deprecated": True,
+            "verified": False,
+            "revoked_by": actor,
+            "revoked_at": now_iso,
+            "revoke_reason": reason,
+        })
+        self.strategy_approvals[strategy_id] = approval
+        self.strategy_modes[strategy_id] = "shadow"
+        self.strategy_config_history.setdefault(strategy_id, []).append(dict(cfg))
+        self._save_state()
+        return approval
 
     def trigger_kill_switch(self, reason: str, close_existing: bool | None = None, now: datetime | None = None):
         ts = (now or datetime.now(IST)).isoformat()
@@ -825,8 +892,8 @@ class PaperTrialDesk(PaperTradingDesk):
                 # Re-base target on the observed fill using the strategy's reward:risk ratio.
                 rr = float(signal.get("reward_risk") or REWARD_RISK)
                 target = price + rr * (price - stop)
-            is_indicator_strategy = strategy in self.strategy_configs
             risk_check_result = None
+            quote_ts = quote.get("provider_timestamp") or (quote["when"].isoformat() if quote.get("when") else None)
             today_realized_pnl = sum(
                 float(p.get("realized_pnl") or 0.0)
                 for p in self.positions
@@ -922,6 +989,7 @@ class PaperTrialDesk(PaperTradingDesk):
                         indicator_values=signal.get("indicator_values"),
                         risk_checks=risk_check_result["checks"] if risk_check_result else None,
                         proposed_quantity=proposed, approved_quantity=proposed,
+                        quote_timestamp=quote_ts,
                         signal_evidence=signal.get("evidence"),
                     ),
                 )

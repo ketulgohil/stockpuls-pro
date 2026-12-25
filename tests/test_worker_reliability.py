@@ -211,3 +211,64 @@ def test_health_and_ready_endpoints_with_mocked_db_probe():
             delattr(main.app.state, "readiness_db_probe")
         else:
             main.app.state.readiness_db_probe = prev_probe
+
+
+@pytest.mark.asyncio
+async def test_startup_failure_releases_lease_cleanly(tmp_path):
+    db_path = tmp_path / "fail_start.sqlite"
+    mgr = WorkerRuntimeManager(SingletonWorkerLease(db_path), owner_id="fail-inst")
+
+    async def boom():
+        raise RuntimeError("startup crashed")
+
+    async def noop():
+        return None
+
+    with pytest.raises(RuntimeError, match="startup crashed"):
+        await mgr.start(boom, noop)
+    assert mgr.status == "stopped"
+    assert mgr.lease_info is None
+    assert mgr.lease.current() is None
+
+
+def test_readiness_distinguishes_market_closed_stale_feed_and_calendar(tmp_path):
+    mgr = WorkerRuntimeManager(SingletonWorkerLease(tmp_path / "lease.sqlite"), owner_id="ok-inst")
+    mgr.status = "active"
+
+    # Market closed is NOT a feed outage
+    code_closed, payload_closed = evaluate_readiness(
+        worker_runtime=mgr,
+        upstox_engine=SimpleNamespace(client=SimpleNamespace(is_authenticated=False), is_running=False),
+        paper_trial_desk=SimpleNamespace(status="market_closed", kill_switch={"active": False}),
+        db_probe=lambda: (True, "ok"),
+        calendar_ok=True,
+    )
+    assert code_closed == 200
+    assert payload_closed["status"] == "ready"
+    assert payload_closed["checks"]["market_data"]["market_closed"] is True
+
+    # Running engine with stale quotes reports degraded + market_data_stale
+    code_stale, payload_stale = evaluate_readiness(
+        worker_runtime=mgr,
+        upstox_engine=SimpleNamespace(client=SimpleNamespace(is_authenticated=True), is_running=True),
+        paper_trial_desk=SimpleNamespace(status="no_fresh_quotes", kill_switch={"active": False}),
+        db_probe=lambda: (True, "ok"),
+        calendar_ok=True,
+    )
+    assert code_stale == 200
+    assert payload_stale["status"] == "degraded"
+    assert payload_stale["checks"]["market_data"]["feed_stale"] is True
+    assert "market_data_stale" in payload_stale["reasons"]
+
+    # Expired/unavailable calendar degrades readiness
+    code_cal, payload_cal = evaluate_readiness(
+        worker_runtime=mgr,
+        upstox_engine=SimpleNamespace(client=SimpleNamespace(is_authenticated=True), is_running=True),
+        paper_trial_desk=SimpleNamespace(status="active", kill_switch={"active": False}),
+        db_probe=lambda: (True, "ok"),
+        calendar_ok=False,
+    )
+    assert code_cal == 200
+    assert payload_cal["status"] == "degraded"
+    assert payload_cal["checks"]["calendar"]["ok"] is False
+    assert "calendar_unavailable" in payload_cal["reasons"]

@@ -214,11 +214,25 @@ def close_paper_position(
     summary="Reset paper portfolio",
     description="Archives current virtual trades and resets cash to initial capital."
 )
-def reset_paper_portfolio(initial_capital: float = 10000000.0, auth: bool = Depends(verify_api_key)):
-    archive_file = paper_desk.archive_and_reset(initial_capital)
+def reset_paper_portfolio(
+    initial_capital: float = 10000000.0,
+    idempotency_key: Optional[str] = None,
+    auth: bool = Depends(verify_api_key),
+):
+    prev_gen = getattr(paper_desk, "reset_generation", 0)
+    try:
+        archive_file = paper_desk.archive_and_reset(
+            initial_capital,
+            idempotency_key=idempotency_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     summary = paper_desk.get_summary()
+    new_gen = getattr(paper_desk, "reset_generation", prev_gen)
     summary["virtual_cash"] = summary.get("cash", 0.0)
     summary["archive_file"] = archive_file
+    summary["reset_generation"] = new_gen
+    summary["duplicate"] = bool(idempotency_key and new_gen == prev_gen)
     return {"status": "success", "summary": summary}
 
 @router.post(

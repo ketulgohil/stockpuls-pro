@@ -168,6 +168,8 @@ def analyze_bar_coverage(
     *,
     min_coverage_ratio: float = DEFAULT_MIN_COVERAGE_RATIO,
     holidays: Optional[Set[Any]] = None,
+    range_start: Optional[str] = None,
+    range_end: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Check bar continuity, gaps, and coverage ratio excluding weekends, holidays, and overnight gaps."""
     if not (0.0 < float(min_coverage_ratio) <= 1.0):
@@ -210,8 +212,8 @@ def analyze_bar_coverage(
 
     if step_seconds >= 86400:
         # Daily (or multi-day) bars: count only Mon-Fri non-holiday trading dates in range.
-        start_d = dts[0].date()
-        end_d = dts[-1].date()
+        start_d = date.fromisoformat(str(range_start)[:10]) if range_start else dts[0].date()
+        end_d = date.fromisoformat(str(range_end)[:10]) if range_end else dts[-1].date()
         trading_days: List[date] = []
         cur = start_d
         while cur <= end_d:
@@ -233,17 +235,34 @@ def analyze_bar_coverage(
 
         expected_bars = 0
         gap_count = 0
+        per_day_counts: List[int] = []
         for day_dts in by_day.values():
             day_dts_sorted = sorted(day_dts)
             if len(day_dts_sorted) == 1:
                 expected_bars += 1
+                per_day_counts.append(1)
                 continue
             span = (day_dts_sorted[-1] - day_dts_sorted[0]).total_seconds()
-            expected_bars += max(1, int(round(span / step_seconds)) + 1)
+            day_expected = max(1, int(round(span / step_seconds)) + 1)
+            expected_bars += day_expected
+            per_day_counts.append(day_expected)
             for prev_dt, cur_dt in zip(day_dts_sorted, day_dts_sorted[1:]):
                 delta = (cur_dt - prev_dt).total_seconds()
                 if delta > step_seconds * 1.5:
                     gap_count += max(1, int(round(delta / step_seconds)) - 1)
+        if range_start and range_end:
+            start_d = date.fromisoformat(str(range_start)[:10])
+            end_d = date.fromisoformat(str(range_end)[:10])
+            missing_days = 0
+            cur = start_d
+            while cur <= end_d:
+                if _is_trading_day(cur, holiday_dates) and cur not in by_day:
+                    missing_days += 1
+                cur += timedelta(days=1)
+            if missing_days > 0:
+                typical_day_bars = max(per_day_counts) if per_day_counts else 1
+                expected_bars += missing_days * typical_day_bars
+                gap_count += missing_days * typical_day_bars
         if expected_bars == 0:
             expected_bars = 1
 
@@ -332,6 +351,11 @@ def build_validation_artifact(
     data_verified: bool,
     min_trades: int = DEFAULT_MIN_TRADES,
     min_coverage_ratio: float = DEFAULT_MIN_COVERAGE_RATIO,
+    holidays: Optional[Set[Any]] = None,
+    calendar_revision: Optional[str] = None,
+    range_start: Optional[str] = None,
+    range_end: Optional[str] = None,
+    dataset_ref: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Construct an immutable, reproducible validation evidence artifact."""
     if run_kind not in RUN_KINDS:
@@ -344,7 +368,14 @@ def build_validation_artifact(
         raise LabError("invalid_input")
 
     data_hash = compute_data_hash(bars)
-    coverage = analyze_bar_coverage(bars, timeframe, min_coverage_ratio=min_coverage_ratio)
+    coverage = analyze_bar_coverage(
+        bars,
+        timeframe,
+        min_coverage_ratio=min_coverage_ratio,
+        holidays=holidays,
+        range_start=range_start,
+        range_end=range_end,
+    )
     leakage = check_signal_leakage(bars, indicator_signals)
     sample_sufficient = int(trade_count) >= int(min_trades)
 
@@ -385,6 +416,8 @@ def build_validation_artifact(
             "slippage_bps": float(costs.get("slippage_bps", 0.0)),
         },
         "code_revision": get_code_revision(),
+        "calendar_revision": calendar_revision,
+        "dataset_ref": dict(dataset_ref) if isinstance(dataset_ref, dict) else None,
         "sample_sufficiency": {
             "trade_count": int(trade_count),
             "min_trades": int(min_trades),

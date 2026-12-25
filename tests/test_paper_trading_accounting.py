@@ -275,3 +275,193 @@ def test_withdraw_replay_checked_before_balance_validation(monkeypatch):
     assert res["status"] == "success"
     assert res["data"]["duplicate"] is True
     assert res["data"]["cash"] == 40_000.0
+
+
+def test_apply_capital_movement_uses_authoritative_db_account_state():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from db.models import AppStateRecord
+
+    acct = AppStateRecord(
+        namespace="paper_account",
+        key="manual_desk",
+        payload_json={
+            "account_id": "manual_desk",
+            "cash": 2000.0,
+            "initial_capital": 2000.0,
+            "version": 3,
+            "reset_generation": 1,
+        },
+    )
+    exec_result = MagicMock()
+    exec_result.scalar_one_or_none = MagicMock(return_value=acct)
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.execute = AsyncMock(return_value=exec_result)
+    session.get = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+
+    repo = PaperTradingRepo(session=session)
+    # Caller passes stale in-memory cash=99999, DB authoritative cash=2000 -> must reject 3000 withdrawal.
+    with pytest.raises(ValueError, match="Insufficient cash"):
+        asyncio.run(
+            repo.apply_capital_movement(
+                order_id="w-over-db",
+                side="WITHDRAWAL",
+                amount=3000.0,
+                available_cash=99_999.0,
+            )
+        )
+    assert session.commit.await_count == 0
+
+    # Valid withdrawal updates authoritative AppStateRecord and increments version atomically.
+    _order, created, new_bal = asyncio.run(
+        repo.apply_capital_movement(
+            order_id="w-ok-db",
+            side="WITHDRAWAL",
+            amount=500.25,
+            available_cash=99_999.0,
+        )
+    )
+    assert created is True
+    assert new_bal == pytest.approx(1499.75)
+    assert acct.payload_json["cash"] == pytest.approx(1499.75)
+    assert acct.payload_json["version"] == 4
+    assert acct.payload_json["reset_generation"] == 1
+    assert acct.payload_json["last_order_id"] == "w-ok-db"
+    assert session.commit.await_count == 1
+
+
+def test_concurrent_competing_withdrawals_prevent_overspending():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from db.models import AppStateRecord
+
+    acct = AppStateRecord(
+        namespace="paper_account",
+        key="manual_desk",
+        payload_json={
+            "account_id": "manual_desk",
+            "cash": 1000.0,
+            "initial_capital": 1000.0,
+            "version": 0,
+            "reset_generation": 0,
+        },
+    )
+    exec_result = MagicMock()
+    exec_result.scalar_one_or_none = MagicMock(return_value=acct)
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.execute = AsyncMock(return_value=exec_result)
+    session.get = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+
+    repo = PaperTradingRepo(session=session)
+
+    async def _run():
+        return await asyncio.gather(
+            repo.apply_capital_movement(
+                order_id="w-race-1", side="WITHDRAWAL", amount=700.0, available_cash=1000.0
+            ),
+            repo.apply_capital_movement(
+                order_id="w-race-2", side="WITHDRAWAL", amount=700.0, available_cash=1000.0
+            ),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(_run())
+    successes = [r for r in results if not isinstance(r, Exception)]
+    failures = [r for r in results if isinstance(r, ValueError)]
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert acct.payload_json["cash"] == pytest.approx(300.0)
+
+
+def test_derived_snapshot_failure_does_not_abort_committed_movement():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.get = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+
+    repo = PaperTradingRepo(session=session)
+
+    def boom(_bal):
+        raise OSError("snapshot disk full")
+
+    order, created, new_bal = asyncio.run(
+        repo.apply_capital_movement(
+            order_id="d-snap-fail",
+            side="DEPOSIT",
+            amount=500.0,
+            available_cash=1000.0,
+            on_after_commit=boom,
+        )
+    )
+    assert created is True
+    assert order.id == "d-snap-fail"
+    assert new_bal == pytest.approx(1500.0)
+    assert session.commit.await_count == 1
+    assert session.rollback.await_count == 0
+
+
+def test_reset_generation_epoch_and_duplicate_reset_guard(tmp_path: Path):
+    storage = tmp_path / "epoch_desk.json"
+    desk = PaperTradingDesk(initial_capital=100_000.0, storage_file=str(storage))
+    desk.execute_buy("SBIN", 10, 700.0, 850.0, entry_price=800.0)
+    assert desk.reset_generation == 0
+
+    archive1 = desk.archive_and_reset(200_000.0, idempotency_key="rst-1")
+    assert archive1 is not None
+    assert "gen0" in Path(archive1).name
+    assert desk.reset_generation == 1
+    assert desk.cash == 200_000.0
+
+    # Repeating the same idempotency key must not erase state or create another archive.
+    desk.execute_buy("INFY", 5, 1400.0, 1600.0, entry_price=1500.0)
+    archive_dup = desk.archive_and_reset(500_000.0, idempotency_key="rst-1")
+    assert archive_dup is None
+    assert desk.reset_generation == 1
+    assert len(desk.positions) == 1
+    assert desk.cash == 192_500.0
+
+
+def test_account_boundaries_distinct_and_non_finite_rejected(tmp_path: Path):
+    from core.paper_trading_repo import PAPER_ACCOUNT_IDS
+
+    assert len(PAPER_ACCOUNT_IDS) == 4
+    assert {"manual_desk", "auto_trial", "strategy_lab", "experiment"}.issubset(PAPER_ACCOUNT_IDS.keys())
+
+    desk = PaperTradingDesk(initial_capital=100_000.0, storage_file=str(tmp_path / "finite.json"))
+    with pytest.raises(ValueError, match="Valid entry price"):
+        desk.execute_buy("TCS", 1, 100.0, 200.0, entry_price=float("nan"))
+    with pytest.raises(ValueError, match="Valid positive quantity"):
+        desk.execute_buy("TCS", 0, 100.0, 200.0, entry_price=4000.0)
+
+
+def test_reconcile_cash_decimal_precision():
+    reconciled = PaperTradingRepo.reconcile_cash_from_orders(
+        base_cash=0.0,
+        orders=[
+            _order("CASH", "DEPOSIT", 0.1, 1.0, date(2026, 12, 25), order_id="d1"),
+            _order("CASH", "DEPOSIT", 0.2, 1.0, date(2026, 12, 25), order_id="d2"),
+            _order("CASH", "WITHDRAWAL", 0.3, 1.0, date(2026, 12, 25), order_id="w1"),
+        ],
+    )
+    assert reconciled == 0.0

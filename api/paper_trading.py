@@ -5,7 +5,10 @@ from typing import Optional, List
 from datetime import datetime, timedelta
 import csv
 import io
+import logging
 import uuid
+
+logger = logging.getLogger("paper_trading_api")
 
 from core.intraday.paper_trial import PaperTrialDesk
 from core.trader_core.calendar import IST
@@ -62,26 +65,30 @@ async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key))
             paper_desk.cash = new_cash
             paper_desk.initial_capital = prev_initial + req.amount
             paper_desk._save_state()
-        except Exception:
+        except Exception as exc:
             paper_desk.cash = prev_cash
             paper_desk.initial_capital = prev_initial
+            logger.warning("Failed to sync derived snapshot after deposit %s: %s", order_id, exc)
 
     try:
-        _order, created, _new_cash = await repo.apply_capital_movement(
+        _order, created, new_cash = await repo.apply_capital_movement(
             order_id=order_id,
             side="DEPOSIT",
             amount=req.amount,
             available_cash=paper_desk.cash,
+            initial_capital=paper_desk.initial_capital,
             on_after_commit=_sync_snapshot,
         )
     except IdempotencyConflictError as exc:
         raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
-    summary = paper_desk.get_summary()
     return {
         "status": "success",
         "data": {
-            "cash": summary["cash"],
+            "order_id": order_id,
+            "cash": new_cash,
             "duplicate": not created,
             "message": f"Added ₹{req.amount:,.2f}" if created else "Duplicate deposit ignored",
         },
@@ -123,16 +130,18 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
             paper_desk.cash = new_cash
             paper_desk.initial_capital = prev_initial - req.amount
             paper_desk._save_state()
-        except Exception:
+        except Exception as exc:
             paper_desk.cash = prev_cash
             paper_desk.initial_capital = prev_initial
+            logger.warning("Failed to sync derived snapshot after withdrawal %s: %s", order_id, exc)
 
     try:
-        _order, created, _new_cash = await repo.apply_capital_movement(
+        _order, created, new_cash = await repo.apply_capital_movement(
             order_id=order_id,
             side="WITHDRAWAL",
             amount=req.amount,
             available_cash=paper_desk.cash,
+            initial_capital=paper_desk.initial_capital,
             on_after_commit=_sync_snapshot,
         )
     except IdempotencyConflictError as exc:
@@ -140,11 +149,11 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
-    summary = paper_desk.get_summary()
     return {
         "status": "success",
         "data": {
-            "cash": summary["cash"],
+            "order_id": order_id,
+            "cash": new_cash,
             "duplicate": not created,
             "message": f"Withdrew ₹{req.amount:,.2f}" if created else "Duplicate withdrawal ignored",
         },
@@ -152,10 +161,81 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
 
 
 @router.post("/capital/reset")
-async def reset_capital(initial_capital: float = 1000000.0, auth: bool = Depends(verify_api_key)):
-    archive_file = paper_desk.archive_and_reset(initial_capital)
+async def reset_capital(
+    initial_capital: float = 1000000.0,
+    idempotency_key: Optional[str] = None,
+    auth: bool = Depends(verify_api_key),
+):
+    prev_gen = getattr(paper_desk, "reset_generation", 0)
+    try:
+        archive_file = paper_desk.archive_and_reset(
+            initial_capital,
+            idempotency_key=idempotency_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     summary = paper_desk.get_summary()
-    return {"status": "success", "data": {**summary, "archive_file": archive_file}}
+    new_gen = getattr(paper_desk, "reset_generation", prev_gen)
+    duplicate = bool(idempotency_key and new_gen == prev_gen)
+    return {
+        "status": "success",
+        "data": {
+            **summary,
+            "archive_file": archive_file,
+            "reset_generation": new_gen,
+            "duplicate": duplicate,
+        },
+    }
+
+
+class JournalNoteRequest(BaseModel):
+    account_id: str = Field("auto_trial", min_length=1, max_length=64)
+    note: str = Field("", max_length=2000)
+    tags: Optional[List[str]] = None
+
+
+@router.get("/journal/summary")
+async def get_journal_summary(
+    account_id: str = Query("auto_trial"),
+    session_day: Optional[str] = Query(None),
+    auth: bool = Depends(verify_api_key),
+):
+    """Deterministic daily summary over existing account-scoped decision/fill records."""
+    from core.intraday.trade_journal import JournalAnnotationStore, build_journal_entries, summarize_journal_day
+
+    ann_store = JournalAnnotationStore()
+    decisions = trial_desk.decision_log if account_id == "auto_trial" else []
+    entries = build_journal_entries(
+        decisions,
+        account_id=account_id,
+        annotations=ann_store.get_for_account(account_id),
+    )
+    return summarize_journal_day(entries, account_id=account_id, session_day=session_day)
+
+
+@router.post("/journal/{decision_id}/notes")
+async def save_journal_note(
+    decision_id: str,
+    req: JournalNoteRequest,
+    request: Request,
+    auth: bool = Depends(verify_api_key),
+):
+    """Save operator note/tags separately from immutable execution records."""
+    from core.intraday.trade_journal import JournalAnnotationStore
+
+    ann_store = JournalAnnotationStore()
+    actor = getattr(request.state, "auth_identity", None)
+    try:
+        record = ann_store.set_note(
+            account_id=req.account_id,
+            decision_id=decision_id,
+            note=req.note,
+            tags=req.tags,
+            updated_by=actor,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"status": "success", "annotation": record}
 
 
 @router.get("/journal")
@@ -255,6 +335,34 @@ async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Dep
 
 
 # Reuse existing portfolio endpoint
+@router.get("/risk-summary")
+async def get_portfolio_risk_summary(
+    account_id: str = Query("auto_trial"),
+    auth: bool = Depends(verify_api_key),
+):
+    """Read-only Portfolio Risk Intelligence snapshot scoped to one paper account."""
+    from core.intraday.portfolio_risk import compute_portfolio_risk_summary
+
+    if account_id == "auto_trial":
+        return compute_portfolio_risk_summary(
+            account_id="auto_trial",
+            cash=trial_desk.cash,
+            initial_capital=trial_desk.initial_capital,
+            positions=trial_desk.positions,
+            risk_config=trial_desk.risk_config,
+            as_of=trial_desk.last_scan,
+        )
+    if account_id == "manual_desk":
+        return compute_portfolio_risk_summary(
+            account_id="manual_desk",
+            cash=paper_desk.cash,
+            initial_capital=paper_desk.initial_capital,
+            positions=paper_desk.positions,
+            risk_config={},
+        )
+    raise HTTPException(400, f"Unsupported account_id: {account_id}")
+
+
 @router.get("/portfolio")
 async def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
     quotes = upstox_engine.get_latest_quotes()
@@ -575,10 +683,67 @@ async def get_indicator_catalog(auth: bool = Depends(verify_api_key)):
     }
 
 
+@router.get("/auto-trial/regime")
+async def get_market_regime_snapshot(
+    symbol: str = Query("RELIANCE"),
+    timeframe: str = Query("5m"),
+    auth: bool = Depends(verify_api_key),
+):
+    """Read-only Market Regime Engine v2 snapshot for an instrument.
+
+    Regime classification is a research/filtering input only and never grants
+    strategy approval or execution permission.
+    """
+    from core.indicators import compute_indicator_snapshot
+    from core.intraday.indicator_rules import detect_market_regime, select_strategies_for_regime
+
+    clean_sym = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+    bars = upstox_engine.get_5m_candles(clean_sym) or []
+    snap = compute_indicator_snapshot(bars) if bars else {"valid": False, "bar_count": 0}
+    as_of = bars[-1].get("timestamp") if bars else None
+    prev = (trial_desk.market_regimes or {}).get(clean_sym, {})
+    prev_regime = prev.get("regime") if isinstance(prev, dict) else (prev if isinstance(prev, str) else None)
+    regime_info = detect_market_regime(
+        snap,
+        scope="market" if clean_sym in {"NIFTY", "NIFTY50", "BANKNIFTY"} else "instrument",
+        instrument_id=clean_sym,
+        timeframe=timeframe,
+        as_of=as_of,
+        previous_regime=prev_regime,
+    )
+    matched = select_strategies_for_regime(
+        trial_desk.strategy_configs,
+        regime_info["regime"],
+        selection_mode="regime_auto",
+    )
+    eligible_ids = []
+    blocked_reasons = []
+    for cfg in matched:
+        sid = cfg["strategy_id"]
+        approval = trial_desk.strategy_approvals.get(sid) or {}
+        if approval.get("status") == "approved" and bool(approval.get("verified")):
+            eligible_ids.append(sid)
+        else:
+            blocked_reasons.append({"strategy_id": sid, "reason": "approval_required"})
+    regime_info["eligible_strategy_ids"] = eligible_ids
+    regime_info["blocked_reasons"] = blocked_reasons
+    return regime_info
+
+
 class StrategyApproveRequest(BaseModel):
     verified: bool = Field(...)
     approved_by: Optional[str] = None
     activate_live: bool = False
+    reason: Optional[str] = None
+    expected_version: Optional[int] = None
+    expected_config_hash: Optional[str] = None
+    artifact_id: Optional[str] = None
+    artifact_hash: Optional[str] = None
+
+
+class StrategyRevokeRequest(BaseModel):
+    revoked_by: Optional[str] = None
+    reason: Optional[str] = None
 
 
 @router.get("/auto-trial/strategies/configs")
@@ -609,9 +774,39 @@ async def approve_trial_strategy_endpoint(
             approved_by=req.approved_by,
             authenticated_identity=auth_identity,
             verified=req.verified,
+            reason=req.reason,
+            expected_version=req.expected_version,
+            expected_config_hash=req.expected_config_hash,
+            artifact_id=req.artifact_id,
+            artifact_hash=req.artifact_hash,
         )
         if req.activate_live:
             trial_desk.set_strategy_modes({strategy_id: "live"})
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {
+        "status": "success",
+        "approval": approval,
+        "mode": trial_desk.strategy_mode(strategy_id),
+    }
+
+
+@router.post("/auto-trial/strategies/{strategy_id}/revoke")
+async def revoke_trial_strategy_endpoint(
+    strategy_id: str,
+    req: StrategyRevokeRequest,
+    request: Request,
+    _op=Depends(require_operator),
+):
+    """Operator endpoint to revoke a trial strategy approval and demote it to shadow."""
+    auth_identity = getattr(request.state, "auth_identity", None)
+    try:
+        approval = trial_desk.revoke_trial_strategy(
+            strategy_id,
+            revoked_by=req.revoked_by,
+            authenticated_identity=auth_identity,
+            reason=req.reason,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return {

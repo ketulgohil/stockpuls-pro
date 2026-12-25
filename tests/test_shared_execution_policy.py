@@ -177,3 +177,28 @@ def test_validate_risk_checks_blocks_non_finite_price():
     )
     assert res["passed"] is False
     assert res["rejection_reason"] == "non_finite_entry_price"
+
+
+def test_fresh_quotes_rejects_crossed_book_negative_volume_and_stale_or_future():
+    from datetime import datetime, timedelta
+    from core.intraday.paper_trial import _fresh_quotes
+    from core.trader_core.calendar import IST
+
+    start = datetime(2026, 12, 25, 9, 15, tzinfo=IST)
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
+    valid_ts = (now - timedelta(seconds=10)).isoformat()
+    stale_ts = (now - timedelta(seconds=120)).isoformat()
+    future_ts = (now + timedelta(seconds=30)).isoformat()
+
+    quotes = {
+        "RELIANCE.NS": {"last_price": 2500.0, "volume": 1000, "last_trade_time": valid_ts, "bid": 2499.5, "ask": 2500.5},
+        "CROSSED.NS": {"last_price": 100.0, "volume": 100, "last_trade_time": valid_ts, "bid": 101.0, "ask": 100.0},
+        "NEGVOL.NS": {"last_price": 100.0, "volume": -5, "last_trade_time": valid_ts},
+        "STALE.NS": {"last_price": 100.0, "volume": 100, "last_trade_time": stale_ts},
+        "FUTURE.NS": {"last_price": 100.0, "volume": 100, "last_trade_time": future_ts},
+        "NANBID.NS": {"last_price": 100.0, "volume": 100, "last_trade_time": valid_ts, "bid": float("nan"), "ask": 100.5},
+    }
+    fresh = _fresh_quotes(quotes, now, start)
+    assert list(fresh.keys()) == ["RELIANCE"]
+    assert fresh["RELIANCE"]["provider_timestamp"] == valid_ts
+    assert fresh["RELIANCE"]["volume"] == 1000

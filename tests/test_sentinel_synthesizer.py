@@ -166,5 +166,42 @@ class TestSentinelSynthesizer(unittest.TestCase):
         self.assertEqual(len(digest.top_stocks_in_focus), 2)
         self.assertEqual(len(digest.sector_leaders), 2)
 
+    def test_neutral_evidence_stays_neutral_and_unsupported_levels_suppressed(self):
+        neutral = [
+            DeskFinding(
+                desk="FUNDAMENTALS",
+                symbol="TCS.NS",
+                headline="Quarterly revenue inline with expectations",
+                significance="MEDIUM",
+                timestamp="2026-12-25 10:00:00",
+                freshness="fresh",
+            )
+        ]
+        fb = GeminiSynthesizer.fallback_synthesis("TCS.NS", 4000.0, neutral)
+        self.assertEqual(fb.consensus_bias, "NEUTRAL")
+        self.assertEqual(fb.bull_catalysts, [])
+        self.assertEqual(fb.bear_risks, [])
+
+        mock_client = MagicMock()
+        mock_response = MagicMock()
+        mock_response.text = json.dumps({
+            "bull_case": "Maybe upside",
+            "bear_case": "",
+            "invalidation_level": 3900.0,
+            "target_resistance": 4300.0,
+            "key_support": 3950.0,
+            "consensus_bias": "NEUTRAL",
+            "confidence_score": 50,
+            "claim_citations": [{"claim": "Fake", "evidence_ids": ["fabricated_id"]}],
+        })
+        mock_client.models.generate_content.return_value = mock_response
+        with patch("core.gemini.client", mock_client):
+            rev = GeminiSynthesizer.synthesize_alert("TCS.NS", 4000.0, neutral)
+            self.assertIsNone(rev.invalidation_level)
+            self.assertIsNone(rev.target_resistance)
+            self.assertIsNone(rev.key_support)
+            self.assertEqual(rev.levels_mode, "none")
+            self.assertEqual(rev.claim_citations, [])
+
 if __name__ == "__main__":
     unittest.main()

@@ -514,7 +514,7 @@ export default function StrategyLab() {
                                 )}
                                 <div className="space-y-2 border-t border-border pt-2">
                                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                                    <span>Source SHA-256: <code>{row.sha256.slice(0, 12)}</code></span>
+                                    <span>Source SHA-256: <code>{row.sha256 ? row.sha256.slice(0, 12) : 'unavailable'}</code></span>
                                     <span>·</span>
                                     <span>Mode: <code>{ext.summary.execution_mode ?? 'shadow'}</code></span>
                                     <span>·</span>

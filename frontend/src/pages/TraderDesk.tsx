@@ -13,6 +13,7 @@ import {
   paperAutoTrialOptions,
   summarizeTrialModes,
 } from '@/features/trading/paperAutoTrial';
+import { MarketRegimePanel } from '@/features/trading/MarketRegimePanel';
 import { useAppStore } from '@/stores/useAppStore';
 
 const STEPS = [
@@ -377,6 +378,7 @@ export function TraderDesk() {
           ))}
         </div>
       )}
+      <MarketRegimePanel defaultSymbol={symbol || 'RELIANCE'} />
       <nav aria-label="Trader Desk steps" className="flex flex-wrap gap-2">
         {STEPS.map(([id, name], index) => (
           <Button key={id} size="sm" variant={id === step ? 'primary' : 'outline'}

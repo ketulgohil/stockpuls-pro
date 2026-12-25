@@ -19,6 +19,10 @@ class ExecutionPolicyError(ValueError):
     """Raised when quote or execution inputs violate the shared contract."""
 
 
+DEFAULT_FEE_BPS = 0.0
+DEFAULT_SLIPPAGE_BPS = 0.0
+
+
 def _finite_number(value: Any, name: str, *, positive: bool = False, non_negative: bool = False) -> float:
     try:
         number = float(value)
@@ -146,10 +150,10 @@ def calculate_execution_size(
         "max_capital_utilization_pct",
         risk_config.get("max_utilization_pct", 80.0),
     )
-    fee_bps = config_number("fee_bps", 0.0)
+    fee_bps = config_number("fee_bps", DEFAULT_FEE_BPS)
     slippage_bps = config_number(
         "slippage_bps",
-        float(risk_config.get("slippage_rate", 0.0)) * 10_000.0,
+        float(risk_config.get("slippage_rate", DEFAULT_SLIPPAGE_BPS / 10_000.0)) * 10_000.0,
     )
     raw_lot_size = risk_config.get("lot_size", 1)
     lot_size_number = _finite_number(raw_lot_size, "lot_size", positive=True)

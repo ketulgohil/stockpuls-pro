@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 
 from core.execution_policy import (
+    DEFAULT_FEE_BPS,
+    DEFAULT_SLIPPAGE_BPS,
     ExecutionPolicyError,
     calculate_execution_size,
     calculate_fill_price,
@@ -85,9 +87,10 @@ class PaperTradingDesk:
     def _execution_config(self) -> dict:
         config = getattr(self, "risk_config", {})
         return {
-            "fee_bps": float(config.get("fee_bps", 0.0)),
+            "fee_bps": float(config.get("fee_bps", DEFAULT_FEE_BPS)),
             "slippage_bps": float(config.get(
-                "slippage_bps", float(config.get("slippage_rate", 0.0)) * 10_000.0
+                "slippage_bps",
+                float(config.get("slippage_rate", DEFAULT_SLIPPAGE_BPS / 10_000.0)) * 10_000.0,
             )),
             "risk_per_trade_pct": float(config.get("risk_per_trade_pct", 1.0)),
             "max_exposure_per_instrument_pct": float(

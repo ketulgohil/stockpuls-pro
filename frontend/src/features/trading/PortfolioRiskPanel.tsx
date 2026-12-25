@@ -1,0 +1,161 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { ShieldAlert, RefreshCw } from 'lucide-react';
+import { api, ApiError } from '@/api/client';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
+import { openGlobalApiKeyModal } from '@/components/layout/GlobalApiKeyButton';
+
+export interface PortfolioRiskSummary {
+  account_id: string;
+  as_of?: string | null;
+  free_cash: number;
+  total_equity: number;
+  gross_exposure: number;
+  net_exposure: number;
+  utilization_pct: number;
+  open_positions_count: number;
+  planned_stop_risk: number;
+  planned_stop_note?: string;
+  high_water_equity: number;
+  drawdown_amount: number;
+  drawdown_pct: number;
+  instrument_exposure: Record<string, number>;
+  sector_exposure: Record<string, number>;
+  missing_marks: string[];
+  missing_stops: string[];
+  unknown_sector_symbols: string[];
+  limits: {
+    max_capital_utilization_pct: number;
+    max_exposure_per_instrument_pct: number;
+    max_total_drawdown_pct: number;
+  };
+  limit_breaches: string[];
+}
+
+function inr(value: number): string {
+  return `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+}
+
+export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultAccount?: 'auto_trial' | 'manual_desk' }) {
+  const [accountId, setAccountId] = useState<'auto_trial' | 'manual_desk'>(defaultAccount);
+
+  const query = useQuery<PortfolioRiskSummary>({
+    queryKey: ['portfolio-risk-summary', accountId],
+    queryFn: ({ signal }) =>
+      api.get<PortfolioRiskSummary>('/paper/risk-summary', {
+        params: { account_id: accountId },
+        signal,
+      }),
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const needsKey = query.error instanceof ApiError && query.error.status === 401;
+  const data = query.data;
+
+  return (
+    <Card className="card-dashboard" aria-label="Portfolio Risk Intelligence">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-3 px-4 pb-2">
+        <CardTitle className="flex items-center gap-2 text-base font-semibold">
+          <ShieldAlert className="h-4 w-4 text-primary" aria-hidden="true" />
+          Portfolio Risk
+        </CardTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-md border border-border p-0.5 text-xs" role="group" aria-label="Paper account selector">
+            <button
+              type="button"
+              onClick={() => setAccountId('auto_trial')}
+              className={`rounded px-2 py-1 ${accountId === 'auto_trial' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              Auto Trial
+            </button>
+            <button
+              type="button"
+              onClick={() => setAccountId('manual_desk')}
+              className={`rounded px-2 py-1 ${accountId === 'manual_desk' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              Manual Desk
+            </button>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => void query.refetch()} disabled={query.isFetching}>
+            <RefreshCw className={query.isFetching ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} aria-hidden="true" />
+            Refresh
+          </Button>
+        </div>
+      </CardHeader>
+
+      <CardBody className="space-y-3 px-4 pb-4 text-sm">
+        {query.isPending && <p role="status" className="text-muted-foreground">Loading risk summary…</p>}
+
+        {needsKey && (
+          <div className="flex flex-wrap items-center gap-2 text-warning" role="status">
+            <span>Connect your StockPulse API key to view paper account risk metrics.</span>
+            <Button size="sm" variant="outline" onClick={() => openGlobalApiKeyModal()}>
+              Connect API key
+            </Button>
+          </div>
+        )}
+
+        {query.isError && !needsKey && (
+          <p role="alert" className="text-warning">Could not load risk summary.</p>
+        )}
+
+        {data && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded border border-border/60 bg-muted/20 p-2.5">
+                <div className="text-[11px] text-muted-foreground">Total Equity</div>
+                <div className="font-mono text-sm font-semibold">{inr(data.total_equity)}</div>
+              </div>
+              <div className="rounded border border-border/60 bg-muted/20 p-2.5">
+                <div className="text-[11px] text-muted-foreground">Free Cash</div>
+                <div className="font-mono text-sm font-semibold">{inr(data.free_cash)}</div>
+              </div>
+              <div className="rounded border border-border/60 bg-muted/20 p-2.5">
+                <div className="text-[11px] text-muted-foreground">Utilization</div>
+                <div className="font-mono text-sm font-semibold">
+                  {data.utilization_pct.toFixed(1)}% <span className="text-[11px] font-normal text-muted-foreground">/ {data.limits.max_capital_utilization_pct}%</span>
+                </div>
+              </div>
+              <div className="rounded border border-border/60 bg-muted/20 p-2.5">
+                <div className="text-[11px] text-muted-foreground">Drawdown</div>
+                <div className="font-mono text-sm font-semibold">
+                  {data.drawdown_pct.toFixed(2)}% <span className="text-[11px] font-normal text-muted-foreground">({inr(data.drawdown_amount)})</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              <span>Gross exposure: <strong className="text-foreground">{inr(data.gross_exposure)}</strong></span>
+              <span>Open positions: <strong className="text-foreground">{data.open_positions_count}</strong></span>
+              <span>Planned stop risk: <strong className="text-foreground">{inr(data.planned_stop_risk)}</strong></span>
+            </div>
+
+            {data.limit_breaches.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {data.limit_breaches.map(breach => (
+                  <Badge key={breach} variant="destructive">{breach.replaceAll('_', ' ')}</Badge>
+                ))}
+              </div>
+            ) : (
+              <Badge variant="success">Within configured risk limits</Badge>
+            )}
+
+            {(data.missing_marks.length > 0 || data.missing_stops.length > 0) && (
+              <div className="text-xs text-warning">
+                {data.missing_marks.length > 0 && <div>Missing live marks: {data.missing_marks.join(', ')}</div>}
+                {data.missing_stops.length > 0 && <div>Missing stops: {data.missing_stops.join(', ')}</div>}
+              </div>
+            )}
+
+            {data.planned_stop_note && (
+              <p className="text-[11px] text-muted-foreground">{data.planned_stop_note}</p>
+            )}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
+}

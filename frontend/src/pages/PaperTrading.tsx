@@ -14,6 +14,7 @@ import { CapitalManagement } from '@/components/paper-trading/CapitalManagement'
 import { AutoTradeConfig } from '@/components/paper-trading/AutoTradeConfig';
 import { Experiment } from '@/components/paper-trading/Experiment';
 import { EligibleStocks } from '@/components/paper-trading/EligibleStocks';
+import { PortfolioRiskPanel } from '@/features/trading/PortfolioRiskPanel';
 import { BookOpen, TrendingUp, Activity, PieChart, Settings, Zap, Target } from 'lucide-react';
 
 const PAPER_TRADING_TABS = [
@@ -99,7 +100,8 @@ export function PaperTrading() {
           <TabContent value="eligible" className="h-full overflow-y-auto" role="tabpanel">
             <EligibleStocks />
           </TabContent>
-          <TabContent value="analytics" className="h-full overflow-y-auto pr-1" role="tabpanel">
+          <TabContent value="analytics" className="h-full overflow-y-auto pr-1 space-y-4" role="tabpanel">
+            <PortfolioRiskPanel />
             <AnalyticsDashboard />
           </TabContent>
           <TabContent value="journal" className="h-full" role="tabpanel">

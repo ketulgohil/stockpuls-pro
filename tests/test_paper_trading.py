@@ -1,6 +1,8 @@
 import os
+from datetime import datetime, timedelta
 import pytest
 from core.intraday.paper_trading import PaperTradingDesk
+from core.trader_core.calendar import IST
 
 TEST_STORAGE = "data/test_paper_trading.json"
 
@@ -118,3 +120,48 @@ def test_insufficient_cash():
             notes="Too expensive",
             entry_price=2500.0
         )
+
+
+class _QuoteEngine:
+    def __init__(self, quote):
+        self.quote = quote
+
+    def get_latest_quotes(self):
+        return {"RELIANCE": self.quote}
+
+
+def test_engine_quote_is_authoritative_over_caller_price():
+    now = datetime.now(IST)
+    engine = _QuoteEngine({
+        "symbol": "RELIANCE",
+        "last_price": 100.0,
+        "bid": 99.5,
+        "ask": 100.5,
+        "volume": 1000,
+        "last_trade_time": now.isoformat(),
+    })
+    desk = PaperTradingDesk(initial_capital=10_000.0, storage_file=TEST_STORAGE)
+
+    with pytest.raises(ValueError, match="quote"):
+        desk.execute_buy("RELIANCE", 1, 90.0, 110.0, entry_price=90.0, engine=engine)
+
+
+def test_auto_buy_rejects_stale_quote():
+    now = datetime.now(IST)
+    engine = _QuoteEngine({
+        "symbol": "RELIANCE",
+        "last_price": 100.0,
+        "bid": 99.5,
+        "ask": 100.5,
+        "volume": 1000,
+        "last_trade_time": (now - timedelta(minutes=5)).isoformat(),
+    })
+    desk = PaperTradingDesk(initial_capital=10_000.0, storage_file=TEST_STORAGE)
+
+    result = __import__("asyncio").run(
+        desk._execute_auto_buy(
+            "RELIANCE", {"stop_loss": 90.0, "target": 110.0}, desk.auto_trade_config,
+            engine.get_latest_quotes(), engine,
+        )
+    )
+    assert result is None

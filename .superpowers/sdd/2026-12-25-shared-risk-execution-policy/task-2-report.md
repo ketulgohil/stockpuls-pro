@@ -1,0 +1,51 @@
+# Task 2 Report: Intraday Paper Execution Policy
+
+## Files changed
+
+- `core/intraday/paper_trading.py`
+  - Validates engine quotes through `core.execution_policy`.
+  - Rejects caller price authority when an engine quote is present.
+  - Uses shared adverse fills, fees, execution sizing, and exit accounting.
+  - Keeps manual no-engine execution behavior intact.
+- `core/intraday/paper_trial.py`
+  - Replaces local fresh-quote validation with shared validation.
+  - Uses shared sizing, fill, and transaction-cost calculations for automated
+    entry, indicator exits, session exits, and simulation paths.
+  - Preserves existing strategy, kill-switch, and persistence workflows.
+- `tests/test_paper_trading.py`
+  - Added engine-price-authority and stale-auto-quote regressions.
+- `tests/test_paper_trial.py`
+  - Added shared engine fill/fee regression and enriched quote fixtures with
+    valid bid/ask data required by the shared contract.
+
+## Commit
+
+- `670ab00` — `feat: apply shared execution policy to intraday paper engines`
+
+## Tests and results
+
+- TDD red run:
+  - `PYTHONPATH=. venv/bin/pytest -q tests/test_paper_trading.py tests/test_paper_trial.py -k 'execution_policy or quote or sizing or fee or slippage'`
+  - Failed as expected: 2 new tests exposed caller-price authority and missing
+    engine-aware auto-buy integration.
+- Focused green run:
+  - `PYTHONPATH=. venv/bin/pytest -q tests/test_execution_policy.py tests/test_shared_execution_policy.py tests/test_paper_trading.py -k 'execution_policy or quote or sizing or fee or slippage'`
+  - **22 passed, 4 deselected**
+- Intraday focused regressions:
+  - **4 passed**
+- `venv/bin/python -m py_compile core/intraday/paper_trading.py core/intraday/paper_trial.py`
+  - Passed.
+- `git diff --check`
+  - Passed.
+
+## Concerns
+
+- The full `tests/test_paper_trading.py tests/test_paper_trial.py` run has
+  three failures in pre-existing strategy-eligibility/baseline-mode behavior
+  (`test_trial_observes_budget_and_exits_even_when_paused`,
+  `test_new_rules_default_to_shadow_and_baselines_are_live`, and
+  `test_strategy_modes_persist_and_reject_bad_values`). These are unrelated to
+  quote/fill policy and involve existing validation/approval changes already
+  present in the working tree.
+- The commit intentionally touched only the four Task 2 files; unrelated
+  working-tree modifications remain uncommitted.

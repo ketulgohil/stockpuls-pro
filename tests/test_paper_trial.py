@@ -15,7 +15,14 @@ class Quotes:
         return self.quotes
 
     def quote(self, symbol, now, price, volume=1_000):
-        self.quotes[symbol] = {"last_price": price, "volume": volume, "last_trade_time": now.isoformat()}
+        self.quotes[symbol] = {
+            "symbol": symbol.removesuffix(".NS"),
+            "last_price": price,
+            "bid": price - 0.5,
+            "ask": price + 0.5,
+            "volume": volume,
+            "last_trade_time": now.isoformat(),
+        }
 
 
 def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch):
@@ -96,6 +103,30 @@ def test_stale_quotes_and_closed_sessions_do_not_trade(tmp_path):
     assert desk.status == "market_closed"
     assert desk.positions == []
     assert desk.cash == 50_000
+
+
+def test_trial_engine_fills_use_shared_slippage_and_fees(tmp_path):
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    desk.set_risk_config({"fee_bps": 10.0, "slippage_bps": 5.0})
+    now = datetime.now(IST)
+    broker = Quotes()
+    broker.quote("TEST", now, 100.0)
+
+    position = desk.execute_buy(
+        "TEST", 10, 90.0, 120.0, entry_price=100.0,
+        engine=broker, entry_time=now.isoformat(),
+    )
+    assert position["entry_price"] == pytest.approx(100.05)
+    assert position["entry_fee"] == pytest.approx(1.0005)
+
+    later = now + timedelta(seconds=1)
+    broker.quote("TEST", later, 110.0)
+    closed = desk.close_position(
+        position["id"], exit_price=1.0, engine=broker, reason="TARGET_HIT",
+        exit_time=later.isoformat(),
+    )
+    assert closed["exit_price"] == pytest.approx(109.945)
+    assert closed["exit_fee"] == pytest.approx(1.09945)
 
 
 def test_new_rules_default_to_shadow_and_baselines_are_live(tmp_path):

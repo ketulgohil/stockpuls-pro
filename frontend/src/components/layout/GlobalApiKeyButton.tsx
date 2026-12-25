@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { KeyRound, X } from 'lucide-react';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, clearSessionToken, setSessionToken } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -70,6 +70,7 @@ export function GlobalApiKeyButton() {
         headers: { Authorization: `Bearer ${credential}` },
       });
       localStorage.setItem('auth_token', credential);
+      setSessionToken(credential);
       setKey('');
       setConnected(true);
       notifyAuthTokenChanged();
@@ -92,6 +93,7 @@ export function GlobalApiKeyButton() {
     } catch {
       // ignore storage errors
     }
+    clearSessionToken();
     setKey('');
     setError('');
     setConnected(false);

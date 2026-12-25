@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, RefreshCw, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, setSessionToken } from '@/api/client';
 import { livePortfolioOptions, useLivePortfolio } from '@/api/livePortfolio';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -46,6 +46,7 @@ export function Invest() {
     }),
     onSuccess: (data, token) => {
       localStorage.setItem('auth_token', token);
+      setSessionToken(token);
       setKey('');
       client.setQueryData(livePortfolioOptions.queryKey, data);
       void client.invalidateQueries({ queryKey: ['wealth'] });

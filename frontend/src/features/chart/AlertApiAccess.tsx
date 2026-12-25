@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, setSessionToken } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -30,6 +30,7 @@ export function AlertApiAccess<Rule = { rules: unknown[] }>({
         skipAuth: true, headers: { Authorization: `Bearer ${credential}` },
       });
       localStorage.setItem('auth_token', credential);
+      setSessionToken(credential);
       setKey('');
       onConnect(result);
     } catch (error) {

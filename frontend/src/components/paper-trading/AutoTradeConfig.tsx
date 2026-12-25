@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Activity, Bell, ChevronRight, ShieldAlert, Settings2, Zap, FileText } from 'lucide-react';
 import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions, TRIAL_KEY, TRIAL_PATH, type Trial } from '@/features/trading/paperAutoTrial';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, setSessionToken } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatQuotePrice } from '@/api/liveQuotes';
@@ -151,7 +151,9 @@ export function AutoTradeConfig() {
       skipAuth: true, headers: { Authorization: `Bearer ${key.trim()}` },
     }),
     onSuccess: data => {
-      localStorage.setItem('auth_token', key.trim());
+      const token = key.trim();
+      localStorage.setItem('auth_token', token);
+      setSessionToken(token);
       setKey('');
       client.setQueryData(TRIAL_KEY, data);
     },

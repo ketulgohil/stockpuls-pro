@@ -121,6 +121,101 @@ def test_portfolio_risk_marks_correlation_unavailable_for_mismatched_or_short_se
     assert result["correlation"]["pairs"] == []
 
 
+def test_pairwise_correlations_reject_invalid_values_and_count_only_valid_observations():
+    result = compute_pairwise_correlations(
+        {"A": [1.0, float("nan"), 3.0], "B": [2.0, 4.0, 6.0]},
+        min_observations=2,
+    )
+
+    assert result == []
+
+
+def test_timestamped_correlations_require_synchronized_unique_valid_observations():
+    result = compute_pairwise_correlations(
+        {
+            "B": [
+                {"timestamp": "2026-01-02T00:00:00Z", "return": 2.0},
+                {"timestamp": "2026-01-01T00:00:00Z", "return": 1.0},
+            ],
+            "A": [
+                {"timestamp": "2026-01-01T00:00:00Z", "return": 1.0},
+                {"timestamp": "2026-01-02T00:00:00Z", "return": 2.0},
+            ],
+        },
+        min_observations=2,
+    )
+    assert result == [
+        {"symbols": ["A", "B"], "correlation": 1.0, "observation_count": 2}
+    ]
+
+    assert compute_pairwise_correlations(
+        {
+            "A": [
+                {"timestamp": "2026-01-01", "return": 1.0},
+                {"timestamp": "2026-01-01", "return": 2.0},
+            ],
+            "B": [
+                {"timestamp": "2026-01-01", "return": 1.0},
+                {"timestamp": "2026-01-02", "return": 2.0},
+            ],
+        },
+        min_observations=2,
+    ) == []
+
+
+def test_pairwise_correlations_flags_invalid_keys_and_minimum():
+    assert compute_pairwise_correlations({1: [1, 2], "B": [2, 3]}, 2) == []
+    try:
+        compute_pairwise_correlations({"A": [1], "B": [2]}, 0)
+    except ValueError as exc:
+        assert "min_observations" in str(exc)
+    else:
+        raise AssertionError("invalid minimum must be rejected")
+
+
+def test_freshness_validation_flags_invalid_now_window_and_future_marks():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[
+            {"symbol": "FUTURE", "quantity": 1, "entry_price": 100, "current_price": 110,
+             "mark_timestamp": "2026-12-25T11:00:00+00:00"},
+        ],
+        mark_freshness_seconds=60,
+        now="2026-12-25T10:00:00+00:00",
+    )
+    assert result["mark_data_quality"]["future_symbols"] == ["FUTURE"]
+    assert "FUTURE" in result["missing_marks"]
+
+    invalid = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[{"symbol": "A", "quantity": 1, "entry_price": 100, "current_price": 110}],
+        mark_freshness_seconds=0,
+        now="not-a-date",
+    )
+    assert invalid["mark_data_quality"]["status"] == "unavailable"
+    assert "invalid_mark_freshness_seconds" in invalid["mark_data_quality"]["reasons"]
+    assert "invalid_now" in invalid["mark_data_quality"]["reasons"]
+
+
+def test_non_finite_and_non_positive_marks_are_data_quality_failures():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[
+            {"symbol": "NAN", "quantity": 1, "entry_price": 100, "current_price": float("nan")},
+            {"symbol": "ZERO", "quantity": 1, "entry_price": 100, "current_price": 0},
+        ],
+    )
+    assert result["missing_marks"] == ["NAN", "ZERO"]
+    assert result["mark_data_quality"]["missing_symbols"] == ["NAN", "ZERO"]
+    assert result["mark_data_quality"]["status"] == "unavailable"
+
+
 def test_risk_summary_endpoint_isolates_accounts(monkeypatch):
     import api.paper_trading as pt_api
 

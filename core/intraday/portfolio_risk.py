@@ -43,6 +43,8 @@ def compute_portfolio_risk_summary(
     unknown_sector_symbols: List[str] = []
     stale_marks: List[str] = []
     missing_timestamp_symbols: List[str] = []
+    future_mark_symbols: List[str] = []
+    mark_quality_reasons: List[str] = []
     mark_timestamp_keys = (
         "mark_timestamp",
         "current_price_timestamp",
@@ -50,6 +52,14 @@ def compute_portfolio_risk_summary(
         "timestamp",
     )
     reference_now = _coerce_datetime(now)
+    freshness_valid = (
+        mark_freshness_seconds is None or _finite_positive(mark_freshness_seconds)
+    )
+    now_valid = mark_freshness_seconds is None or reference_now is not None
+    if not freshness_valid:
+        mark_quality_reasons.append("invalid_mark_freshness_seconds")
+    if not now_valid:
+        mark_quality_reasons.append("invalid_now")
 
     for pos in open_positions:
         sym = str(pos.get("symbol") or "UNKNOWN").upper()
@@ -58,14 +68,20 @@ def compute_portfolio_risk_summary(
         entry = float(pos.get("entry_price") or 0.0)
         mark_available = mark is not None and _finite_positive(mark)
         mark_timestamp = next((pos.get(key) for key in mark_timestamp_keys if pos.get(key) is not None), None)
-        if mark_available and mark_freshness_seconds is not None:
+        if mark_available and mark_freshness_seconds is not None and (
+            not freshness_valid or not now_valid
+        ):
+            mark_available = False
+        elif mark_available and mark_freshness_seconds is not None:
             mark_time = _coerce_datetime(mark_timestamp)
             if mark_time is None:
                 missing_timestamp_symbols.append(sym)
                 mark_available = False
+            elif mark_time > reference_now:
+                future_mark_symbols.append(sym)
+                mark_available = False
             elif (
-                reference_now is not None
-                and (reference_now - mark_time).total_seconds()
+                (reference_now - mark_time).total_seconds()
                 > float(mark_freshness_seconds)
             ):
                 stale_marks.append(sym)
@@ -117,7 +133,13 @@ def compute_portfolio_risk_summary(
         if total_equity > 0 and (exp_val / total_equity * 100.0) > max_inst_pct:
             breaches.append(f"instrument_exposure_exceeded:{sym}")
 
-    mark_quality = _mark_data_quality(missing_marks, stale_marks, missing_timestamp_symbols)
+    mark_quality = _mark_data_quality(
+        missing_marks,
+        stale_marks,
+        missing_timestamp_symbols,
+        future_mark_symbols,
+        mark_quality_reasons,
+    )
     sector_quality = {
         "status": "available" if not unknown_sector_symbols else "unavailable",
         "unknown_symbols": sorted(set(unknown_sector_symbols)),
@@ -186,6 +208,8 @@ def _mark_data_quality(
     missing_marks: Sequence[str],
     stale_marks: Sequence[str],
     missing_timestamp_symbols: Sequence[str],
+    future_mark_symbols: Sequence[str],
+    reasons: Sequence[str],
 ) -> Dict[str, Any]:
     unavailable = sorted(set(missing_marks))
     return {
@@ -193,6 +217,8 @@ def _mark_data_quality(
         "missing_symbols": unavailable,
         "stale_symbols": sorted(set(stale_marks)),
         "missing_timestamp_symbols": sorted(set(missing_timestamp_symbols)),
+        "future_symbols": sorted(set(future_mark_symbols)),
+        "reasons": sorted(set(reasons)),
     }
 
 
@@ -200,6 +226,13 @@ def _correlation_summary(
     returns_by_symbol: Optional[Mapping[str, Sequence[Any]]],
     min_observations: int,
 ) -> Dict[str, Any]:
+    if min_observations <= 0:
+        return {
+            "status": "unavailable",
+            "reason": "invalid_min_observations",
+            "pairs": [],
+            "min_observations": min_observations,
+        }
     if not returns_by_symbol:
         return {
             "status": "unavailable",
@@ -208,9 +241,23 @@ def _correlation_summary(
             "min_observations": min_observations,
         }
     pairs = compute_pairwise_correlations(returns_by_symbol, min_observations)
+    invalid_keys = any(not isinstance(symbol, str) for symbol in returns_by_symbol)
+    invalid_values = _contains_invalid_return_values(returns_by_symbol)
     return {
         "status": "available" if pairs else "unavailable",
-        "reason": None if pairs else "insufficient_or_unsynchronized_observations",
+        "reason": (
+            None
+            if pairs
+            else (
+                "invalid_symbol_keys"
+                if invalid_keys
+                else (
+                    "invalid_return_values"
+                    if invalid_values
+                    else "insufficient_or_unsynchronized_observations"
+                )
+            )
+        ),
         "pairs": pairs,
         "min_observations": min_observations,
     }
@@ -233,7 +280,11 @@ def compute_pairwise_correlations(
     min_observations: int = 10,
 ) -> List[Dict[str, Any]]:
     """Return deterministic pairwise correlations for synchronized observations."""
-    symbols = sorted(str(symbol) for symbol in returns_by_symbol)
+    if min_observations <= 0:
+        raise ValueError("min_observations must be positive")
+    if any(not isinstance(symbol, str) for symbol in returns_by_symbol):
+        return []
+    symbols = sorted(returns_by_symbol)
     records: List[Dict[str, Any]] = []
     for index, symbol_a in enumerate(symbols):
         for symbol_b in symbols[index + 1:]:
@@ -284,15 +335,42 @@ def _synchronize_returns(
         if len(keys) != len(left) or len(keys) != len(right):
             return None
         try:
-            return ([float(left[key]) for key in keys], [float(right[key]) for key in keys])
+            values = (
+                [float(left[key]) for key in keys],
+                [float(right[key]) for key in keys],
+            )
         except (TypeError, ValueError):
             return None
+        if any(not math.isfinite(value) for series in values for value in series):
+            return None
+        return values
     if len(series_a) != len(series_b):
         return None
     try:
-        return ([float(value) for value in series_a], [float(value) for value in series_b])
+        values = (
+            [float(value) for value in series_a],
+            [float(value) for value in series_b],
+        )
     except (TypeError, ValueError):
         return None
+    if any(not math.isfinite(value) for series in values for value in series):
+        return None
+    return values
+
+
+def _contains_invalid_return_values(
+    returns_by_symbol: Mapping[str, Sequence[Any]],
+) -> bool:
+    for series in returns_by_symbol.values():
+        for value in series:
+            if isinstance(value, Mapping):
+                value = value.get("return", value.get("value"))
+            try:
+                if value is None or not math.isfinite(float(value)):
+                    return True
+            except (TypeError, ValueError):
+                return True
+    return False
 
 
 def compute_pairwise_correlation(
@@ -302,12 +380,22 @@ def compute_pairwise_correlation(
     min_observations: int = 10,
 ) -> Optional[float]:
     """Pearson correlation over synchronized return series; ``None`` if undefined."""
+    if min_observations <= 0:
+        raise ValueError("min_observations must be positive")
     if len(series_a) != len(series_b) or len(series_a) < min_observations:
+        return None
+    try:
+        if any(
+            not math.isfinite(float(value))
+            for series in (series_a, series_b)
+            for value in series
+        ):
+            return None
+    except (TypeError, ValueError):
         return None
     pairs = [
         (float(a), float(b))
         for a, b in zip(series_a, series_b)
-        if a is not None and b is not None and math.isfinite(float(a)) and math.isfinite(float(b))
     ]
     if len(pairs) < min_observations:
         return None

@@ -28,14 +28,27 @@ interface FeedIssue {
   gmp?: string | number;
   gmp_pct?: string;
   est_profit_per_lot?: number | null;
-  subscription?: { total?: number; qib?: number; nii?: number; rii?: number } | null;
+  subscription?: {
+    total?: number;
+    qib?: number;
+    nii?: number;
+    bnii?: number;
+    snii?: number;
+    rii?: number;
+    employee?: number;
+  } | null;
   registrar?: string;
   issue_size_text?: string;
   last_updated?: number | string;
   assessment?: {
     verdict: 'APPLY' | 'WATCH' | 'AVOID' | 'PENDING';
-    score: number;
+    score: number | null;
+    max_score?: number;
+    phase?: string;
+    confidence?: 'high' | 'medium' | 'low';
     issue_structure: string;
+    fresh_pct?: number | null;
+    ofs_pct?: number | null;
     issue_size_cr: number | null;
     reasons: string[];
   };
@@ -48,6 +61,24 @@ const VERDICT_BADGE: Record<'APPLY' | 'WATCH' | 'AVOID' | 'PENDING', { label: st
   AVOID: { label: 'Avoid', variant: 'destructive' },
   PENDING: { label: 'Pending', variant: 'default' },
 };
+
+const PHASE_LABEL: Record<string, string> = {
+  upcoming: 'Upcoming',
+  open_early: 'Early bidding (Day 1–2)',
+  closing_early: 'Closing day (morning)',
+  closing_final: 'Closing day (late session)',
+  closed: 'Closed (final)',
+  open: 'Open',
+};
+
+function formatStructureSplit(assessment: NonNullable<FeedIssue['assessment']>) {
+  if (assessment.issue_structure === 'Fresh + OFS' && assessment.fresh_pct != null && assessment.ofs_pct != null) {
+    return `${assessment.fresh_pct}% Fresh · ${assessment.ofs_pct}% OFS`;
+  }
+  if (assessment.issue_structure === 'Fresh Issue') return '100% Fresh';
+  if (assessment.issue_structure === 'Offer for Sale') return '100% OFS';
+  return assessment.issue_structure !== 'Unknown' ? assessment.issue_structure : '';
+}
 
 const STATUS: Record<IPOStatus, { label: string; variant: BadgeProps['variant']; priority: number }> = {
   open: { label: 'Open', variant: 'success', priority: 0 },
@@ -133,12 +164,18 @@ function IssueRow({ issue }: { issue: Issue }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const status = STATUS[issue.status];
+  const assessment = issue.assessment;
+  const maxScore = assessment?.max_score ?? 90;
+  const structureLabel = assessment ? formatStructureSplit(assessment) : '';
+  const isFinalSession = assessment?.phase === 'closing_final' || assessment?.phase === 'closed' || issue.status === 'closed';
   const details = [
     ['Symbol', display(issue.symbol)],
-    ['Verdict score', issue.assessment ? `${issue.assessment.verdict} (${issue.assessment.score}/100)` : '—'],
+    ['Verdict score', assessment ? (assessment.score != null ? `${assessment.verdict} (${assessment.score}/${maxScore})` : assessment.verdict) : '—'],
+    ['Score confidence', assessment?.confidence ? assessment.confidence[0].toUpperCase() + assessment.confidence.slice(1) : '—'],
+    ['Bidding phase', assessment?.phase ? (PHASE_LABEL[assessment.phase] ?? assessment.phase) : '—'],
     ['Est. profit / lot', issue.est_profit_per_lot != null ? `${issue.est_profit_per_lot >= 0 ? '+' : '-'}₹${money.format(Math.abs(issue.est_profit_per_lot))}` : '—'],
-    ['Issue structure', issue.assessment?.issue_structure || '—'],
-    ['Est. issue size', issue.assessment?.issue_size_cr != null ? `₹${money.format(issue.assessment.issue_size_cr)} Cr` : '—'],
+    ['Issue structure', structureLabel || '—'],
+    ['Est. issue size', assessment?.issue_size_cr != null ? `₹${money.format(assessment.issue_size_cr)} Cr` : '—'],
     ['Opens', issue.openDate],
     ['Closes', issue.closeDate],
     ['Face value', issue.face_value == null ? '—' : `₹${money.format(issue.face_value)} per share`],
@@ -150,10 +187,18 @@ function IssueRow({ issue }: { issue: Issue }) {
   for (const [label, value] of [
     ['Qualified institutional subscription', issue.subscriptionBreakdown?.qib],
     ['Non-institutional subscription', issue.subscriptionBreakdown?.nii],
+    ['Big NII (>₹10L) subscription', issue.subscriptionBreakdown?.bnii],
+    ['Small NII (₹2–10L) subscription', issue.subscriptionBreakdown?.snii],
     ['Retail subscription', issue.subscriptionBreakdown?.rii],
+    ['Employee subscription', issue.subscriptionBreakdown?.employee],
   ] as const) {
     if (typeof value === 'number' && Number.isFinite(value)) details.push([label, `${money.format(value)}x`]);
   }
+  const sub = issue.subscriptionBreakdown;
+  const hasBreakdown = sub && [sub.qib, sub.nii, sub.rii].some(value => typeof value === 'number' && Number.isFinite(value));
+  const phaseHint = assessment?.verdict === 'WATCH'
+    ? (assessment.phase === 'closing_early' ? 'Re-check after 2 PM' : assessment.phase === 'open_early' ? 'Early bids' : '')
+    : '';
   const gmpTone = issue.gmp === undefined || issue.gmp === 0 ? undefined : issue.gmp > 0 ? 'text-bullish' : 'text-bearish';
   return (
     <>
@@ -200,17 +245,33 @@ function IssueRow({ issue }: { issue: Issue }) {
       <td role="cell">
         <span className="ipo-mobile-label">Subscription</span>
         <span className="ipo-value">{issue.subscription === undefined ? '—' : `${issue.subscription.toFixed(1)}x`}</span>
+        {hasBreakdown && (
+          <span className="ipo-note">
+            {typeof sub.qib === 'number' && Number.isFinite(sub.qib) && (
+              <span className={sub.qib < 1 && isFinalSession ? 'text-bearish font-medium' : undefined}>
+                QIB {sub.qib.toFixed(1)}x
+              </span>
+            )}
+            {typeof sub.nii === 'number' && Number.isFinite(sub.nii) && (
+              <span>{typeof sub.qib === 'number' && Number.isFinite(sub.qib) ? ' · ' : ''}NII {sub.nii.toFixed(1)}x</span>
+            )}
+            {typeof sub.rii === 'number' && Number.isFinite(sub.rii) && (
+              <span>{(typeof sub.qib === 'number' && Number.isFinite(sub.qib)) || (typeof sub.nii === 'number' && Number.isFinite(sub.nii)) ? ' · ' : ''}RII {sub.rii.toFixed(1)}x</span>
+            )}
+          </span>
+        )}
       </td>
       <td role="cell">
         <span className="ipo-mobile-label">Verdict (no GMP)</span>
-        {issue.assessment ? (
+        {assessment ? (
           <div className="flex flex-col items-start gap-0.5">
-            <Badge variant={VERDICT_BADGE[issue.assessment.verdict].variant} size="sm" dot>
-              {VERDICT_BADGE[issue.assessment.verdict].label} · {issue.assessment.score}
+            <Badge variant={VERDICT_BADGE[assessment.verdict].variant} size="sm" dot>
+              {assessment.score != null
+                ? `${VERDICT_BADGE[assessment.verdict].label} · ${assessment.score}`
+                : VERDICT_BADGE[assessment.verdict].label}
             </Badge>
-            {issue.assessment.issue_structure !== 'Unknown' && (
-              <span className="ipo-note">{issue.assessment.issue_structure}</span>
-            )}
+            {structureLabel && <span className="ipo-note">{structureLabel}</span>}
+            {phaseHint && <span className="ipo-note">{phaseHint}</span>}
           </div>
         ) : '—'}
       </td>
@@ -219,13 +280,15 @@ function IssueRow({ issue }: { issue: Issue }) {
       <td role="cell" colSpan={8}>
         {expanded && (
           <div className="space-y-3">
-            {issue.assessment?.reasons && issue.assessment.reasons.length > 0 && (
+            {assessment?.reasons && assessment.reasons.length > 0 && (
               <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
                 <p className="font-semibold mb-1">
-                  Why {VERDICT_BADGE[issue.assessment.verdict].label}? ({issue.assessment.score}/100 · GMP-free rule score)
+                  {assessment.score != null
+                    ? `Why ${VERDICT_BADGE[assessment.verdict].label}? (${assessment.score}/${maxScore} · Demand & structure score)`
+                    : `Why ${VERDICT_BADGE[assessment.verdict].label}? (Demand & structure score)`}
                 </p>
                 <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
-                  {issue.assessment.reasons.map((reason, idx) => <li key={idx}>{reason}</li>)}
+                  {assessment.reasons.map((reason, idx) => <li key={idx}>{reason}</li>)}
                 </ul>
               </div>
             )}
@@ -368,7 +431,7 @@ export function IPO() {
           )}
         {feed.data && <footer className="ipo-panel-footer">
           <span role="status">Showing {filtered.length} of {issues.length} issues</span>
-          <span>Verdict is an educational rule-based score (subscription, Fresh vs OFS, segment &amp; size) — does not rely on unofficial GMP. Not SEBI-registered advice.</span>
+          <span>Verdict scores demand (QIB/NII/RII, closing-day aware) &amp; issue structure (Fresh/OFS, segment, size) out of 90 — excludes RHP valuation, financials &amp; unofficial GMP. Not SEBI-registered advice.</span>
         </footer>}
       </section>
 

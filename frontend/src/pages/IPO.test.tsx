@@ -169,4 +169,82 @@ describe('IPO page Downstox data rendering', () => {
     expect(rows[1]).toHaveTextContent('Closing Today IPO');
     expect(rows[2]).toHaveTextContent('Later Open IPO');
   });
+
+  it('renders QIB/NII/RII breakdown, Fresh/OFS split, pending without score, and detailed rationale', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ipos: [
+          {
+            name: 'Krishna Buildspace Limited',
+            symbol: 'KBUILD',
+            price_band: '₹129 - ₹136',
+            lot_size: 110,
+            min_investment: 14960,
+            date: '2026-12-22 - 2026-12-24',
+            type: 'Mainboard',
+            status: 'Open',
+            subscription: { total: 3.98, qib: 0.84, nii: 7.47, bnii: 6.1, snii: 10.23, rii: 4.28 },
+            assessment: {
+              verdict: 'WATCH',
+              score: 43,
+              max_score: 90,
+              phase: 'closing_final',
+              confidence: 'high',
+              issue_structure: 'Fresh + OFS',
+              fresh_pct: 91,
+              ofs_pct: 9,
+              issue_size_cr: 134.6,
+              reasons: ['Caution: QIB under-subscribed (0.84x) on closing day'],
+            },
+          },
+          {
+            name: 'Oswal Cables Limited',
+            symbol: 'OSWALCABLE',
+            price_band: '₹100 - ₹106',
+            lot_size: 141,
+            min_investment: 14946,
+            date: '2026-12-28 - 2026-12-30',
+            type: 'Mainboard',
+            status: 'Upcoming',
+            subscription: null,
+            assessment: {
+              verdict: 'PENDING',
+              score: null,
+              max_score: 90,
+              phase: 'upcoming',
+              confidence: 'low',
+              issue_structure: 'Fresh + OFS',
+              fresh_pct: 69,
+              ofs_pct: 31,
+              issue_size_cr: 435.0,
+              reasons: ['Subscription data not available yet'],
+            },
+          },
+        ],
+        count: 2,
+      }),
+    } as Response);
+
+    renderIPO();
+
+    await screen.findByText('Krishna Buildspace Limited');
+    expect(screen.getByText('QIB 0.8x')).toHaveClass('text-bearish');
+    expect(screen.getByText(/NII 7.5x/)).toBeInTheDocument();
+    expect(screen.getByText(/RII 4.3x/)).toBeInTheDocument();
+    expect(screen.getByText('Watch · 43')).toBeInTheDocument();
+    expect(screen.getByText('91% Fresh · 9% OFS')).toBeInTheDocument();
+    expect(screen.getByText('Pending')).toBeInTheDocument();
+    expect(screen.getByText('69% Fresh · 31% OFS')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show details for Krishna Buildspace Limited' }));
+    expect(screen.getByText('Why Watch? (43/90 · Demand & structure score)')).toBeInTheDocument();
+    expect(screen.getByText('Caution: QIB under-subscribed (0.84x) on closing day')).toBeInTheDocument();
+    const details = screen.getByLabelText('Issue details for Krishna Buildspace Limited');
+    expect(within(details).getByText('WATCH (43/90)')).toBeInTheDocument();
+    expect(within(details).getByText('High')).toBeInTheDocument();
+    expect(within(details).getByText('Closing day (late session)')).toBeInTheDocument();
+    expect(within(details).getByText('6.1x')).toBeInTheDocument();
+    expect(within(details).getByText('10.23x')).toBeInTheDocument();
+  });
 });

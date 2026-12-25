@@ -126,6 +126,7 @@ def test_trial_persists_candidate_fill_and_exit_review(tmp_path, monkeypatch):
         }},
     }}
     desk.set_enabled(True)
+    desk.approve_trial_strategy("breakout_20d", approved_by="ops", verified=True)
     desk.set_strategy_modes({"breakout_20d": "live"})
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
     end = start + timedelta(hours=6, minutes=15)
@@ -220,7 +221,7 @@ async def test_trial_routes_enforce_api_key_over_http(tmp_path, monkeypatch):
         response = await client.get("/api/paper/auto-trial", headers={"X-API-Key": "local-test-key"})
     assert response.status_code == 200
     assert response.json()["position_cap"] == 7_500
-    assert response.json()["max_entries"] == 5
+    assert response.json()["max_entries"] is None
     assert paper_trading.trial_desk.cash == 50_000
 
 

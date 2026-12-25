@@ -893,7 +893,8 @@ class PaperTrialDesk(PaperTradingDesk):
                 rr = float(signal.get("reward_risk") or REWARD_RISK)
                 target = price + rr * (price - stop)
             risk_check_result = None
-            quote_ts = quote.get("provider_timestamp") or (quote["when"].isoformat() if quote.get("when") else None)
+            _q = tape.quotes.get(symbol) or {}
+            quote_ts = _q.get("provider_timestamp") or (_q["when"].isoformat() if _q.get("when") else None)
             today_realized_pnl = sum(
                 float(p.get("realized_pnl") or 0.0)
                 for p in self.positions

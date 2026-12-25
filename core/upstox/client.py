@@ -1,12 +1,55 @@
 import os
 import json
+import logging
 import re
+import threading
+import time
 import httpx
 from typing import List, Dict, Optional, Any
 from pathlib import Path
 
+logger = logging.getLogger("upstox_client")
+
 INSTRUMENTS_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "upstox_instruments.json"
 FULL_INSTRUMENTS_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "upstox_instruments_full.json"
+
+# Shared across all UpstoxClient instances so parallel callers (stream engine,
+# REST endpoints, scanners) coalesce requests and honor 429 cooldowns together.
+_QUOTE_CACHE_TTL = 2.0
+_BACKOFF_BASE = 5.0
+_BACKOFF_MAX = 60.0
+_quote_cache_lock = threading.Lock()
+_quote_cache: Dict[str, tuple[float, dict]] = {}
+_rate_limit_until = 0.0
+_rate_limit_streak = 0
+
+
+def reset_quote_cache() -> None:
+    """Clear the shared quote cache and 429 backoff state (used by tests)."""
+    global _rate_limit_until, _rate_limit_streak
+    with _quote_cache_lock:
+        _quote_cache.clear()
+        _rate_limit_until = 0.0
+        _rate_limit_streak = 0
+
+
+def get_rate_limit_wait() -> float:
+    """Seconds remaining in the active Upstox 429 cooldown, or 0.0."""
+    with _quote_cache_lock:
+        return max(0.0, _rate_limit_until - time.monotonic())
+
+
+def _cached_quotes_for_keys(key_to_orig: Dict[str, List[str]], keys: List[str]) -> Dict[str, dict]:
+    quotes: Dict[str, dict] = {}
+    with _quote_cache_lock:
+        for key in keys:
+            cached = _quote_cache.get(key)
+            if not cached:
+                continue
+            _, quote_data = cached
+            for sym in key_to_orig.get(key, ()):
+                quotes[sym] = dict(quote_data, symbol=sym)
+    return quotes
 
 
 class UpstoxClient:
@@ -120,6 +163,7 @@ class UpstoxClient:
         Fetches real-time market quotes in batch for up to 500 symbols.
         Returns parsed quotes mapped by symbol.
         """
+        global _rate_limit_until, _rate_limit_streak
         if not symbols:
             return {}
 
@@ -147,20 +191,82 @@ class UpstoxClient:
         if not instrument_keys:
             return {}
 
-        params = {"instrument_key": ",".join(instrument_keys)}
+        now = time.monotonic()
+        fresh_quotes: Dict[str, dict] = {}
+        stale_keys: List[str] = []
+        with _quote_cache_lock:
+            for key in instrument_keys:
+                cached = _quote_cache.get(key)
+                if cached and (now - cached[0]) < _QUOTE_CACHE_TTL:
+                    _, quote_data = cached
+                    for sym in key_to_orig.get(key, ()):
+                        fresh_quotes[sym] = dict(quote_data, symbol=sym)
+                else:
+                    stale_keys.append(key)
+            in_cooldown = now < _rate_limit_until
+            cooldown_wait = max(0.0, _rate_limit_until - now)
+
+        if not stale_keys:
+            return fresh_quotes
+
+        if in_cooldown:
+            logger.debug(
+                "Upstox quote fetch skipped during 429 cooldown (%.1fs remaining); serving %d cached keys",
+                cooldown_wait,
+                len(instrument_keys) - len(stale_keys),
+            )
+            fallback = _cached_quotes_for_keys(key_to_orig, stale_keys)
+            fallback.update(fresh_quotes)
+            return fallback
+
+        params = {"instrument_key": ",".join(stale_keys)}
         headers = self._get_headers()
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 resp = await client.get(f"{self.BASE_URL}/market-quote/quotes", params=params, headers=headers)
+                if resp.status_code == 429:
+                    retry_after = resp.headers.get("Retry-After", "").strip()
+                    with _quote_cache_lock:
+                        try:
+                            delay = float(retry_after) if retry_after else 0.0
+                        except ValueError:
+                            delay = 0.0
+                        if delay <= 0:
+                            delay = min(_BACKOFF_BASE * (2 ** _rate_limit_streak), _BACKOFF_MAX)
+                        _rate_limit_streak = min(_rate_limit_streak + 1, 6)
+                        _rate_limit_until = time.monotonic() + delay
+                    logger.warning(
+                        "Upstox quote API returned HTTP 429; backing off for %.1fs (%s)",
+                        delay,
+                        resp.text[:200],
+                    )
+                    fallback = _cached_quotes_for_keys(key_to_orig, stale_keys)
+                    fallback.update(fresh_quotes)
+                    return fallback
                 if resp.status_code != 200:
-                    return {}
+                    logger.warning(
+                        "Upstox quote API returned HTTP %s: %s",
+                        resp.status_code,
+                        resp.text[:200],
+                    )
+                    fallback = _cached_quotes_for_keys(key_to_orig, stale_keys)
+                    fallback.update(fresh_quotes)
+                    return fallback
                 payload = resp.json()
-            except Exception:
-                return {}
+            except Exception as exc:
+                logger.warning("Upstox quote API request failed: %s", exc)
+                fallback = _cached_quotes_for_keys(key_to_orig, stale_keys)
+                fallback.update(fresh_quotes)
+                return fallback
+
+        fetched_at = time.monotonic()
+        with _quote_cache_lock:
+            _rate_limit_streak = 0
+            _rate_limit_until = 0.0
 
         raw_data = payload.get("data", {})
-        quotes: Dict[str, dict] = {}
+        quotes: Dict[str, dict] = dict(fresh_quotes)
 
         for raw_key, item in raw_data.items():
             sym_part = raw_key.split(":")[-1] if ":" in raw_key else raw_key
@@ -222,6 +328,12 @@ class UpstoxClient:
                     "total_sell_qty": tot_sell
                 }
             }
+
+            cache_key = item.get("instrument_token") or alt_key
+            with _quote_cache_lock:
+                _quote_cache[cache_key] = (fetched_at, quote_data)
+                if alt_key != cache_key:
+                    _quote_cache[alt_key] = (fetched_at, quote_data)
 
             for sym in matched_syms:
                 quotes[sym] = dict(quote_data, symbol=sym)

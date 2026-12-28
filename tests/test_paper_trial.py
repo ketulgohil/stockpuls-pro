@@ -229,7 +229,15 @@ def test_trial_entry_and_paper_auto_buy_share_sizing_inputs(tmp_path, monkeypatc
     assert trial.candidates[0]["proposed_quantity"] == expected
 
 
-def test_portfolio_breach_blocks_new_automated_entry(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "breach",
+    [
+        "max_capital_utilization_exceeded",
+        "instrument_exposure_exceeded:TEST",
+        "max_total_drawdown_exceeded",
+    ],
+)
+def test_portfolio_breach_blocks_new_automated_entry(tmp_path, monkeypatch, breach):
     now = datetime.now(IST)
     broker = Quotes()
     broker.quote("TEST", now, 100.0)
@@ -251,13 +259,13 @@ def test_portfolio_breach_blocks_new_automated_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(
         paper_trial,
         "compute_portfolio_risk_summary",
-        lambda **kwargs: {"limit_breaches": ["max_capital_utilization_exceeded"]},
+        lambda **kwargs: {"limit_breaches": [breach]},
     )
 
     desk._scan_entries(desk.tape, now)
 
     assert desk.positions == []
-    assert desk.candidates[0]["rejection_reason"] == "portfolio_limits:max_capital_utilization_exceeded"
+    assert desk.candidates[0]["rejection_reason"] == f"portfolio_limits:{breach}"
 
 
 def test_portfolio_breach_does_not_block_existing_session_exit(tmp_path, monkeypatch):

@@ -32,6 +32,7 @@ def test_portfolio_breach_blocks_entry_with_machine_readable_reason(breach):
     assert result["passed"] is False
     assert result["checks"]["portfolio_limits"]["passed"] is False
     assert "portfolio_limits" in result["failed_checks"]
+    assert f"portfolio_limits:{breach}" in result["failed_checks"]
     assert breach in result["rejection_reason"]
 
 

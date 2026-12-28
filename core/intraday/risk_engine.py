@@ -253,6 +253,8 @@ def validate_risk_checks(
     )
 
     failed = [name for name, res in checks.items() if not res["passed"]]
+    if validated_breaches:
+        failed.extend(f"portfolio_limits:{code}" for code in validated_breaches)
     passed = len(failed) == 0
     if validated_breaches and "portfolio_limits" in failed:
         rejection_reason = "portfolio_limits:" + ",".join(validated_breaches)

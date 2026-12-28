@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 load_dotenv()  # Load .env BEFORE other modules that read env vars (e.g. upstox_engine)
 
 import logging
+import os
 import sys
 
 class JSONFormatter(logging.Formatter):
@@ -180,6 +181,7 @@ _WORKER_TASK_NAMES = (
     "paper_telegram_task",
     "strategy_lab_inbox_task",
     "strategy_lab_telegram_task",
+    "alerts_monitor_task",
 )
 
 
@@ -195,6 +197,7 @@ async def _start_background_workers():
     app.state.strategy_lab_inbox_task = asyncio.create_task(inbox_watcher_loop())
     from core.strategy_lab.telegram_inbox import telegram_inbox_loop
     app.state.strategy_lab_telegram_task = asyncio.create_task(telegram_inbox_loop())
+    app.state.alerts_monitor_task = asyncio.create_task(alerts.alert_monitor_loop())
     if upstox_engine.client.is_authenticated:
         upstox_engine.start()
         print(f"📡 Upstox live engine started ({len(upstox_engine.symbols)} symbols)")

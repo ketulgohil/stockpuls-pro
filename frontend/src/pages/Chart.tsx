@@ -1514,6 +1514,12 @@ export function Chart() {
     setWorkspace(previous => ({ ...previous, range: bars }));
   };
 
+  const resetChartPosition = React.useCallback(() => {
+    chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+    chartRef.current?.timeScale().fitContent();
+    setPriceMenu(null);
+  }, []);
+
   const fitChart = React.useCallback(() => {
     chartRef.current?.timeScale().fitContent();
     setWorkspace(previous => previous.range === 0 ? previous : { ...previous, range: 0 });
@@ -2764,7 +2770,7 @@ export function Chart() {
           onToggleMarkers={() => setWorkspace(previous => ({ ...previous, eventMarkers: !previous.eventMarkers }))}
           onSelect={id => setEventPanel({ scope, id })}
           onBack={() => setEventPanel({ scope, id: null })} onClose={closeEvents} />}
-        {priceMenu && !replaying && <ChartPriceMenu position={priceMenu} onCreateAlert={openPriceAlert} onDismiss={dismissPriceMenu} onTab={tabFromPriceMenu} theme={chartTheme} />}
+        {priceMenu && !replaying && <ChartPriceMenu position={priceMenu} onCreateAlert={openPriceAlert} onResetChart={resetChartPosition} onDismiss={dismissPriceMenu} onTab={tabFromPriceMenu} theme={chartTheme} />}
 
         <p className={activeTool ? 'absolute bottom-12 left-3 z-20 bg-card border p-1' : 'sr-only'} aria-live="polite" aria-atomic="true">
           {activeTool && (activeTool === 'trend' ? draft.length ? 'Select the second point' : 'Select the first point' : activeTool === 'alert' ? 'Select a price on the chart' : activeTool === 'measure' ? ['Select entry', 'Select target', 'Select stop'][draft.length] : `Select point ${draft.length + 1} of ${DRAWING_POINTS[activeTool]}`)}

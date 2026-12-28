@@ -45,7 +45,7 @@ export function PositionsTable() {
     ...storedPositions.map(position => position.symbol),
     ...openAutoPositions.map(position => position.symbol),
   ]));
-  const quotes = useLiveQuotes(allSymbols);
+  const quotes = useLiveQuotes(allSymbols, true);
 
   const manualPositions: CombinedPosition[] = storedPositions.map(position => {
     const quote = quotes.data?.[position.symbol.toUpperCase()];

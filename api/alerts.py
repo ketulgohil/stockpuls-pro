@@ -425,7 +425,7 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
             rule = telegram_rules.get(fired["id"])
             if rule:
                 message = (
-                    f"<b>🚨 StockPulse Alert</b>\n"
+                    f"🚨 StockPulse Alert\n"
                     f"{rule.get('symbol')} · {rule.get('type')}\n"
                     f"{fired['message']}\n"
                     f"{fired['rung_at']}"
@@ -439,3 +439,14 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
         return {"rang": rang, "checked_at": checked_at}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def alert_monitor_loop(interval_seconds: int = 15):
+    """Continuously evaluate alert rules on the backend even without an open chart tab."""
+    import asyncio
+    while True:
+        try:
+            await asyncio.to_thread(check_alerts, True)
+        except Exception:
+            pass
+        await asyncio.sleep(interval_seconds)

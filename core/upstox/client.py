@@ -302,6 +302,8 @@ class UpstoxClient:
 
             buy_depth = depth.get("buy", [])
             sell_depth = depth.get("sell", [])
+            best_bid = float(buy_depth[0].get("price", 0.0) or 0.0) if buy_depth else 0.0
+            best_ask = float(sell_depth[0].get("price", 0.0) or 0.0) if sell_depth else 0.0
             tot_buy = float(item.get("total_buy_quantity", sum(b.get("quantity", 0) for b in buy_depth)) or 0.0)
             tot_sell = float(item.get("total_sell_quantity", sum(s.get("quantity", 0) for s in sell_depth)) or 0.0)
 
@@ -309,6 +311,8 @@ class UpstoxClient:
                 "symbol": sym_part,
                 "instrument_key": item.get("instrument_token", raw_key),
                 "last_price": last_price,
+                "bid": best_bid if best_bid > 0 else None,
+                "ask": best_ask if best_ask > 0 else None,
                 "vwap": vwap,
                 "open": float(ohlc.get("open", 0.0) or 0.0),
                 "high": float(ohlc.get("high", 0.0) or 0.0),

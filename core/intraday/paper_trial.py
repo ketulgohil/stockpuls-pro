@@ -384,6 +384,8 @@ class PaperTrialDesk(PaperTradingDesk):
             "correlation_returns": self.correlation_returns,
         }, indent=2))
         temp.replace(path)
+        self.equity_high_water_mark_persisted = True
+        self.equity_high_water_mark_legacy_initialized = False
 
     def register_validation_artifact(
         self,

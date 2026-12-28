@@ -416,7 +416,20 @@ async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Dep
     return {"status": "success", "data": {"equity": equity}}
 
 
-# Reuse existing portfolio endpoint
+def _risk_hwm_metadata(desk):
+    """Expose persisted HWM state without trusting caller-supplied inputs."""
+    hwm_at = getattr(desk, "equity_high_water_mark_at", None)
+    legacy_initialized = bool(
+        getattr(desk, "equity_high_water_mark_legacy_initialized", False)
+    )
+    persisted = bool(getattr(desk, "equity_high_water_mark_persisted", False))
+    if not legacy_initialized and getattr(desk, "equity_high_water_mark", None) is not None:
+        # Both HWM fields identify persisted desk state even if the scalar
+        # metadata was replaced independently.
+        persisted = persisted or hwm_at is not None
+    return hwm_at, persisted, legacy_initialized
+
+
 @router.get("/risk-summary")
 async def get_portfolio_risk_summary(
     account_id: str = Query("auto_trial"),
@@ -427,7 +440,7 @@ async def get_portfolio_risk_summary(
 
     if account_id == "auto_trial":
         inputs = _risk_inputs(trial_desk, upstox_engine)
-        hwm_at = getattr(trial_desk, "equity_high_water_mark_at", None)
+        hwm_at, hwm_persisted, hwm_legacy_initialized = _risk_hwm_metadata(trial_desk)
         return compute_portfolio_risk_summary(
             account_id="auto_trial",
             cash=trial_desk.cash,
@@ -436,8 +449,8 @@ async def get_portfolio_risk_summary(
             risk_config=trial_desk.risk_config,
             sector_map=inputs["sector_map"],
             high_water_equity=trial_desk.equity_high_water_mark,
-            high_water_equity_persisted=getattr(trial_desk, "equity_high_water_mark_persisted", hwm_at is not None),
-            high_water_equity_legacy_initialized=getattr(trial_desk, "equity_high_water_mark_legacy_initialized", hwm_at is None),
+            high_water_equity_persisted=hwm_persisted,
+            high_water_equity_legacy_initialized=hwm_legacy_initialized,
             equity_high_water_mark_at=hwm_at,
             as_of=inputs["as_of"],
             mark_freshness_seconds=inputs["mark_freshness_seconds"],
@@ -446,7 +459,7 @@ async def get_portfolio_risk_summary(
         )
     if account_id == "manual_desk":
         inputs = _risk_inputs(paper_desk, upstox_engine)
-        hwm_at = getattr(paper_desk, "equity_high_water_mark_at", None)
+        hwm_at, hwm_persisted, hwm_legacy_initialized = _risk_hwm_metadata(paper_desk)
         return compute_portfolio_risk_summary(
             account_id="manual_desk",
             cash=paper_desk.cash,
@@ -455,8 +468,8 @@ async def get_portfolio_risk_summary(
             risk_config={},
             sector_map=inputs["sector_map"],
             high_water_equity=paper_desk.equity_high_water_mark,
-            high_water_equity_persisted=getattr(paper_desk, "equity_high_water_mark_persisted", hwm_at is not None),
-            high_water_equity_legacy_initialized=getattr(paper_desk, "equity_high_water_mark_legacy_initialized", hwm_at is None),
+            high_water_equity_persisted=hwm_persisted,
+            high_water_equity_legacy_initialized=hwm_legacy_initialized,
             equity_high_water_mark_at=hwm_at,
             as_of=inputs["as_of"],
             mark_freshness_seconds=inputs["mark_freshness_seconds"],

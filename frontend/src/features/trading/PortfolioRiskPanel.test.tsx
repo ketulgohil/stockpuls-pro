@@ -75,4 +75,91 @@ describe('PortfolioRiskPanel', () => {
     renderPanel();
     expect(await screen.findByRole('button', { name: 'Connect API key' })).toBeInTheDocument();
   });
+
+  it('shows data quality, sector, correlation, HWM, and breach status separately', async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      account_id: 'auto_trial',
+      as_of: '2026-12-25T10:00:00Z',
+      free_cash: 40000,
+      total_equity: 50000,
+      gross_exposure: 10000,
+      net_exposure: 10000,
+      utilization_pct: 20,
+      open_positions_count: 1,
+      planned_stop_risk: 500,
+      high_water_equity: 55000,
+      drawdown_amount: 5000,
+      drawdown_pct: 9.09,
+      instrument_exposure: { RELIANCE: 10000 },
+      sector_exposure: { Energy: 10000, UNKNOWN: 0 },
+      missing_marks: ['TCS'],
+      stale_marks: ['RELIANCE'],
+      missing_stops: [],
+      unknown_sector_symbols: ['TCS'],
+      mark_data_quality: {
+        status: 'unavailable',
+        stale_symbols: ['RELIANCE'],
+        missing_timestamp_symbols: ['TCS'],
+      },
+      sector_data_quality: { status: 'unavailable', unknown_symbols: ['TCS'] },
+      correlation: {
+        status: 'available',
+        observation_count: 24,
+        pairs: [{ symbols: ['RELIANCE', 'TCS'], correlation: 0.84, observation_count: 24 }],
+      },
+      portfolio_data_quality: { status: 'degraded', reasons: ['marks_unavailable', 'sectors_unavailable'] },
+      limits: {
+        max_capital_utilization_pct: 80,
+        max_exposure_per_instrument_pct: 15,
+        max_total_drawdown_pct: 10,
+      },
+      limit_breaches: ['max_total_drawdown_exceeded'],
+    } as never);
+
+    renderPanel();
+
+    expect(await screen.findByText('High-water mark')).toBeInTheDocument();
+    expect(screen.getByText(/₹55,000/)).toBeInTheDocument();
+    expect(screen.getByText(/stale marks/i)).toBeInTheDocument();
+    expect(screen.getByText('Stale marks: RELIANCE')).toBeInTheDocument();
+    expect(screen.getByText(/unknown sector/i)).toBeInTheDocument();
+    expect(screen.getByText(/Energy/i)).toBeInTheDocument();
+    expect(screen.getByText(/0\.84/)).toBeInTheDocument();
+    expect(screen.getByText(/24 observations/i)).toBeInTheDocument();
+    expect(screen.getByText(/max total drawdown exceeded/i)).toBeInTheDocument();
+    expect(screen.getByText(/data quality degraded/i)).toBeInTheDocument();
+  });
+
+  it('states when correlation is unavailable instead of fabricating a value', async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      account_id: 'auto_trial',
+      free_cash: 1000,
+      total_equity: 1000,
+      gross_exposure: 0,
+      net_exposure: 0,
+      utilization_pct: 0,
+      open_positions_count: 0,
+      planned_stop_risk: 0,
+      high_water_equity: 1000,
+      drawdown_amount: 0,
+      drawdown_pct: 0,
+      instrument_exposure: {},
+      sector_exposure: {},
+      missing_marks: [],
+      stale_marks: [],
+      missing_stops: [],
+      unknown_sector_symbols: [],
+      mark_data_quality: { status: 'available', stale_symbols: [], missing_timestamp_symbols: [] },
+      sector_data_quality: { status: 'available', unknown_symbols: [] },
+      correlation: { status: 'unavailable', reason: 'insufficient_observations', observation_count: 2, pairs: [] },
+      portfolio_data_quality: { status: 'available', reasons: [] },
+      limits: { max_capital_utilization_pct: 80, max_exposure_per_instrument_pct: 15, max_total_drawdown_pct: 10 },
+      limit_breaches: [],
+    } as never);
+
+    renderPanel();
+
+    expect(await screen.findByText(/correlation unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/insufficient observations/i)).toBeInTheDocument();
+  });
 });

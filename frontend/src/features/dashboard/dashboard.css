@@ -46,7 +46,7 @@
   color: var(--color-primary);
 }
 
-.dash-hero p, .dash-heading p, .dash-paper-metrics :is(dt, span), .dash-small-metrics dt,
+.dash-hero p, .dash-heading p, .dash-paper-metrics > div > :is(dt, span), .dash-small-metrics dt,
 .dash-events :is(p, time), .dash-alerts span, .dash-empty, .dash-message {
   color: var(--color-muted-foreground);
   font-size: 0.79rem;

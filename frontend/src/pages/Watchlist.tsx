@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Bookmark, RefreshCw } from 'lucide-react';
 import { api, ApiError } from '@/api/client';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
+import { LivePrice } from '@/components/ui/LivePrice';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -311,7 +312,7 @@ export function Watchlist() {
                       const chg = quote?.changePercent;
                       return <tr key={row.symbol}>
                         <td className="px-3 py-2"><strong>{formatStockSymbol(row.symbol)}</strong><p>{row.name}</p></td>
-                        <td className="px-3 py-2 tabular-nums">{formatQuotePrice(quote?.price)}</td>
+                        <td className="px-3 py-2 tabular-nums"><LivePrice value={quote?.price} /></td>
                         <td className={`px-3 py-2 tabular-nums font-medium ${chg !== undefined ? (chg >= 0 ? 'text-bullish' : 'text-bearish') : ''}`}>{formatQuoteChange(chg)}</td>
                         <td className="px-3 py-2">
                           {setupInfo && setupInfo.indicators.length > 0 ? (

@@ -3,6 +3,7 @@ import { ArrowRight, ArrowUpRight, BarChart3, Bell, Layers3, Wallet, Zap } from 
 import { Link } from 'react-router-dom';
 import { api, ApiError } from '@/api/client';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
+import { LivePrice } from '@/components/ui/LivePrice';
 import { useLivePortfolio } from '@/api/livePortfolio';
 import { sentinelQueries } from '@/api/sentinel';
 import { Badge } from '@/components/ui/badge';
@@ -73,9 +74,9 @@ function PaperAutoSection() {
       </p>}
     {data && <>
       <dl className="dash-paper-metrics">
-        <div><dt>Paper equity</dt><dd>{formatQuotePrice(equity)}</dd><span>{formatQuotePrice(data.cash)} available cash</span></div>
+        <div><dt>Paper equity</dt><dd><LivePrice value={equity} /></dd><span>{formatQuotePrice(data.cash)} available cash</span></div>
         <div><dt>Realized gross P&amp;L</dt><dd className={pnlColor(data.realized_pnl)}>{pnl(data.realized_pnl)}</dd><span>{closed} closed {closed === 1 ? 'trade' : 'trades'}</span></div>
-        <div><dt>Open gross P&amp;L</dt><dd className={pnlColor(openPnl)}>{pnl(openPnl)}</dd><span>{positions.length} open {positions.length === 1 ? 'position' : 'positions'}</span></div>
+        <div><dt>Open gross P&amp;L</dt><dd className={pnlColor(openPnl)}><LivePrice value={openPnl} format={v => pnl(v ?? 0)} /></dd><span>{positions.length} open {positions.length === 1 ? 'position' : 'positions'}</span></div>
         <div><dt>Last scan</dt><dd className="dash-scan-time">{lastScan ? <time dateTime={lastScan}>{formatTrialTime(lastScan)} IST</time> : '—'}</dd><span>{paperModes === undefined ? 'Strategy modes unavailable' : `${paperModes} of ${data.strategies?.length} in paper execution`}</span></div>
       </dl>
       <div className="dash-paper-detail">
@@ -87,7 +88,7 @@ function PaperAutoSection() {
               <tbody>{livePositions.map(position => <tr key={position.id}>
                 <th scope="row"><Link to={`/chart?symbol=${encodeURIComponent(position.symbol)}`}>{formatStockSymbol(position.symbol)}</Link></th>
                 <td>{position.quantity}</td><td>{formatQuotePrice(position.entry_price)}</td>
-                <td>{formatQuotePrice(position.mark)}</td><td className={pnlColor(position.unrealizedPnl)}>{pnl(position.unrealizedPnl)}</td>
+                <td><LivePrice value={position.mark} /></td><td className={pnlColor(position.unrealizedPnl)}><LivePrice value={position.unrealizedPnl} format={v => pnl(v ?? 0)} /></td>
               </tr>)}</tbody>
             </table>
           </div> : <p className="dash-empty">No open paper positions.</p>}

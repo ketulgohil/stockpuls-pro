@@ -73,6 +73,7 @@ import {
 } from '@/features/chart/workspace';
 import { api, ApiError } from '@/api/client';
 import { formatQuotePrice, formatQuoteChange, useLiveQuotes } from '@/api/liveQuotes';
+import { LivePrice } from '@/components/ui/LivePrice';
 import { useMemo, useRef } from 'react';
 
 interface CrosshairInfo {
@@ -1702,7 +1703,7 @@ export function Chart() {
           </div>
           <span className="text-xs text-muted-foreground">{exchange}</span>
           <div className="chart-quote">
-            <strong>{replaying ? 'Replay' : formatQuotePrice(quote?.price)}</strong>
+            <strong>{replaying ? 'Replay' : <LivePrice value={quote?.price} />}</strong>
             {!replaying && <span className={cn('whitespace-nowrap', quote && (quote.changePercent >= 0 ? 'text-bullish' : 'text-bearish'))}>
               {formatQuoteChange(quote?.changePercent)}
             </span>}

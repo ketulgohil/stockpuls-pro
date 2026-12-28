@@ -2,6 +2,7 @@ import { formatStockSymbol } from '@/lib/stockSymbol';
 import { PositionStateBadge, TradeModeBadge } from '@/features/trading/tradeLabels';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
+import { LivePrice } from '@/components/ui/LivePrice';
 import { paperAutoTrialOptions } from '@/features/trading/paperAutoTrial';
 import { ApiError } from '@/api/client';
 
@@ -214,7 +215,7 @@ export function PositionsTable() {
                       {formatQuotePrice(pos.entryPrice)}
                     </td>
                     <td className="px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap font-semibold text-foreground">
-                      {formatQuotePrice(pos.currentPrice)}
+                      <LivePrice value={pos.currentPrice} />
                     </td>
                     <td className="px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap text-bearish/90">
                       {pos.stopLoss != null ? formatQuotePrice(pos.stopLoss) : '—'}
@@ -226,10 +227,10 @@ export function PositionsTable() {
                       <PositionStateBadge status="OPEN" />
                     </td>
                     <td className={cn('px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap font-medium', pos.unrealizedPnl >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      {formatResearchPriceChange(pos.unrealizedPnl)}
+                      <LivePrice value={pos.unrealizedPnl} format={v => formatResearchPriceChange(v ?? 0)} />
                     </td>
                     <td className={cn('px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap', pos.dayChange >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      {formatResearchPriceChange(pos.dayChange)}
+                      <LivePrice value={pos.dayChange} format={v => formatResearchPriceChange(v ?? 0)} />
                     </td>
                     <td className={cn('px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap', pos.dayChangePct >= 0 ? 'text-bullish' : 'text-bearish')}>
                       {formatQuoteChange(pos.dayChangePct)}

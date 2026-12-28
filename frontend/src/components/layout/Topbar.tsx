@@ -4,7 +4,7 @@ import { ApiError } from '@/api/client';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { formatTrialTime, paperAutoTrialOptions, paperTradeActivity } from '@/features/trading/paperAutoTrial';
 import { formatStockSymbol } from '@/lib/stockSymbol';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Menu,
   Search,
@@ -56,10 +56,12 @@ function MarketIndexTicker({ indices }: { indices: MarketIndex[] }) {
         const isPositive = idx.isPositive ?? (changePct >= 0);
         
         return (
-          <div
+          <Link
             key={idx.symbol}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 whitespace-nowrap"
-            title={`${idx.name}: ${idx.price} (${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}%)`}
+            to={`/chart?symbol=${encodeURIComponent(idx.symbol)}`}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-muted/40 border border-border/50 text-xs font-mono shrink-0 whitespace-nowrap transition-colors hover:bg-muted/80 hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            title={`Open ${idx.name} live chart — ${idx.price} (${changePct >= 0 ? '+' : ''}${changePct.toFixed(2)}%)`}
+            aria-label={`Open ${idx.name} live chart`}
           >
             <span className="font-sans font-medium text-muted-foreground">{idx.name}</span>
             <span className="font-semibold text-foreground">{idx.price.toLocaleString()}</span>
@@ -72,7 +74,7 @@ function MarketIndexTicker({ indices }: { indices: MarketIndex[] }) {
               {isPositive ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
               {changePct >= 0 ? '+' : ''}{changePct.toFixed(2)}%
             </span>
-          </div>
+          </Link>
         );
       })}
     </div>

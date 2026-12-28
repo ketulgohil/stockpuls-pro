@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlaskConical, Inbox, Link2, RefreshCw, Upload } from 'lucide-react';
-import { api, ApiError, request } from '@/api/client';
+import { api, ApiError, request, setSessionToken } from '@/api/client';
+import { notifyAuthTokenChanged } from '@/components/layout/GlobalApiKeyButton';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -167,6 +168,7 @@ function ImportForm({ upload, pending, submit }: {
 
 export default function StrategyLab() {
   const key = useRef('');
+  const skipNextAuthReload = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const [history, setHistory] = useState<Source[] | null>(null);
   const [locked, setLocked] = useState(false);
@@ -201,11 +203,28 @@ export default function StrategyLab() {
     const controller = new AbortController();
     lifetime.current = controller;
     const { signal } = controller;
-    api.get<Source[]>(sources, { signal }).then(
-      rows => { if (!signal.aborted) setHistory(rows); },
-      reason => { if (!signal.aborted) handleError(reason); },
-    ).finally(() => { if (!signal.aborted) setPending(''); });
+    const load = () => {
+      api.get<Source[]>(sources, { signal }).then(
+        rows => {
+          if (signal.aborted) return;
+          setHistory(rows);
+          setLocked(false);
+          setError('');
+        },
+        reason => { if (!signal.aborted) handleError(reason); },
+      ).finally(() => { if (!signal.aborted) setPending(''); });
+    };
+    load();
+    const onAuthChanged = () => {
+      if (skipNextAuthReload.current) {
+        skipNextAuthReload.current = false;
+        return;
+      }
+      if (!signal.aborted) load();
+    };
+    window.addEventListener('stockpulse-auth-changed', onAuthChanged);
     return () => {
+      window.removeEventListener('stockpulse-auth-changed', onAuthChanged);
       key.current = '';
       controller.abort();
     };
@@ -344,12 +363,21 @@ export default function StrategyLab() {
             void run('Checking key…', async () => {
               key.current = credential;
               await refresh();
+              try {
+                localStorage.setItem('auth_token', credential);
+              } catch {
+                // Ignore storage access errors
+              }
+              setSessionToken(credential);
+              key.current = '';
+              skipNextAuthReload.current = true;
+              notifyAuthTokenChanged();
               setLocked(false);
             });
           }}>
             <Input name="key" label="StockPulse API key" type="password" autoComplete="off"
               required pattern=".*\S.*" disabled={!!pending}
-              helperText="This key is used only while Strategy Lab is open. It won’t be saved in this browser." />
+              helperText="A verified key is remembered in this browser and shared across all sections." />
             <Button type="submit" disabled={!!pending}>Connect Strategy Lab</Button>
             {pending && <p role="status">{pending}</p>}
             {error && <p role="alert">{error}</p>}

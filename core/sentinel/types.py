@@ -70,5 +70,5 @@ class SentinelConfig(BaseModel):
     scan_interval_seconds: int = 30
     volume_threshold_multiplier: float = 2.5
     tracked_symbols: List[str] = Field(default_factory=list)
-    telegram_alerts_enabled: bool = True
+    telegram_alerts_enabled: bool = False
     audio_chime_enabled: bool = True

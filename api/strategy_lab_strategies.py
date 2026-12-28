@@ -385,6 +385,8 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
         min_coverage_ratio=0.80,
         holidays=holidays,
         calendar_revision=calendar_revision,
+        range_start=from_date,
+        range_end=to_date,
         dataset_ref=dataset_ref,
     )
     out_of_sample_bt = _call(
@@ -404,6 +406,8 @@ async def run_trusted_validation(version_id: str, request: Request, payload: dic
         min_coverage_ratio=0.80,
         holidays=holidays,
         calendar_revision=calendar_revision,
+        range_start=from_date,
+        range_end=to_date,
         dataset_ref=dataset_ref,
     )
     artifact = _call(

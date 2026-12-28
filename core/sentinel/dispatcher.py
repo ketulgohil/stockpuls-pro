@@ -68,6 +68,7 @@ class SentinelDispatcher:
         self.digest_file = digest_file
         self.cooldown_tracker: Dict[str, float] = {}  # key: "symbol:category" -> timestamp
         self.cooldown_seconds = 900  # 15 minutes default cooldown
+        self.telegram_alerts_enabled: bool = False
         self.ws_subscribers: list = []
 
     def register_ws(self, ws):
@@ -138,6 +139,8 @@ class SentinelDispatcher:
             self.unregister_ws(dead)
 
     def send_telegram(self, alert: SentinelAlert):
+        if not self.telegram_alerts_enabled:
+            return
         config_path = "data/telegram_config.json"
         bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
         chat_id = os.environ.get("TELEGRAM_CHAT_ID")

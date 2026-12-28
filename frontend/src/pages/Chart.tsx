@@ -420,7 +420,7 @@ export function Chart() {
       upper: rule.upper, period: rule.period ?? 14, slow_period: rule.slow ?? 21,
       expires: rule.expires || undefined, session_only: rule.sessionOnly ?? true,
       rearm: rule.rearm ?? false, browser_notifications: rule.browser ?? false,
-      telegram_delivery: rule.telegram ?? false,
+      telegram_delivery: rule.telegram ?? true,
     }),
     onSuccess: ({ rule }) => {
       queryClient.setQueryData<{ rules: AlertRule[] }>(['chart-alert-rules'], prior => ({
@@ -2387,7 +2387,7 @@ export function Chart() {
                   </label>
                 )}
                 <label className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
-                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.telegram ?? false} onChange={event => setAlertDraft({ ...alertDraft, telegram: event.target.checked })} />
+                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.telegram ?? true} onChange={event => setAlertDraft({ ...alertDraft, telegram: event.target.checked })} />
                   Telegram
                 </label>
               </div>

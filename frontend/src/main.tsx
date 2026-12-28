@@ -8,7 +8,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import App from './App';
 import './styles/globals.css';
-import { getEnv } from '@/api/client';
+import { getEnv, setSessionToken } from '@/api/client';
+
+// Hydrate shared StockPulse API key before the first query fires
+if (typeof window !== 'undefined') {
+  try {
+    const savedToken = localStorage.getItem('auth_token')?.trim();
+    if (savedToken) setSessionToken(savedToken);
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 // Validate environment variables on startup
 const env = getEnv();

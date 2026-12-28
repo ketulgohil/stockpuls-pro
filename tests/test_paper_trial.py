@@ -68,6 +68,14 @@ def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch)
     assert restored.review()["realized_pnl"] == 150
 
 
+def test_manual_and_automated_trial_high_water_marks_are_isolated(tmp_path):
+    trial = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    manual = paper_trial.PaperTrialDesk(tmp_path / "manual.json")
+    trial.sync_authoritative_account_state(60_000.0, current_equity=60_000.0)
+    assert manual.equity_high_water_mark == 50_000.0
+    assert trial.equity_high_water_mark == 60_000.0
+
+
 def test_trial_review_exposes_shadow_daily_discovery(tmp_path):
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     session = date(2026, 12, 4)

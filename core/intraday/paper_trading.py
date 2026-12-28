@@ -30,6 +30,9 @@ class PaperTradingDesk:
         self.positions: List[dict] = []
         self.reset_generation: int = 0
         self.last_reset_key: Optional[str] = None
+        self.equity_high_water_mark = float(initial_capital)
+        self.equity_high_water_mark_at: Optional[str] = None
+        self._hwm_needs_persist = True
         # Auto-trade configuration
         self.auto_trade_enabled = False
         self.auto_trade_config = {
@@ -39,6 +42,8 @@ class PaperTradingDesk:
             "position_size_pct": 0.15,
         }
         self._load_state()
+        if self._hwm_needs_persist:
+            self._save_state()
 
     def _load_state(self):
         if os.path.exists(self.storage_file):
@@ -48,6 +53,32 @@ class PaperTradingDesk:
                     self.initial_capital = data.get("initial_capital", self.initial_capital)
                     self.cash = data.get("cash", self.cash)
                     self.positions = data.get("positions", [])
+                    saved_hwm = data.get("equity_high_water_mark")
+                    try:
+                        saved_hwm_valid = saved_hwm is not None and math.isfinite(float(saved_hwm))
+                    except (TypeError, ValueError):
+                        saved_hwm_valid = False
+                    if saved_hwm_valid:
+                        self.equity_high_water_mark = max(
+                            float(saved_hwm), float(self.initial_capital)
+                        )
+                        self.equity_high_water_mark_at = data.get("equity_high_water_mark_at")
+                        if not self.equity_high_water_mark_at:
+                            self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
+                            self._hwm_needs_persist = True
+                        else:
+                            self._hwm_needs_persist = False
+                    else:
+                        current_equity = self._snapshot_equity()
+                        self.equity_high_water_mark = max(
+                            self.equity_high_water_mark,
+                            float(self.initial_capital),
+                            current_equity,
+                        )
+                        self.equity_high_water_mark_at = (
+                            data.get("equity_high_water_mark_at")
+                            or datetime.now(timezone.utc).isoformat()
+                        )
                     self.reset_generation = int(data.get("reset_generation", 0) or 0)
                     self.last_reset_key = data.get("last_reset_key")
                     self.auto_trade_enabled = bool(data.get("auto_trade_enabled", self.auto_trade_enabled))
@@ -66,6 +97,8 @@ class PaperTradingDesk:
                 "positions": self.positions,
                 "reset_generation": self.reset_generation,
                 "last_reset_key": self.last_reset_key,
+                "equity_high_water_mark": self.equity_high_water_mark,
+                "equity_high_water_mark_at": self.equity_high_water_mark_at,
                 "auto_trade_enabled": self.auto_trade_enabled,
                 "auto_trade_config": self.auto_trade_config,
                 "updated_at": datetime.now().isoformat()
@@ -134,12 +167,40 @@ class PaperTradingDesk:
         self,
         cash: float,
         initial_capital: Optional[float] = None,
+        *,
+        current_equity: Optional[float] = None,
     ) -> None:
         """Refresh this JSON snapshot from the authoritative account record."""
         self.cash = float(cash)
         if initial_capital is not None:
             self.initial_capital = float(initial_capital)
+        equity = float(current_equity) if current_equity is not None else float(self.initial_capital)
+        if not math.isfinite(equity):
+            raise ValueError("current_equity must be finite")
+        if current_equity is not None or initial_capital is not None:
+            self.equity_high_water_mark = max(
+                float(self.equity_high_water_mark),
+                equity,
+                float(self.initial_capital),
+            )
+            self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
+            self._hwm_needs_persist = False
         self._save_state()
+
+    def _snapshot_equity(self) -> float:
+        """Return the best numeric equity snapshot available in persisted state."""
+        value = float(self.cash)
+        for position in self.positions:
+            if str(position.get("status") or "OPEN").upper() != "OPEN":
+                continue
+            price = position.get("current_price")
+            if price is None:
+                price = position.get("entry_price")
+            try:
+                value += float(price) * float(position.get("quantity") or 0.0)
+            except (TypeError, ValueError):
+                continue
+        return value
 
     def archive_and_reset(
         self,

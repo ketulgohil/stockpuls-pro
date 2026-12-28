@@ -343,3 +343,32 @@ def test_risk_summary_endpoint_isolates_accounts(monkeypatch):
     assert r_trial.status_code == 200 and r_trial.json()["free_cash"] == 40_000.0
     assert r_manual.status_code == 200 and r_manual.json()["free_cash"] == 90_000.0
     assert r_bad.status_code == 400
+
+
+def test_risk_summary_endpoint_forwards_authoritative_inputs(monkeypatch):
+    import api.paper_trading as pt_api
+
+    captured = {}
+
+    def fake_summary(**kwargs):
+        captured.update(kwargs)
+        return {"account_id": kwargs["account_id"]}
+
+    monkeypatch.setattr("core.intraday.portfolio_risk.compute_portfolio_risk_summary", fake_summary)
+    monkeypatch.setattr(pt_api.trial_desk, "equity_high_water_mark", 55_000.0)
+    monkeypatch.setattr(pt_api.trial_desk, "equity_high_water_mark_at", "2026-12-25T10:00:00+00:00")
+    monkeypatch.setattr(pt_api.trial_desk, "correlation_returns", {"RELIANCE": [1, 2], "TCS": [2, 3]}, raising=False)
+    monkeypatch.setattr(pt_api.upstox_engine, "get_latest_quotes", lambda: {
+        "RELIANCE": {"last_price": 101.0, "last_trade_time": "2026-12-25T10:00:00+00:00"},
+    })
+
+    app = FastAPI()
+    app.include_router(pt_api.router)
+    app.dependency_overrides[pt_api.verify_api_key] = lambda: True
+    response = TestClient(app).get("/api/paper/risk-summary?account_id=auto_trial")
+
+    assert response.status_code == 200
+    assert captured["high_water_equity"] == 55_000.0
+    assert captured["sector_map"]
+    assert captured["correlation_returns"] == {"RELIANCE": [1, 2], "TCS": [2, 3]}
+    assert captured["mark_freshness_seconds"] > 0

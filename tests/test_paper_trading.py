@@ -68,6 +68,19 @@ def test_paper_trade_lifecycle():
     assert summary_closed["realized_pnl"] == 11000.0  # (2610 - 2500) * 100
     assert summary_closed["cash"] == 1011000.0
 
+def test_equity_high_water_mark_initializes_persists_and_is_monotonic(tmp_path):
+    path = tmp_path / "hwm.json"
+    desk = PaperTradingDesk(initial_capital=1000.0, storage_file=str(path))
+    assert desk.equity_high_water_mark == 1000.0
+    desk.sync_authoritative_account_state(1200.0, current_equity=1200.0)
+    assert desk.equity_high_water_mark == 1200.0
+
+    restored = PaperTradingDesk(initial_capital=1.0, storage_file=str(path))
+    assert restored.equity_high_water_mark == 1200.0
+    restored.sync_authoritative_account_state(900.0, current_equity=900.0)
+    assert restored.equity_high_water_mark == 1200.0
+    assert restored.equity_high_water_mark_at
+
 def test_stop_loss_trigger():
     desk = PaperTradingDesk(initial_capital=500000.0, storage_file=TEST_STORAGE)
     pos = desk.execute_buy(

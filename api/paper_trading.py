@@ -30,6 +30,47 @@ router = APIRouter(prefix="/api/paper", tags=["paper-trading"])
 repo = PaperTradingRepo()
 
 
+def _risk_inputs(desk, engine=None):
+    """Build server-owned, read-only inputs for the portfolio risk calculator."""
+    from core.data_fetcher import SECTOR_MAP
+
+    sector_map = {
+        str(symbol).upper().removesuffix(".NS"): sector
+        for symbol, sector in SECTOR_MAP.items()
+        if sector
+    }
+    quotes = engine.get_latest_quotes() if engine is not None else {}
+    quotes = quotes or {}
+    positions = []
+    latest_mark_time = None
+    for position in desk.positions:
+        snapshot = dict(position)
+        symbol = str(snapshot.get("symbol") or "").upper().removesuffix(".NS")
+        quote = quotes.get(symbol) or quotes.get(f"{symbol}.NS") or {}
+        if isinstance(quote, dict):
+            if quote.get("last_price") is not None:
+                snapshot["current_price"] = quote["last_price"]
+            mark_time = (
+                quote.get("last_trade_time")
+                or quote.get("provider_timestamp")
+                or quote.get("timestamp")
+            )
+            if mark_time:
+                snapshot["mark_timestamp"] = mark_time
+                latest_mark_time = max(
+                    latest_mark_time or mark_time,
+                    mark_time,
+                )
+        positions.append(snapshot)
+    return {
+        "positions": positions,
+        "sector_map": sector_map,
+        "correlation_returns": getattr(desk, "correlation_returns", None),
+        "mark_freshness_seconds": 90.0,
+        "as_of": latest_mark_time or getattr(desk, "last_scan", None),
+    }
+
+
 class CapitalRequest(BaseModel):
     amount: float = Field(..., gt=0)
     note: Optional[str] = ""
@@ -344,21 +385,32 @@ async def get_portfolio_risk_summary(
     from core.intraday.portfolio_risk import compute_portfolio_risk_summary
 
     if account_id == "auto_trial":
+        inputs = _risk_inputs(trial_desk, upstox_engine)
         return compute_portfolio_risk_summary(
             account_id="auto_trial",
             cash=trial_desk.cash,
             initial_capital=trial_desk.initial_capital,
-            positions=trial_desk.positions,
+            positions=inputs["positions"],
             risk_config=trial_desk.risk_config,
-            as_of=trial_desk.last_scan,
+            sector_map=inputs["sector_map"],
+            high_water_equity=trial_desk.equity_high_water_mark,
+            as_of=inputs["as_of"],
+            mark_freshness_seconds=inputs["mark_freshness_seconds"],
+            correlation_returns=inputs["correlation_returns"],
         )
     if account_id == "manual_desk":
+        inputs = _risk_inputs(paper_desk, upstox_engine)
         return compute_portfolio_risk_summary(
             account_id="manual_desk",
             cash=paper_desk.cash,
             initial_capital=paper_desk.initial_capital,
-            positions=paper_desk.positions,
+            positions=inputs["positions"],
             risk_config={},
+            sector_map=inputs["sector_map"],
+            high_water_equity=paper_desk.equity_high_water_mark,
+            as_of=inputs["as_of"],
+            mark_freshness_seconds=inputs["mark_freshness_seconds"],
+            correlation_returns=inputs["correlation_returns"],
         )
     raise HTTPException(400, f"Unsupported account_id: {account_id}")
 

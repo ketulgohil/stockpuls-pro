@@ -290,6 +290,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self.decision_log = []
         self.market_regimes = {}
         self.cooldowns = {}
+        self.correlation_returns = None
         self.discovery = DailyDiscovery(Path(storage_file).with_name("paper_trial_discovery.json"))
         self.review_history = ReviewHistory(Path(storage_file).with_name("paper_trial_review.json"))
         super().__init__(initial_capital=STARTING_CAPITAL, storage_file=str(storage_file))
@@ -352,6 +353,8 @@ class PaperTrialDesk(PaperTradingDesk):
             self.market_regimes = data["market_regimes"]
         if isinstance(data.get("cooldowns"), dict):
             self.cooldowns = data["cooldowns"]
+        if isinstance(data.get("correlation_returns"), dict):
+            self.correlation_returns = data["correlation_returns"]
 
     def _save_state(self):
         path = Path(self.storage_file)
@@ -375,6 +378,7 @@ class PaperTrialDesk(PaperTradingDesk):
             "decision_log": self.decision_log[-MAX_DECISION_LOG:],
             "market_regimes": self.market_regimes,
             "cooldowns": self.cooldowns,
+            "correlation_returns": self.correlation_returns,
         }, indent=2))
         temp.replace(path)
 

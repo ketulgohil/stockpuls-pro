@@ -67,6 +67,23 @@ def _normalize_quote_timestamp(value):
     return parsed.astimezone(timezone.utc).isoformat()
 
 
+
+def _current_paper_equity(desk, cash: Optional[float] = None) -> float:
+    """Return the desk's current marked equity for HWM synchronization."""
+    equity = float(cash if cash is not None else desk.cash)
+    for position in desk.positions:
+        if str(position.get("status") or "OPEN").upper() != "OPEN":
+            continue
+        price = position.get("current_price")
+        if price is None:
+            price = position.get("entry_price")
+        try:
+            equity += float(price) * float(position.get("quantity") or 0.0)
+        except (TypeError, ValueError):
+            continue
+    return equity
+
+
 def _risk_inputs(desk, engine=None):
     """Build server-owned, read-only inputs for the portfolio risk calculator."""
     from core.data_fetcher import SECTOR_MAP
@@ -120,13 +137,20 @@ class CapitalRequest(BaseModel):
 
 @router.get("/capital")
 async def get_capital(auth: bool = Depends(verify_api_key)):
+    account = await repo.get_authoritative_account_state()
     summary = paper_desk.get_summary()
+    cash = float(account["cash"]) if account and account.get("cash") is not None else summary["cash"]
+    initial_capital = (
+        float(account["initial_capital"])
+        if account and account.get("initial_capital") is not None
+        else summary["initial_capital"]
+    )
     return {
         "status": "success",
         "data": {
-            "cash": summary["cash"],
-            "initial_capital": summary["initial_capital"],
-            "total_value": summary["total_portfolio_value"],
+            "cash": cash,
+            "initial_capital": initial_capital,
+            "total_value": cash + summary.get("current_value", 0.0),
             "unrealized_pnl": summary["unrealized_pnl"],
             "realized_pnl": summary["realized_pnl"],
         }
@@ -165,6 +189,13 @@ async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key))
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    account = await repo.get_authoritative_account_state()
+    if account:
+        paper_desk.sync_authoritative_account_state(
+            account["cash"],
+            account["initial_capital"],
+            current_equity=_current_paper_equity(paper_desk, account["cash"]),
+        )
 
     return {
         "status": "success",
@@ -195,11 +226,11 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
                     409,
                     f"Idempotency key '{req.idempotency_key}' already used with different order parameters",
                 )
-            summary = paper_desk.get_summary()
+            account = await repo.get_authoritative_account_state()
             return {
                 "status": "success",
                 "data": {
-                    "cash": summary["cash"],
+                    "cash": float(account["cash"]) if account else paper_desk.cash,
                     "duplicate": True,
                     "message": "Duplicate withdrawal ignored",
                 },
@@ -230,6 +261,13 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    account = await repo.get_authoritative_account_state()
+    if account:
+        paper_desk.sync_authoritative_account_state(
+            account["cash"],
+            account["initial_capital"],
+            current_equity=_current_paper_equity(paper_desk, account["cash"]),
+        )
 
     return {
         "status": "success",
@@ -250,21 +288,33 @@ async def reset_capital(
 ):
     prev_gen = getattr(paper_desk, "reset_generation", 0)
     try:
-        archive_file = paper_desk.archive_and_reset(
-            initial_capital,
+        account = await repo.reset_account(
+            initial_capital=initial_capital,
+            idempotency_key=idempotency_key,
+        )
+        duplicate = bool(account.pop("_reset_replayed", False))
+        archive_file = None if duplicate else paper_desk.archive_and_reset(
+            account["cash"],
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    paper_desk.sync_authoritative_account_state(
+        account["cash"],
+        account["initial_capital"],
+        current_equity=_current_paper_equity(paper_desk, account["cash"]),
+    )
+    paper_desk.reset_generation = int(account["reset_generation"])
+    paper_desk._save_state()
     summary = paper_desk.get_summary()
     new_gen = getattr(paper_desk, "reset_generation", prev_gen)
-    duplicate = bool(idempotency_key and new_gen == prev_gen)
+    duplicate = duplicate or bool(idempotency_key and new_gen == prev_gen)
     return {
         "status": "success",
         "data": {
             **summary,
             "archive_file": archive_file,
-            "reset_generation": new_gen,
+            "reset_generation": account["reset_generation"],
             "duplicate": duplicate,
         },
     }
@@ -847,7 +897,7 @@ async def get_market_regime_snapshot(
 
 
 class StrategyApproveRequest(BaseModel):
-    verified: bool = Field(...)
+    verified: Optional[bool] = None
     approved_by: Optional[str] = None
     activate_live: bool = False
     reason: Optional[str] = None
@@ -882,8 +932,6 @@ async def approve_trial_strategy_endpoint(
 ):
     """Operator endpoint to explicitly approve a built-in trial strategy version."""
     auth_identity = getattr(request.state, "auth_identity", None)
-    if type(req.verified) is not bool:
-        raise HTTPException(422, "verified must be a strict boolean")
     try:
         approval = trial_desk.approve_trial_strategy(
             strategy_id,

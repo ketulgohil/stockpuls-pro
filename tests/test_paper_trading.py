@@ -121,6 +121,41 @@ def test_legacy_hwm_below_initial_capital_is_corrected_and_persisted(tmp_path):
     assert saved["equity_high_water_mark"] == 1000.0
     assert saved["equity_high_water_mark_at"] != "2026-12-25T10:00:00+00:00"
 
+
+def test_legacy_hwm_initialization_flag_survives_save_and_reload(tmp_path):
+    path = tmp_path / "legacy-state.json"
+    path.write_text(json.dumps({
+        "initial_capital": 1000.0,
+        "cash": 1250.0,
+        "positions": [],
+    }))
+
+    desk = PaperTradingDesk(storage_file=str(path))
+
+    assert desk.equity_high_water_mark_legacy_initialized is True
+    assert json.loads(path.read_text())[
+        "equity_high_water_mark_legacy_initialized"
+    ] is True
+    restored = PaperTradingDesk(storage_file=str(path))
+    assert restored.equity_high_water_mark_legacy_initialized is True
+
+
+def test_authoritative_rising_production_equity_updates_persisted_hwm(tmp_path):
+    path = tmp_path / "production-equity.json"
+    desk = PaperTradingDesk(initial_capital=1000.0, storage_file=str(path))
+    desk.positions = [{
+        "symbol": "TEST",
+        "status": "OPEN",
+        "quantity": 1,
+        "entry_price": 100.0,
+        "current_price": 100.0,
+    }]
+    desk.sync_authoritative_account_state(1000.0, current_equity=1250.0)
+
+    assert desk.equity_high_water_mark == 1250.0
+    restored = PaperTradingDesk(storage_file=str(path))
+    assert restored.equity_high_water_mark == 1250.0
+
 def test_stop_loss_trigger():
     desk = PaperTradingDesk(initial_capital=500000.0, storage_file=TEST_STORAGE)
     pos = desk.execute_buy(

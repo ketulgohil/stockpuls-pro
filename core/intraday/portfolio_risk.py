@@ -214,6 +214,37 @@ def _coerce_datetime(value: Any) -> Optional[datetime]:
     return result.astimezone(timezone.utc)
 
 
+def normalize_quote_timestamp(value: Any) -> Optional[str]:
+    """Normalize provider epoch/ISO timestamps for all risk calculation paths."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                return None
+            seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+            parsed = datetime.fromtimestamp(seconds, timezone.utc)
+        else:
+            raw = str(value).strip()
+            if not raw:
+                return None
+            try:
+                numeric = float(raw)
+            except ValueError:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            else:
+                if not math.isfinite(numeric):
+                    return None
+                seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+                parsed = datetime.fromtimestamp(seconds, timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
 def _mark_data_quality(
     missing_marks: Sequence[str],
     stale_marks: Sequence[str],

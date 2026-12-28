@@ -62,6 +62,9 @@ class PaperTradingDesk:
                         saved_hwm_valid = False
                     if saved_hwm_valid:
                         self.equity_high_water_mark_persisted = True
+                        self.equity_high_water_mark_legacy_initialized = bool(
+                            data.get("equity_high_water_mark_legacy_initialized", False)
+                        )
                         saved_hwm_value = float(saved_hwm)
                         self.equity_high_water_mark = max(
                             saved_hwm_value, float(self.initial_capital)
@@ -77,6 +80,7 @@ class PaperTradingDesk:
                             self._hwm_needs_persist = False
                     else:
                         self.equity_high_water_mark_legacy_initialized = True
+                        self.equity_high_water_mark = float(self.initial_capital)
                         current_equity = self._snapshot_equity()
                         self.equity_high_water_mark = max(
                             self.equity_high_water_mark,
@@ -107,6 +111,9 @@ class PaperTradingDesk:
                 "last_reset_key": self.last_reset_key,
                 "equity_high_water_mark": self.equity_high_water_mark,
                 "equity_high_water_mark_at": self.equity_high_water_mark_at,
+                "equity_high_water_mark_legacy_initialized": (
+                    self.equity_high_water_mark_legacy_initialized
+                ),
                 "auto_trade_enabled": self.auto_trade_enabled,
                 "auto_trade_config": self.auto_trade_config,
                 "updated_at": datetime.now().isoformat()
@@ -252,11 +259,17 @@ class PaperTradingDesk:
             list(self.positions),
             self.reset_generation,
             self.last_reset_key,
+            self.equity_high_water_mark,
+            self.equity_high_water_mark_at,
+            self.equity_high_water_mark_legacy_initialized,
         )
         self.cash = new_cap
         self.initial_capital = new_cap
         self.positions = []
         self.reset_generation += 1
+        self.equity_high_water_mark = new_cap
+        self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
+        self.equity_high_water_mark_legacy_initialized = False
         if idempotency_key:
             self.last_reset_key = idempotency_key
         try:
@@ -268,6 +281,9 @@ class PaperTradingDesk:
                 self.positions,
                 self.reset_generation,
                 self.last_reset_key,
+                self.equity_high_water_mark,
+                self.equity_high_water_mark_at,
+                self.equity_high_water_mark_legacy_initialized,
             ) = prev
             raise
         return archive_path

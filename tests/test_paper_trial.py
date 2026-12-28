@@ -88,6 +88,43 @@ def test_trial_high_water_mark_persists_across_reload(tmp_path):
     assert restored.equity_high_water_mark_at == marked_at
 
 
+def test_trial_legacy_hwm_flag_survives_trial_save(tmp_path):
+    path = tmp_path / "legacy-trial.json"
+    path.write_text('{"initial_capital": 50000, "cash": 50000, "positions": []}')
+
+    desk = paper_trial.PaperTrialDesk(path)
+
+    assert desk.equity_high_water_mark_legacy_initialized is True
+    assert '"equity_high_water_mark_legacy_initialized": true' in path.read_text()
+
+
+def test_trial_risk_summary_normalizes_epoch_and_malformed_quote_timestamps(tmp_path):
+    path = tmp_path / "timestamp-trial.json"
+    desk = paper_trial.PaperTrialDesk(path)
+    desk.positions = [{
+        "symbol": "TEST",
+        "status": "OPEN",
+        "quantity": 1,
+        "entry_price": 100.0,
+        "current_price": 100.0,
+        "stop_loss": 90.0,
+    }]
+    now = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+    tape = Quotes()
+    tape.quotes["TEST"] = {
+        "last_price": 101.0,
+        "provider_timestamp": int(now.timestamp() * 1000),
+    }
+
+    fresh = desk._current_portfolio_risk_summary(tape, now)
+    assert fresh["mark_data_quality"]["status"] == "available"
+
+    tape.quotes["TEST"]["provider_timestamp"] = "not-a-timestamp"
+    malformed = desk._current_portfolio_risk_summary(tape, now)
+    assert malformed["mark_data_quality"]["status"] == "unavailable"
+    assert malformed["mark_data_quality"]["missing_timestamp_symbols"] == ["TEST"]
+
+
 def test_trial_review_exposes_shadow_daily_discovery(tmp_path):
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     session = date(2026, 12, 4)

@@ -29,7 +29,10 @@ from core.intraday.indicator_rules import (
 from core.intraday.orb import ORBScanner
 from core.intraday.paper_trading import PaperTradingDesk
 from core.intraday.review_history import ReviewHistory
-from core.intraday.portfolio_risk import compute_portfolio_risk_summary
+from core.intraday.portfolio_risk import (
+    compute_portfolio_risk_summary,
+    normalize_quote_timestamp,
+)
 from core.intraday.risk_engine import default_risk_config, validate_risk_checks
 from core.intraday.signals import ConfluenceSignalEngine
 from core.strategy_lab.eligibility import (
@@ -365,6 +368,9 @@ class PaperTrialDesk(PaperTradingDesk):
             "initial_capital": self.initial_capital, "cash": self.cash, "positions": self.positions,
             "equity_high_water_mark": self.equity_high_water_mark,
             "equity_high_water_mark_at": self.equity_high_water_mark_at,
+            "equity_high_water_mark_legacy_initialized": (
+                self.equity_high_water_mark_legacy_initialized
+            ),
             "enabled": self.auto_trade_enabled, "last_scan": self.last_scan,
             "status": self.status, "candidates": self.candidates,
             "last_confirmation_bar": self.last_confirmation_bar,
@@ -385,7 +391,6 @@ class PaperTrialDesk(PaperTradingDesk):
         }, indent=2))
         temp.replace(path)
         self.equity_high_water_mark_persisted = True
-        self.equity_high_water_mark_legacy_initialized = False
 
     def register_validation_artifact(
         self,
@@ -884,8 +889,8 @@ class PaperTrialDesk(PaperTradingDesk):
                     or quote.get("last_trade_time")
                     or (quote.get("when").isoformat() if quote.get("when") else None)
                 )
-                if mark_time:
-                    snapshot["mark_timestamp"] = mark_time
+                if mark_time is not None:
+                    snapshot["mark_timestamp"] = normalize_quote_timestamp(mark_time) or ""
             positions.append(snapshot)
         sector_map = {
             str(symbol).upper().removesuffix(".NS"): sector

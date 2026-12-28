@@ -451,3 +451,20 @@ def test_risk_summary_endpoint_handles_malformed_and_stale_quote_timestamps(monk
     stale = TestClient(app).get("/api/paper/risk-summary?account_id=auto_trial")
     assert stale.status_code == 200
     assert stale.json()["stale_marks"] == ["RELIANCE"]
+
+
+def test_authoritative_sync_equity_includes_current_marked_positions():
+    import api.paper_trading as pt_api
+    from types import SimpleNamespace
+
+    desk = SimpleNamespace(
+        cash=900.0,
+        positions=[{
+            "status": "OPEN",
+            "quantity": 2,
+            "entry_price": 100.0,
+            "current_price": 150.0,
+        }],
+    )
+
+    assert pt_api._current_paper_equity(desk, 1_000.0) == 1_300.0

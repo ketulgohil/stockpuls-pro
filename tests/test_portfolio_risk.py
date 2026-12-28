@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from core.intraday.portfolio_risk import (
     compute_pairwise_correlation,
@@ -372,3 +373,60 @@ def test_risk_summary_endpoint_forwards_authoritative_inputs(monkeypatch):
     assert captured["sector_map"]
     assert captured["correlation_returns"] == {"RELIANCE": [1, 2], "TCS": [2, 3]}
     assert captured["mark_freshness_seconds"] > 0
+
+
+def test_risk_summary_endpoint_normalizes_epoch_quote_timestamp_and_price(monkeypatch):
+    import api.paper_trading as pt_api
+
+    pt_api.trial_desk.positions = [{
+        "symbol": "RELIANCE",
+        "status": "OPEN",
+        "quantity": 1,
+        "entry_price": 100.0,
+        "current_price": 1.0,
+        "stop_loss": 90.0,
+    }]
+    now_ms = int(__import__("time").time() * 1000)
+    monkeypatch.setattr(pt_api.upstox_engine, "get_latest_quotes", lambda: {
+        "RELIANCE": {"last_price": 101.0, "last_trade_time": now_ms},
+    })
+
+    app = FastAPI()
+    app.include_router(pt_api.router)
+    app.dependency_overrides[pt_api.verify_api_key] = lambda: True
+    response = TestClient(app).get("/api/paper/risk-summary?account_id=auto_trial")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_equity"] == pytest.approx(pt_api.trial_desk.cash + 101.0, abs=0.01)
+    assert body["missing_marks"] == []
+
+
+def test_risk_summary_endpoint_handles_malformed_and_stale_quote_timestamps(monkeypatch):
+    import api.paper_trading as pt_api
+
+    pt_api.trial_desk.positions = [{
+        "symbol": "RELIANCE",
+        "status": "OPEN",
+        "quantity": 1,
+        "entry_price": 100.0,
+        "stop_loss": 90.0,
+    }]
+    app = FastAPI()
+    app.include_router(pt_api.router)
+    app.dependency_overrides[pt_api.verify_api_key] = lambda: True
+
+    monkeypatch.setattr(pt_api.upstox_engine, "get_latest_quotes", lambda: {
+        "RELIANCE": {"last_price": 101.0, "last_trade_time": "not-a-timestamp"},
+    })
+    malformed = TestClient(app).get("/api/paper/risk-summary?account_id=auto_trial")
+    assert malformed.status_code == 200
+    assert malformed.json()["mark_data_quality"]["missing_timestamp_symbols"] == ["RELIANCE"]
+
+    stale_ms = int((__import__("time").time() - 3600) * 1000)
+    monkeypatch.setattr(pt_api.upstox_engine, "get_latest_quotes", lambda: {
+        "RELIANCE": {"last_price": 101.0, "last_trade_time": stale_ms},
+    })
+    stale = TestClient(app).get("/api/paper/risk-summary?account_id=auto_trial")
+    assert stale.status_code == 200
+    assert stale.json()["stale_marks"] == ["RELIANCE"]

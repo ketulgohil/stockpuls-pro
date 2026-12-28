@@ -59,11 +59,15 @@ class PaperTradingDesk:
                     except (TypeError, ValueError):
                         saved_hwm_valid = False
                     if saved_hwm_valid:
+                        saved_hwm_value = float(saved_hwm)
                         self.equity_high_water_mark = max(
-                            float(saved_hwm), float(self.initial_capital)
+                            saved_hwm_value, float(self.initial_capital)
                         )
                         self.equity_high_water_mark_at = data.get("equity_high_water_mark_at")
-                        if not self.equity_high_water_mark_at:
+                        if (
+                            not self.equity_high_water_mark_at
+                            or self.equity_high_water_mark > saved_hwm_value
+                        ):
                             self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
                             self._hwm_needs_persist = True
                         else:
@@ -178,12 +182,15 @@ class PaperTradingDesk:
         if not math.isfinite(equity):
             raise ValueError("current_equity must be finite")
         if current_equity is not None or initial_capital is not None:
-            self.equity_high_water_mark = max(
-                float(self.equity_high_water_mark),
+            previous_hwm = float(self.equity_high_water_mark)
+            next_hwm = max(
+                previous_hwm,
                 equity,
                 float(self.initial_capital),
             )
-            self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
+            if next_hwm > previous_hwm or not self.equity_high_water_mark_at:
+                self.equity_high_water_mark = next_hwm
+                self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
             self._hwm_needs_persist = False
         self._save_state()
 

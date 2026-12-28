@@ -76,6 +76,18 @@ def test_manual_and_automated_trial_high_water_marks_are_isolated(tmp_path):
     assert trial.equity_high_water_mark == 60_000.0
 
 
+def test_trial_high_water_mark_persists_across_reload(tmp_path):
+    path = tmp_path / "trial-hwm.json"
+    desk = paper_trial.PaperTrialDesk(path)
+    desk.sync_authoritative_account_state(60_000.0, current_equity=60_000.0)
+    marked_at = desk.equity_high_water_mark_at
+
+    restored = paper_trial.PaperTrialDesk(path)
+
+    assert restored.equity_high_water_mark == 60_000.0
+    assert restored.equity_high_water_mark_at == marked_at
+
+
 def test_trial_review_exposes_shadow_daily_discovery(tmp_path):
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     session = date(2026, 12, 4)

@@ -2,10 +2,11 @@
 from fastapi import APIRouter, HTTPException, Query, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import csv
 import io
 import logging
+import math
 import uuid
 
 logger = logging.getLogger("paper_trading_api")
@@ -20,7 +21,7 @@ from core.paper_backtest_compare import compare_paper_vs_backtest
 from core.auth import require_operator, verify_api_key
 from core.intraday.backtest import IntradayBacktester
 from core.upstox.client import UpstoxClient
-from core.upstox.stream import upstox_engine
+from core.upstox.stream import quote_trade_time, upstox_engine
 
 # Import the global paper_desk instance from upstox_trading
 from api.upstox_trading import paper_desk
@@ -28,6 +29,42 @@ from api.upstox_trading import paper_desk
 router = APIRouter(prefix="/api/paper", tags=["paper-trading"])
 
 repo = PaperTradingRepo()
+
+
+def _normalize_quote_timestamp(value):
+    """Return a UTC ISO timestamp for Upstox epoch or ISO timestamp forms."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if not math.isfinite(float(value)):
+                return None
+            numeric = float(value)
+            seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+            parsed = datetime.fromtimestamp(seconds, timezone.utc)
+        else:
+            raw = str(value).strip()
+            if not raw:
+                return None
+            if raw.isdigit() or (raw.startswith("-") and raw[1:].isdigit()):
+                numeric = float(raw)
+                seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+                parsed = datetime.fromtimestamp(seconds, timezone.utc)
+            else:
+                try:
+                    numeric = float(raw)
+                except ValueError:
+                    parsed = quote_trade_time(raw)
+                else:
+                    if not math.isfinite(numeric):
+                        return None
+                    seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+                    parsed = datetime.fromtimestamp(seconds, timezone.utc)
+                if parsed is None:
+                    return None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _risk_inputs(desk, engine=None):
@@ -55,19 +92,23 @@ def _risk_inputs(desk, engine=None):
                 or quote.get("provider_timestamp")
                 or quote.get("timestamp")
             )
-            if mark_time:
-                snapshot["mark_timestamp"] = mark_time
-                latest_mark_time = max(
-                    latest_mark_time or mark_time,
-                    mark_time,
-                )
+            normalized_time = _normalize_quote_timestamp(mark_time)
+            if normalized_time:
+                snapshot["mark_timestamp"] = normalized_time
+                normalized_dt = datetime.fromisoformat(normalized_time)
+                if latest_mark_time is None or normalized_dt > latest_mark_time:
+                    latest_mark_time = normalized_dt
+            elif mark_time is not None:
+                # Keep the mark explicitly un-timestamped without forwarding
+                # the malformed provider value to the risk calculator.
+                snapshot["mark_timestamp"] = ""
         positions.append(snapshot)
     return {
         "positions": positions,
         "sector_map": sector_map,
         "correlation_returns": getattr(desk, "correlation_returns", None),
         "mark_freshness_seconds": 90.0,
-        "as_of": latest_mark_time or getattr(desk, "last_scan", None),
+        "as_of": datetime.now(timezone.utc).isoformat(),
     }
 
 
@@ -397,6 +438,7 @@ async def get_portfolio_risk_summary(
             as_of=inputs["as_of"],
             mark_freshness_seconds=inputs["mark_freshness_seconds"],
             correlation_returns=inputs["correlation_returns"],
+            now=inputs["as_of"],
         )
     if account_id == "manual_desk":
         inputs = _risk_inputs(paper_desk, upstox_engine)
@@ -411,6 +453,7 @@ async def get_portfolio_risk_summary(
             as_of=inputs["as_of"],
             mark_freshness_seconds=inputs["mark_freshness_seconds"],
             correlation_returns=inputs["correlation_returns"],
+            now=inputs["as_of"],
         )
     raise HTTPException(400, f"Unsupported account_id: {account_id}")
 

@@ -362,6 +362,8 @@ class PaperTrialDesk(PaperTradingDesk):
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps({
             "initial_capital": self.initial_capital, "cash": self.cash, "positions": self.positions,
+            "equity_high_water_mark": self.equity_high_water_mark,
+            "equity_high_water_mark_at": self.equity_high_water_mark_at,
             "enabled": self.auto_trade_enabled, "last_scan": self.last_scan,
             "status": self.status, "candidates": self.candidates,
             "last_confirmation_bar": self.last_confirmation_bar,

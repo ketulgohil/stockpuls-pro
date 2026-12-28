@@ -1,4 +1,5 @@
 import os
+import json
 from datetime import datetime, timedelta
 import pytest
 from core.intraday.paper_trading import PaperTradingDesk
@@ -80,6 +81,29 @@ def test_equity_high_water_mark_initializes_persists_and_is_monotonic(tmp_path):
     restored.sync_authoritative_account_state(900.0, current_equity=900.0)
     assert restored.equity_high_water_mark == 1200.0
     assert restored.equity_high_water_mark_at
+
+    marked_at = restored.equity_high_water_mark_at
+    restored.sync_authoritative_account_state(800.0, current_equity=800.0)
+    assert restored.equity_high_water_mark == 1200.0
+    assert restored.equity_high_water_mark_at == marked_at
+
+
+def test_legacy_hwm_below_initial_capital_is_corrected_and_persisted(tmp_path):
+    path = tmp_path / "legacy-hwm.json"
+    path.write_text(json.dumps({
+        "initial_capital": 1000.0,
+        "cash": 900.0,
+        "positions": [],
+        "equity_high_water_mark": 500.0,
+        "equity_high_water_mark_at": "2026-12-25T10:00:00+00:00",
+    }))
+
+    desk = PaperTradingDesk(storage_file=str(path))
+
+    assert desk.equity_high_water_mark == 1000.0
+    saved = json.loads(path.read_text())
+    assert saved["equity_high_water_mark"] == 1000.0
+    assert saved["equity_high_water_mark_at"] != "2026-12-25T10:00:00+00:00"
 
 def test_stop_loss_trigger():
     desk = PaperTradingDesk(initial_capital=500000.0, storage_file=TEST_STORAGE)

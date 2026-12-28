@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 load_dotenv()  # Load .env BEFORE other modules that read env vars (e.g. upstox_engine)
 
 import logging
+import os
 import sys
 
 class JSONFormatter(logging.Formatter):

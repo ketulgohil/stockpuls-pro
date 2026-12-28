@@ -32,6 +32,8 @@ class PaperTradingDesk:
         self.last_reset_key: Optional[str] = None
         self.equity_high_water_mark = float(initial_capital)
         self.equity_high_water_mark_at: Optional[str] = None
+        self.equity_high_water_mark_persisted = False
+        self.equity_high_water_mark_legacy_initialized = False
         self._hwm_needs_persist = True
         # Auto-trade configuration
         self.auto_trade_enabled = False
@@ -59,6 +61,7 @@ class PaperTradingDesk:
                     except (TypeError, ValueError):
                         saved_hwm_valid = False
                     if saved_hwm_valid:
+                        self.equity_high_water_mark_persisted = True
                         saved_hwm_value = float(saved_hwm)
                         self.equity_high_water_mark = max(
                             saved_hwm_value, float(self.initial_capital)
@@ -73,6 +76,7 @@ class PaperTradingDesk:
                         else:
                             self._hwm_needs_persist = False
                     else:
+                        self.equity_high_water_mark_legacy_initialized = True
                         current_equity = self._snapshot_equity()
                         self.equity_high_water_mark = max(
                             self.equity_high_water_mark,
@@ -112,6 +116,7 @@ class PaperTradingDesk:
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_file, self.storage_file)
+            self.equity_high_water_mark_persisted = True
         except Exception as e:
             logger.error(f"Failed to save paper trading state to {self.storage_file}: {e}")
             try:

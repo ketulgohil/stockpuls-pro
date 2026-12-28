@@ -370,6 +370,9 @@ def test_risk_summary_endpoint_forwards_authoritative_inputs(monkeypatch):
 
     assert response.status_code == 200
     assert captured["high_water_equity"] == 55_000.0
+    assert captured["equity_high_water_mark_at"] == "2026-12-25T10:00:00+00:00"
+    assert captured["high_water_equity_persisted"] is True
+    assert captured["high_water_equity_legacy_initialized"] is False
     assert captured["sector_map"]
     assert captured["correlation_returns"] == {"RELIANCE": [1, 2], "TCS": [2, 3]}
     assert captured["mark_freshness_seconds"] > 0

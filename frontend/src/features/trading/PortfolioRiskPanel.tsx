@@ -19,6 +19,9 @@ export interface PortfolioRiskSummary {
   planned_stop_risk: number;
   planned_stop_note?: string;
   high_water_equity: number;
+  high_water_equity_persisted: boolean;
+  high_water_equity_legacy_initialized: boolean;
+  equity_high_water_mark_at?: string | null;
   drawdown_amount: number;
   drawdown_pct: number;
   instrument_exposure: Record<string, number>;
@@ -29,8 +32,11 @@ export interface PortfolioRiskSummary {
   stale_marks?: string[];
   mark_data_quality?: {
     status: 'available' | 'unavailable';
+    missing_symbols?: string[];
     stale_symbols?: string[];
     missing_timestamp_symbols?: string[];
+    future_symbols?: string[];
+    reasons?: string[];
   };
   sector_data_quality?: {
     status: 'available' | 'unavailable';
@@ -66,6 +72,10 @@ function readable(value: string): string {
   return value.replaceAll('_', ' ');
 }
 
+function uniqueSymbols(...groups: Array<string[] | undefined>): string[] {
+  return [...new Set(groups.flatMap(group => group ?? []))];
+}
+
 export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultAccount?: 'auto_trial' | 'manual_desk' }) {
   const [accountId, setAccountId] = useState<'auto_trial' | 'manual_desk'>(defaultAccount);
 
@@ -82,6 +92,16 @@ export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultA
 
   const needsKey = query.error instanceof ApiError && query.error.status === 401;
   const data = query.data;
+  const markQuality = data?.mark_data_quality;
+  const missingMarkSymbols = data
+    ? uniqueSymbols(data.missing_marks, markQuality?.missing_symbols)
+    : [];
+  const staleMarkSymbols = data
+    ? uniqueSymbols(data.stale_marks, markQuality?.stale_symbols)
+    : [];
+  const missingTimestampSymbols = markQuality?.missing_timestamp_symbols ?? [];
+  const futureMarkSymbols = markQuality?.future_symbols ?? [];
+  const markQualityReasons = markQuality?.reasons ?? [];
 
   return (
     <Card className="card-dashboard" aria-label="Portfolio Risk Intelligence">
@@ -156,6 +176,10 @@ export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultA
               <div className="rounded border border-border/60 bg-muted/20 p-2.5">
                 <div className="text-[11px] text-muted-foreground">High-water mark</div>
                 <div className="font-mono text-sm font-semibold">{inr(data.high_water_equity)}</div>
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  {data.high_water_equity_legacy_initialized ? 'HWM legacy-initialized' : data.high_water_equity_persisted ? 'HWM persisted' : 'HWM persistence unavailable'}
+                  {data.equity_high_water_mark_at && <span> · Persisted at {data.equity_high_water_mark_at}</span>}
+                </div>
               </div>
             </div>
 
@@ -166,7 +190,7 @@ export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultA
             </div>
 
             {data.limit_breaches.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5" aria-label="Blocking portfolio risk breaches">
+              <div className="flex flex-wrap items-center gap-1.5" role="alert" aria-label="Blocking portfolio risk breaches">
                 {data.limit_breaches.map(breach => (
                   <Badge key={breach} variant="destructive">{breach.replaceAll('_', ' ')}</Badge>
                 ))}
@@ -182,16 +206,17 @@ export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultA
             <div className="grid gap-3 sm:grid-cols-3">
               <section aria-labelledby="mark-quality-heading" className="rounded border border-border/60 p-2.5">
                 <h4 id="mark-quality-heading" className="text-xs font-semibold">Mark quality</h4>
-                {data.mark_data_quality?.status === 'unavailable' || data.missing_marks.length > 0 || (data.stale_marks?.length ?? 0) > 0 ? (
+                {markQuality?.status === 'unavailable' || missingMarkSymbols.length > 0 || staleMarkSymbols.length > 0 || missingTimestampSymbols.length > 0 || futureMarkSymbols.length > 0 ? (
                   <div className="mt-1 space-y-1 text-xs text-warning" role="status">
-                    {(data.stale_marks?.length ?? 0) > 0 && <div>Stale marks: {data.stale_marks?.join(', ')}</div>}
-                    {data.missing_marks.length > 0 && <div>Missing live marks: {data.missing_marks.join(', ')}</div>}
-                    {(data.mark_data_quality?.missing_timestamp_symbols?.length ?? 0) > 0 && (
-                      <div>Missing mark timestamps: {data.mark_data_quality?.missing_timestamp_symbols?.join(', ')}</div>
-                    )}
+                    {markQuality?.status === 'unavailable' && <div>Mark quality unavailable</div>}
+                    {staleMarkSymbols.length > 0 && <div>Stale marks: {staleMarkSymbols.join(', ')}</div>}
+                    {missingMarkSymbols.length > 0 && <div>Missing live marks: {missingMarkSymbols.join(', ')}</div>}
+                    {missingTimestampSymbols.length > 0 && <div>Missing mark timestamps: {missingTimestampSymbols.join(', ')}</div>}
+                    {futureMarkSymbols.length > 0 && <div>Future marks: {futureMarkSymbols.join(', ')}</div>}
+                    {markQualityReasons.length > 0 && <div>Reasons: {markQualityReasons.map(readable).join(', ')}</div>}
                   </div>
                 ) : (
-                  <div className="mt-1 text-xs text-muted-foreground">Current marks available</div>
+                  <div className="mt-1 text-xs text-muted-foreground" role="status">Mark quality available</div>
                 )}
               </section>
 

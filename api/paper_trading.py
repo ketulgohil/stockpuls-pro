@@ -427,6 +427,7 @@ async def get_portfolio_risk_summary(
 
     if account_id == "auto_trial":
         inputs = _risk_inputs(trial_desk, upstox_engine)
+        hwm_at = getattr(trial_desk, "equity_high_water_mark_at", None)
         return compute_portfolio_risk_summary(
             account_id="auto_trial",
             cash=trial_desk.cash,
@@ -435,6 +436,9 @@ async def get_portfolio_risk_summary(
             risk_config=trial_desk.risk_config,
             sector_map=inputs["sector_map"],
             high_water_equity=trial_desk.equity_high_water_mark,
+            high_water_equity_persisted=getattr(trial_desk, "equity_high_water_mark_persisted", hwm_at is not None),
+            high_water_equity_legacy_initialized=getattr(trial_desk, "equity_high_water_mark_legacy_initialized", hwm_at is None),
+            equity_high_water_mark_at=hwm_at,
             as_of=inputs["as_of"],
             mark_freshness_seconds=inputs["mark_freshness_seconds"],
             correlation_returns=inputs["correlation_returns"],
@@ -442,6 +446,7 @@ async def get_portfolio_risk_summary(
         )
     if account_id == "manual_desk":
         inputs = _risk_inputs(paper_desk, upstox_engine)
+        hwm_at = getattr(paper_desk, "equity_high_water_mark_at", None)
         return compute_portfolio_risk_summary(
             account_id="manual_desk",
             cash=paper_desk.cash,
@@ -450,6 +455,9 @@ async def get_portfolio_risk_summary(
             risk_config={},
             sector_map=inputs["sector_map"],
             high_water_equity=paper_desk.equity_high_water_mark,
+            high_water_equity_persisted=getattr(paper_desk, "equity_high_water_mark_persisted", hwm_at is not None),
+            high_water_equity_legacy_initialized=getattr(paper_desk, "equity_high_water_mark_legacy_initialized", hwm_at is None),
+            equity_high_water_mark_at=hwm_at,
             as_of=inputs["as_of"],
             mark_freshness_seconds=inputs["mark_freshness_seconds"],
             correlation_returns=inputs["correlation_returns"],

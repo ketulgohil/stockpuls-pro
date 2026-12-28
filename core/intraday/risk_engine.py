@@ -164,6 +164,7 @@ def validate_risk_checks(
     risk_config: Dict[str, Any],
     kill_switch_active: bool = False,
     estimated_costs: float = 0.0,
+    portfolio_breaches: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Run all mandatory portfolio-level risk checks and return an explainable checklist."""
     cfg = {**DEFAULT_RISK_CONFIG, **(risk_config or {})}
@@ -243,13 +244,40 @@ def validate_risk_checks(
     _rec("reward_vs_costs", cost_ok,
          f"Gross target {gross_target:.2f} vs {cost_mult}x costs {cost_mult*estimated_costs:.2f}")
 
+    validated_breaches = _validated_portfolio_breaches(portfolio_breaches)
+    _rec(
+        "portfolio_limits",
+        not validated_breaches,
+        "Portfolio limits passed" if not validated_breaches
+        else "Portfolio limit breaches: " + ", ".join(validated_breaches),
+    )
+
     failed = [name for name, res in checks.items() if not res["passed"]]
     passed = len(failed) == 0
+    if validated_breaches and "portfolio_limits" in failed:
+        rejection_reason = "portfolio_limits:" + ",".join(validated_breaches)
+    else:
+        rejection_reason = failed[0] if failed else None
     return {
         "passed": passed,
         "checks": checks,
         "failed_checks": failed,
-        "rejection_reason": failed[0] if failed else None,
+        "rejection_reason": rejection_reason,
         "kill_switch_triggered": trigger_kill,
         "explanation": "All risk checks passed" if passed else f"Blocked by risk checks: {', '.join(failed)}",
     }
+
+
+def _validated_portfolio_breaches(breaches: Optional[List[str]]) -> List[str]:
+    """Keep only breach codes emitted by the server-owned portfolio summary."""
+    if not isinstance(breaches, list):
+        return []
+    valid = []
+    for breach in breaches:
+        if not isinstance(breach, str):
+            continue
+        if breach in {"max_capital_utilization_exceeded", "max_total_drawdown_exceeded"}:
+            valid.append(breach)
+        elif breach.startswith("instrument_exposure_exceeded:") and breach.split(":", 1)[1].strip():
+            valid.append(breach)
+    return list(dict.fromkeys(valid))

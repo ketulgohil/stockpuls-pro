@@ -229,6 +229,60 @@ def test_trial_entry_and_paper_auto_buy_share_sizing_inputs(tmp_path, monkeypatc
     assert trial.candidates[0]["proposed_quantity"] == expected
 
 
+def test_portfolio_breach_blocks_new_automated_entry(tmp_path, monkeypatch):
+    now = datetime.now(IST)
+    broker = Quotes()
+    broker.quote("TEST", now, 100.0)
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    desk.auto_trade_enabled = True
+    desk.strategy_mode = lambda _strategy: "live"
+    desk.tape = paper_trial.SessionTape(now - timedelta(minutes=5), now + timedelta(hours=1))
+    desk.tape.quotes = paper_trial._fresh_quotes(
+        broker.get_latest_quotes(), now, now - timedelta(minutes=5)
+    )
+    desk.tape.get_5m_candles = lambda _symbol: [{
+        "timestamp": (now - timedelta(minutes=1)).isoformat(),
+        "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000,
+    }] * 20
+    monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: {
+        "stop_loss": 90.0, "target_1": 110.0,
+    })
+    monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        paper_trial,
+        "compute_portfolio_risk_summary",
+        lambda **kwargs: {"limit_breaches": ["max_capital_utilization_exceeded"]},
+    )
+
+    desk._scan_entries(desk.tape, now)
+
+    assert desk.positions == []
+    assert desk.candidates[0]["rejection_reason"] == "portfolio_limits:max_capital_utilization_exceeded"
+
+
+def test_portfolio_breach_does_not_block_existing_session_exit(tmp_path, monkeypatch):
+    now = datetime.now(IST)
+    start = now - timedelta(hours=1)
+    end = now + timedelta(minutes=4)
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    position = desk.execute_buy(
+        "TEST", 1, 90.0, 120.0, entry_price=100.0,
+        metadata={"session_day": (now.date() - timedelta(days=1)).isoformat()},
+    )
+    desk.set_enabled(True)
+    broker = Quotes()
+    broker.quote("TEST", now, 110.0)
+    monkeypatch.setattr(
+        paper_trial,
+        "compute_portfolio_risk_summary",
+        lambda **kwargs: {"limit_breaches": ["max_total_drawdown_exceeded"]},
+    )
+
+    desk.scan(broker, now, [(start, end)])
+
+    assert position["status"] == "CLOSED"
+
+
 def test_explicit_slippage_bps_overrides_rate_in_trial_paths(tmp_path):
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     desk.set_risk_config({"slippage_rate": 0.1, "slippage_bps": 5.0})

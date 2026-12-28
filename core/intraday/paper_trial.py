@@ -29,6 +29,7 @@ from core.intraday.indicator_rules import (
 from core.intraday.orb import ORBScanner
 from core.intraday.paper_trading import PaperTradingDesk
 from core.intraday.review_history import ReviewHistory
+from core.intraday.portfolio_risk import compute_portfolio_risk_summary
 from core.intraday.risk_engine import default_risk_config, validate_risk_checks
 from core.intraday.signals import ConfluenceSignalEngine
 from core.strategy_lab.eligibility import (
@@ -863,6 +864,46 @@ class PaperTrialDesk(PaperTradingDesk):
             if session_date:
                 self.review_history.record_position(position, session_date)
 
+    def _current_portfolio_risk_summary(self, tape, now):
+        """Build the same server-authoritative risk inputs used by risk-summary."""
+        from core.data_fetcher import SECTOR_MAP
+
+        positions = []
+        latest_quotes = tape.get_latest_quotes() if tape is not None else {}
+        for position in self.positions:
+            snapshot = dict(position)
+            symbol = str(snapshot.get("symbol") or "").upper().removesuffix(".NS")
+            quote = latest_quotes.get(symbol) or latest_quotes.get(f"{symbol}.NS") or {}
+            if isinstance(quote, dict):
+                if quote.get("last_price") is not None:
+                    snapshot["current_price"] = quote["last_price"]
+                mark_time = (
+                    quote.get("provider_timestamp")
+                    or quote.get("last_trade_time")
+                    or (quote.get("when").isoformat() if quote.get("when") else None)
+                )
+                if mark_time:
+                    snapshot["mark_timestamp"] = mark_time
+            positions.append(snapshot)
+        sector_map = {
+            str(symbol).upper().removesuffix(".NS"): sector
+            for symbol, sector in SECTOR_MAP.items()
+            if sector
+        }
+        return compute_portfolio_risk_summary(
+            account_id="auto_trial",
+            cash=self.cash,
+            initial_capital=self.initial_capital,
+            positions=positions,
+            risk_config=self.risk_config,
+            sector_map=sector_map,
+            high_water_equity=self.equity_high_water_mark,
+            as_of=now.isoformat(),
+            mark_freshness_seconds=90.0,
+            correlation_returns=self.correlation_returns,
+            now=now,
+        )
+
     def _scan_entries(self, tape, now):
         orb, confluence = ORBScanner(), ConfluenceSignalEngine()
         candidates = []
@@ -961,6 +1002,8 @@ class PaperTrialDesk(PaperTradingDesk):
         entries = [p for p in self.positions if (p.get("session_day") or p["created_at"][:10]) == today]
         seen = {p["symbol"] for p in self.positions if p["status"] == "OPEN"} | {p["symbol"] for p in entries}
         open_count = sum(p["status"] == "OPEN" for p in self.positions)
+        portfolio_summary = self._current_portfolio_risk_summary(tape, now)
+        portfolio_breaches = portfolio_summary.get("limit_breaches", [])
         for score, is_video_watch, vol_ratio, symbol, strategy, source, signal in sorted(
             candidates, key=lambda row: (-row[0], -row[1], -row[2], row[3])
         ):
@@ -1027,6 +1070,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 risk_config=self.risk_config,
                 kill_switch_active=bool(self.kill_switch.get("active")),
                 estimated_costs=est_costs,
+                portfolio_breaches=portfolio_breaches,
             )
             if risk_check_result.get("kill_switch_triggered") and not self.kill_switch.get("active"):
                 self.trigger_kill_switch(risk_check_result["explanation"], now=now)

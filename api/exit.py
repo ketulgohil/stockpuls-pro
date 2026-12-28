@@ -289,22 +289,14 @@ def compute_plan(
 
 
 def _load_plans() -> dict:
-    if not os.path.exists(PLANS_FILE):
-        return {}
-    try:
-        with open(PLANS_FILE, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (ValueError, OSError):
-        return {}
+    from core.state_store import load_state
+    data = load_state("exit_plans", fallback_path=PLANS_FILE, default=dict)
+    return data if isinstance(data, dict) else {}
 
 
 def _save_plans(plans: dict) -> None:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = PLANS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(plans, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, PLANS_FILE)
+    from core.state_store import save_state
+    save_state("exit_plans", plans, cache_path=PLANS_FILE)
 
 
 @router.get("/plans")

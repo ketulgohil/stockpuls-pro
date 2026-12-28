@@ -8,16 +8,14 @@ NOTES_FILE = "data/stock_notes.json"
 
 
 def load_notes():
-    if os.path.exists(NOTES_FILE):
-        with open(NOTES_FILE, "r") as f:
-            return json.load(f)
-    return {"notes": {}}
+    from core.state_store import load_state
+    data = load_state("stock_notes", fallback_path=NOTES_FILE, default=lambda: {"notes": {}})
+    return data if isinstance(data, dict) else {"notes": {}}
 
 
 def save_notes(data):
-    os.makedirs(os.path.dirname(NOTES_FILE), exist_ok=True)
-    with open(NOTES_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+    from core.state_store import save_state
+    save_state("stock_notes", data, cache_path=NOTES_FILE)
 
 
 def get_notes(symbol: str) -> list:

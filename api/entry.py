@@ -75,13 +75,8 @@ class EntryCheckResponse(BaseModel):
 
 def _load_entry_history() -> list:
     """Triggered-entry history (oldest first). Migrates the old single-doc file."""
-    if not os.path.exists(ENTRY_FILE):
-        return []
-    try:
-        with open(ENTRY_FILE, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (ValueError, OSError):
-        return []
+    from core.state_store import load_state
+    data = load_state("entry", fallback_path=ENTRY_FILE, default=list, expect_list=True)
     if isinstance(data, list):
         return [d for d in data if isinstance(d, dict)]
     if isinstance(data, dict):
@@ -93,12 +88,8 @@ def _save_entry(doc: dict) -> None:
     """Append a triggered entry to the history (newest last), capped at 50."""
     history = _load_entry_history()
     history.append(doc)
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = ENTRY_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(history[-50:], fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, ENTRY_FILE)
+    from core.state_store import save_state
+    save_state("entry", history[-50:], cache_path=ENTRY_FILE)
 
 
 def r2(x):

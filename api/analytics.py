@@ -35,16 +35,14 @@ class AlertProRequest(BaseModel):
 
 
 def load_alerts_pro():
-    if os.path.exists(ALERTS_PRO_FILE):
-        with open(ALERTS_PRO_FILE, "r") as f:
-            return json.load(f)
-    return {"alerts": []}
+    from core.state_store import load_state
+    data = load_state("alerts_pro", fallback_path=ALERTS_PRO_FILE, default=lambda: {"alerts": []})
+    return data if isinstance(data, dict) else {"alerts": []}
 
 
 def save_alerts_pro(data):
-    os.makedirs(os.path.dirname(ALERTS_PRO_FILE), exist_ok=True)
-    with open(ALERTS_PRO_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+    from core.state_store import save_state
+    save_state("alerts_pro", data, cache_path=ALERTS_PRO_FILE)
 
 
 @router.get("/alerts")

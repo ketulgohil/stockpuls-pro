@@ -51,16 +51,14 @@ class PaperTelegramRequest(BaseModel):
 
 
 def load_telegram_alerts():
-    if os.path.exists(TELEGRAM_ALERTS):
-        with open(TELEGRAM_ALERTS, "r") as f:
-            return json.load(f)
-    return {"alerts": []}
+    from core.state_store import load_state
+    data = load_state("telegram_alerts", fallback_path=TELEGRAM_ALERTS, default=lambda: {"alerts": []})
+    return data if isinstance(data, dict) else {"alerts": []}
 
 
 def save_telegram_alerts(data):
-    os.makedirs(os.path.dirname(TELEGRAM_ALERTS), exist_ok=True)
-    with open(TELEGRAM_ALERTS, "w") as f:
-        json.dump(data, f)
+    from core.state_store import save_state
+    save_state("telegram_alerts", data, cache_path=TELEGRAM_ALERTS)
 
 
 @router.post("/telegram/config")

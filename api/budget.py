@@ -34,13 +34,8 @@ MAX_ORDER_HISTORY = 20
 
 def _load_order_history() -> list:
     """Saved order proposals (oldest first). Migrates the old single-doc file."""
-    if not os.path.exists(ORDERS_FILE):
-        return []
-    try:
-        with open(ORDERS_FILE, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (ValueError, OSError):
-        return []
+    from core.state_store import load_state
+    data = load_state("budget_orders", fallback_path=ORDERS_FILE, default=list, expect_list=True)
     if isinstance(data, list):
         return [d for d in data if isinstance(d, dict)]
     if isinstance(data, dict):
@@ -60,12 +55,8 @@ def _save_order_doc(order: dict) -> None:
     }
     history = _load_order_history()
     history.append(doc)
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = ORDERS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(history[-MAX_ORDER_HISTORY:], fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, ORDERS_FILE)
+    from core.state_store import save_state
+    save_state("budget_orders", history[-MAX_ORDER_HISTORY:], cache_path=ORDERS_FILE)
 
 
 @router.get("/orders")

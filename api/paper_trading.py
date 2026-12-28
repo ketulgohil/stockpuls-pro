@@ -613,7 +613,7 @@ async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
     return {"status": "success", "data": {"executed": executed}}
 
 # The review trial has its own ledger and never submits broker orders.
-trial_desk = PaperTrialDesk("data/paper_auto_trial.json")
+trial_desk = PaperTrialDesk("data/paper_auto_trial.json", db_key="paper_auto_trial")
 
 
 class TrialControl(BaseModel):

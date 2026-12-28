@@ -27,6 +27,7 @@ EXCLUDED_FILES = {
     "gemini_config.json",
     "upstox_instruments.json",
     "upstox_instruments_full.json",
+    "paper_trial_review.json",  # Migrated per-session under namespace="paper_trial_review"
 }
 
 

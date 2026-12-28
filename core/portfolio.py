@@ -10,17 +10,25 @@ WATCHLIST_FILE = "data/watchlist.json"
 _watchlist_lock = Lock()
 
 
+from core.state_store import load_state, save_state
+
+
+def _db_key_for(filepath: str) -> Optional[str]:
+    norm = os.path.normpath(filepath)
+    if norm == os.path.normpath(PORTFOLIO_FILE):
+        return "portfolio"
+    if norm == os.path.normpath(WATCHLIST_FILE):
+        return "watchlist"
+    return None
+
+
 def _load_json(filepath: str) -> dict:
-    if os.path.exists(filepath):
-        with open(filepath, "r") as f:
-            return json.load(f)
-    return {}
+    data = load_state(_db_key_for(filepath), fallback_path=filepath, default=dict)
+    return data if isinstance(data, dict) else {}
 
 
 def _save_json(filepath: str, data: dict):
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    with open(filepath, "w") as f:
-        json.dump(data, f, indent=2)
+    save_state(_db_key_for(filepath), data, cache_path=filepath)
 
 
 def get_portfolio() -> dict:

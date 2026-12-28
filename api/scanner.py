@@ -76,12 +76,8 @@ class OrbScanRequest(BaseModel):
 
 
 def _save_scan(doc: dict) -> None:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = SCANS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, SCANS_FILE)
+    from core.state_store import save_state
+    save_state("scanner_scans", doc, cache_path=SCANS_FILE)
 
 
 @router.get("/universe")

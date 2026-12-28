@@ -28,13 +28,16 @@ PIT_FILE = os.path.join(DATA_DIR, "institutional_pit.json")
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; institutional-tracker)"
 
 
+def _inst_db_key(path):
+    base = os.path.splitext(os.path.basename(path))[0]
+    if os.path.normpath(os.path.dirname(path)) == os.path.normpath(DATA_DIR) and base in {"institutional_deals", "institutional_pit"}:
+        return base
+    return None
+
+
 def _save_json(path, doc):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    from core.state_store import save_state
+    save_state(_inst_db_key(path), doc, cache_path=path)
 
 
 def _fetch(url, timeout=20):
@@ -125,10 +128,5 @@ def institutional_pit(symbol: Optional[str] = Query(default=None)):
 
 
 def _load_json(path, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (ValueError, OSError):
-        return default
+    from core.state_store import load_state
+    return load_state(_inst_db_key(path), fallback_path=path, default=lambda: default, expect_list=isinstance(default, list))

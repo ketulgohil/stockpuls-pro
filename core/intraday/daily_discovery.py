@@ -147,28 +147,24 @@ def evaluate_daily(symbol, df, session, now, min_price=DEFAULT_PRICE_FLOOR, min_
 class DailyDiscovery:
     """Persist one idempotent daily-setup result set per completed session."""
 
-    def __init__(self, storage_file, symbols=None, fetch=None):
+    def __init__(self, storage_file, symbols=None, fetch=None, db_key=None):
         self.storage_file = str(storage_file)
+        self._db_key = db_key
         self.symbols = list(symbols) if symbols is not None else None
         self._fetch = fetch
         self._last_attempt = None
         self.state = self._load()
 
     def _load(self):
-        try:
-            data = json.loads(Path(self.storage_file).read_text())
-        except (OSError, ValueError):
-            return {"strategy_version": STRATEGY_VERSION, "runs": {}}
+        from core.state_store import load_state
+        data = load_state(self._db_key, fallback_path=self.storage_file, default=None)
         if not isinstance(data, dict) or not isinstance(data.get("runs"), dict):
             return {"strategy_version": STRATEGY_VERSION, "runs": {}}
         return data
 
     def _save(self):
-        path = Path(self.storage_file)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.state, indent=2))
-        temp.replace(path)
+        from core.state_store import save_state
+        save_state(self._db_key, self.state, cache_path=self.storage_file)
 
     def _fetch_daily(self, symbol):
         if self._fetch is not None:

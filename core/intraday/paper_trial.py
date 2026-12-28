@@ -3,8 +3,9 @@
 import json
 import logging
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 
 from core.indicators import compute_indicator_snapshot
 from core.execution_policy import (
@@ -81,13 +82,10 @@ logger = logging.getLogger("paper_trial")
 
 def _load_video_watchlist():
     """Return set of NSE symbols mentioned in Strategy Lab videos for next-day review."""
-    path = Path("data/video_watchlist.json")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("symbols"), dict):
-            return {sym.upper().removesuffix(".NS") for sym in data["symbols"]}
-    except (OSError, ValueError):
-        pass
+    from core.state_store import load_state
+    data = load_state("video_watchlist", fallback_path=Path("data/video_watchlist.json"), default=dict)
+    if isinstance(data, dict) and isinstance(data.get("symbols"), dict):
+        return {sym.upper().removesuffix(".NS") for sym in data["symbols"]}
     return set()
 
 
@@ -272,7 +270,8 @@ class SessionTape:
 
 
 class PaperTrialDesk(PaperTradingDesk):
-    def __init__(self, storage_file):
+    def __init__(self, storage_file, db_key: Optional[str] = None):
+        self._db_key = db_key
         self.schedule_available = False
         self.last_scan = None
         self.status = "paused"
@@ -295,15 +294,21 @@ class PaperTrialDesk(PaperTradingDesk):
         self.market_regimes = {}
         self.cooldowns = {}
         self.correlation_returns = None
-        self.discovery = DailyDiscovery(Path(storage_file).with_name("paper_trial_discovery.json"))
-        self.review_history = ReviewHistory(Path(storage_file).with_name("paper_trial_review.json"))
+        self.discovery = DailyDiscovery(
+            Path(storage_file).with_name("paper_trial_discovery.json"),
+            db_key="paper_trial_discovery" if db_key else None,
+        )
+        self.review_history = ReviewHistory(
+            Path(storage_file).with_name("paper_trial_review.json"),
+            use_db=bool(db_key),
+        )
         super().__init__(initial_capital=STARTING_CAPITAL, storage_file=str(storage_file))
 
     def _load_state(self):
+        from core.state_store import load_state
+        data = load_state(self._db_key, fallback_path=self.storage_file, default=None)
         super()._load_state()
-        try:
-            data = json.loads(Path(self.storage_file).read_text())
-        except (OSError, ValueError):
+        if not isinstance(data, dict):
             return
         self.auto_trade_enabled = data.get("enabled") is True
         self.last_scan = data.get("last_scan")
@@ -361,10 +366,7 @@ class PaperTrialDesk(PaperTradingDesk):
             self.correlation_returns = data["correlation_returns"]
 
     def _save_state(self):
-        path = Path(self.storage_file)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps({
+        payload = {
             "initial_capital": self.initial_capital, "cash": self.cash, "positions": self.positions,
             "equity_high_water_mark": self.equity_high_water_mark,
             "equity_high_water_mark_at": self.equity_high_water_mark_at,
@@ -388,8 +390,9 @@ class PaperTrialDesk(PaperTradingDesk):
             "market_regimes": self.market_regimes,
             "cooldowns": self.cooldowns,
             "correlation_returns": self.correlation_returns,
-        }, indent=2))
-        temp.replace(path)
+        }
+        from core.state_store import save_state
+        save_state(self._db_key, payload, cache_path=self.storage_file)
         self.equity_high_water_mark_persisted = True
 
     def register_validation_artifact(

@@ -105,13 +105,8 @@ MAX_TM_HISTORY = 20
 
 def _load_tm_history() -> list:
     """Saved Time Machine runs (oldest first). Migrates the old single-doc file."""
-    if not os.path.exists(TM_FILE):
-        return []
-    try:
-        with open(TM_FILE, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (ValueError, OSError):
-        return []
+    from core.state_store import load_state
+    data = load_state("timemachine", fallback_path=TM_FILE, default=list, expect_list=True)
     if isinstance(data, list):
         return [d for d in data if isinstance(d, dict)]
     if isinstance(data, dict):
@@ -123,12 +118,10 @@ def _save_tm(doc: dict) -> None:
     """Append a Time Machine run to the history, capped at 20."""
     runs = _load_tm_history()
     runs.append(doc)
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = TM_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(runs[-MAX_TM_HISTORY:], fh, indent=2, default=_json_default)
-        fh.write("\n")
-    os.replace(tmp, TM_FILE)
+    # Normalize non-finite floats via _json_default before storing in Postgres JSON
+    normalized = json.loads(json.dumps(runs[-MAX_TM_HISTORY:], default=_json_default))
+    from core.state_store import save_state
+    save_state("timemachine", normalized, cache_path=TM_FILE)
 
 
 def parse_clock(text, what):

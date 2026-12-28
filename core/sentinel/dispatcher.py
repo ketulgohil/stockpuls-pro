@@ -88,45 +88,41 @@ class SentinelDispatcher:
         key = f"{symbol}:{category}"
         self.cooldown_tracker[key] = time.time()
 
+    def _db_key_for(self, filepath: str) -> Optional[str]:
+        norm = os.path.normpath(filepath)
+        if norm == os.path.normpath("data/sentinel_alerts.json"):
+            return "sentinel_alerts"
+        if norm == os.path.normpath("data/sentinel_digests.json"):
+            return "sentinel_digests"
+        return None
+
     def save_alert(self, alert: SentinelAlert):
-        os.makedirs(os.path.dirname(self.storage_file), exist_ok=True)
+        from core.state_store import save_state
         alerts = self.get_alerts()
         alerts.insert(0, alert.model_dump())
         alerts = alerts[:100]  # Keep latest 100
-        with open(self.storage_file, "w") as f:
-            json.dump({"alerts": alerts}, f, indent=2)
+        save_state(self._db_key_for(self.storage_file), {"alerts": alerts}, cache_path=self.storage_file)
 
     def get_alerts(self) -> List[Dict[str, Any]]:
-        if os.path.exists(self.storage_file):
-            try:
-                with open(self.storage_file, "r") as f:
-                    data = json.load(f)
-                    return data.get("alerts", [])
-            except Exception:
-                pass
-        return []
+        from core.state_store import load_state
+        data = load_state(self._db_key_for(self.storage_file), fallback_path=self.storage_file, default=dict)
+        return data.get("alerts", []) if isinstance(data, dict) else []
 
     def get_active_alerts(self) -> List[Dict[str, Any]]:
         """Returns the current list of alerts saved in storage."""
         return self.get_alerts()
 
     def save_digest(self, digest: MarketDigest):
-        os.makedirs(os.path.dirname(self.digest_file), exist_ok=True)
+        from core.state_store import save_state
         digests = self.get_digests()
         digests.insert(0, digest.model_dump())
         digests = digests[:30]  # Keep latest 30
-        with open(self.digest_file, "w") as f:
-            json.dump({"digests": digests}, f, indent=2)
+        save_state(self._db_key_for(self.digest_file), {"digests": digests}, cache_path=self.digest_file)
 
     def get_digests(self) -> List[Dict[str, Any]]:
-        if os.path.exists(self.digest_file):
-            try:
-                with open(self.digest_file, "r") as f:
-                    data = json.load(f)
-                    return data.get("digests", [])
-            except Exception:
-                pass
-        return []
+        from core.state_store import load_state
+        data = load_state(self._db_key_for(self.digest_file), fallback_path=self.digest_file, default=dict)
+        return data.get("digests", []) if isinstance(data, dict) else []
 
     async def broadcast_ws(self, message: dict):
         dead_conns = []

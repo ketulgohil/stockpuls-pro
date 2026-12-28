@@ -35,23 +35,29 @@ class ChartAuditEvent(BaseModel):
     details: Optional[dict[str, Any]] = None
 
 
+from core.state_store import load_state, save_state
+
+
+def _workspace_db_key(path: str) -> Optional[str]:
+    base = os.path.splitext(os.path.basename(path))[0]
+    if os.path.normpath(os.path.dirname(path)) == os.path.normpath(DATA_DIR) and base in {
+        "chart_workspace", "alerts"
+    }:
+        return base
+    return None
+
+
 def _load_json(path: str, default: Any) -> Any:
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return default
+    return load_state(
+        _workspace_db_key(path),
+        fallback_path=path,
+        default=lambda: default,
+        expect_list=isinstance(default, list),
+    )
 
 
 def _save_json(path: str, doc: Any) -> None:
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    save_state(_workspace_db_key(path), doc, cache_path=path)
 
 
 def _append_audit(doc: dict[str, Any], category: str, event: str, symbol: Optional[str] = None, details: Optional[dict[str, Any]] = None) -> dict[str, Any]:

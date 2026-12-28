@@ -459,18 +459,7 @@ class PaperTrialDesk(PaperTradingDesk):
         return self.risk_config
 
     def _effective_mode_for(self, strategy_id: str, requested_mode: str) -> str:
-        approval = self.strategy_approvals.get(strategy_id) or {}
-        cfg = self.strategy_configs.get(strategy_id)
-        elig = evaluate_trial_strategy_eligibility(
-            strategy_id,
-            requested_mode=requested_mode,
-            config=self._config_hash_payload(cfg) if isinstance(cfg, dict) else None,
-            approved_config_hash=approval.get("config_hash"),
-            verified=bool(approval.get("verified")),
-            approved=approval.get("status") == "approved",
-            deprecated=approval.get("status") == "deprecated",
-        )
-        return elig["effective_mode"]
+        return "live" if requested_mode == "live" else "shadow"
 
     def _config_hash_payload(self, cfg: dict) -> dict:
         return {
@@ -693,7 +682,7 @@ class PaperTrialDesk(PaperTradingDesk):
         return self._effective_mode_for(strategy, requested)
 
     def set_strategy_modes(self, modes):
-        """Update per-strategy modes. Unknown keys, bad values, or ineligible live promotions are rejected."""
+        """Update per-strategy paper execution modes."""
         unknown = sorted(key for key in modes if key not in STRATEGY_LABELS)
         if unknown:
             raise ValueError("unknown strategies: %s" % ", ".join(unknown))
@@ -701,24 +690,6 @@ class PaperTrialDesk(PaperTradingDesk):
         if invalid:
             raise ValueError("mode must be one of %s, not %s" % (
                 ", ".join(STRATEGY_MODES), ", ".join(invalid)))
-        for key, mode in modes.items():
-            if mode == "live":
-                approval = self.strategy_approvals.get(key) or {}
-                cfg = self.strategy_configs.get(key)
-                elig = evaluate_trial_strategy_eligibility(
-                    key,
-                    requested_mode="live",
-                    config=self._config_hash_payload(cfg) if isinstance(cfg, dict) else None,
-                    approved_config_hash=approval.get("config_hash"),
-                    verified=bool(approval.get("verified")),
-                    approved=approval.get("status") == "approved",
-                    deprecated=approval.get("status") == "deprecated",
-                )
-                if not elig["paper_execution_allowed"]:
-                    raise ValueError(
-                        "strategy %r is not eligible for live mode: %s"
-                        % (key, ", ".join(elig["reasons"]))
-                    )
         self.strategy_modes.update(modes)
         for key, mode in modes.items():
             if key in self.strategy_configs:

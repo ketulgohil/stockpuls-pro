@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, ArrowUpRight, BarChart3, Bell, Layers3, Wallet, Zap } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api, ApiError } from '@/api/client';
-import { formatQuoteChange, formatQuotePrice } from '@/api/liveQuotes';
+import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { useLivePortfolio } from '@/api/livePortfolio';
 import { sentinelQueries } from '@/api/sentinel';
 import { Badge } from '@/components/ui/badge';
@@ -34,6 +34,18 @@ function PaperAutoSection() {
   const needsKey = isUnauthorized(trial.error);
   const data = needsKey ? undefined : trial.data;
   const positions = data?.positions.filter(position => position.status === 'OPEN') ?? [];
+  const quotes = useLiveQuotes(positions.map(position => position.symbol), true);
+  const livePositions = positions.map(position => {
+    const mark = quotes.data?.[position.symbol.toUpperCase()]?.price ?? position.current_price;
+    const unrealizedPnl = Number.isFinite(mark) ? (mark - position.entry_price) * position.quantity : position.unrealized_pnl;
+    return { ...position, mark, unrealizedPnl };
+  });
+  const openPnl = livePositions.length > 0
+    ? livePositions.reduce((sum, position) => sum + (Number.isFinite(position.unrealizedPnl) ? position.unrealizedPnl : 0), 0)
+    : data?.unrealized_pnl;
+  const equity = data && openPnl !== undefined && data.unrealized_pnl !== undefined
+    ? data.total_portfolio_value + (openPnl - data.unrealized_pnl)
+    : data?.total_portfolio_value;
   const closed = data?.positions.filter(position => position.status === 'CLOSED').length ?? 0;
   const activity = paperTradeActivity(data).slice(0, 4);
   const paperModes = data?.strategies?.filter(strategy => strategy.mode === 'live').length;
@@ -61,9 +73,9 @@ function PaperAutoSection() {
       </p>}
     {data && <>
       <dl className="dash-paper-metrics">
-        <div><dt>Paper equity</dt><dd>{formatQuotePrice(data.total_portfolio_value)}</dd><span>{formatQuotePrice(data.cash)} available cash</span></div>
+        <div><dt>Paper equity</dt><dd>{formatQuotePrice(equity)}</dd><span>{formatQuotePrice(data.cash)} available cash</span></div>
         <div><dt>Realized gross P&amp;L</dt><dd className={pnlColor(data.realized_pnl)}>{pnl(data.realized_pnl)}</dd><span>{closed} closed {closed === 1 ? 'trade' : 'trades'}</span></div>
-        <div><dt>Open gross P&amp;L</dt><dd className={pnlColor(data.unrealized_pnl)}>{pnl(data.unrealized_pnl)}</dd><span>{positions.length} open {positions.length === 1 ? 'position' : 'positions'}</span></div>
+        <div><dt>Open gross P&amp;L</dt><dd className={pnlColor(openPnl)}>{pnl(openPnl)}</dd><span>{positions.length} open {positions.length === 1 ? 'position' : 'positions'}</span></div>
         <div><dt>Last scan</dt><dd className="dash-scan-time">{lastScan ? <time dateTime={lastScan}>{formatTrialTime(lastScan)} IST</time> : '—'}</dd><span>{paperModes === undefined ? 'Strategy modes unavailable' : `${paperModes} of ${data.strategies?.length} in paper execution`}</span></div>
       </dl>
       <div className="dash-paper-detail">
@@ -72,10 +84,10 @@ function PaperAutoSection() {
           {positions.length ? <div className="dash-table-region" tabIndex={0} role="region" aria-label="Open paper positions">
             <table className="dash-table">
               <thead><tr>{['Symbol', 'Qty', 'Entry', 'Last mark', 'Gross P&L'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-              <tbody>{positions.map(position => <tr key={position.id}>
+              <tbody>{livePositions.map(position => <tr key={position.id}>
                 <th scope="row"><Link to={`/chart?symbol=${encodeURIComponent(position.symbol)}`}>{formatStockSymbol(position.symbol)}</Link></th>
                 <td>{position.quantity}</td><td>{formatQuotePrice(position.entry_price)}</td>
-                <td>{formatQuotePrice(position.current_price)}</td><td className={pnlColor(position.unrealized_pnl)}>{pnl(position.unrealized_pnl)}</td>
+                <td>{formatQuotePrice(position.mark)}</td><td className={pnlColor(position.unrealizedPnl)}>{pnl(position.unrealizedPnl)}</td>
               </tr>)}</tbody>
             </table>
           </div> : <p className="dash-empty">No open paper positions.</p>}

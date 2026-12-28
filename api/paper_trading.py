@@ -765,6 +765,76 @@ async def get_auto_trial_review(
     return trial_desk.review_history.review(session, strategy)
 
 
+class ManualTrialOrderRequest(BaseModel):
+    symbol: str
+    side: str
+    quantity: int
+    price: float
+    stop_loss: Optional[float] = None
+    target: Optional[float] = None
+    tag: Optional[str] = None
+
+
+@router.post("/auto-trial/order")
+async def place_manual_trial_order(
+    req: ManualTrialOrderRequest,
+    auth: bool = Depends(verify_api_key),
+):
+    """Place a manual paper BUY/SELL order against the unified auto-trial ledger."""
+    clean_symbol = req.symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+    side = req.side.upper().strip()
+    if not clean_symbol:
+        raise HTTPException(400, "Valid symbol is required")
+    if side not in ("BUY", "SELL"):
+        raise HTTPException(400, "side must be BUY or SELL")
+    if req.quantity <= 0:
+        raise HTTPException(400, "Quantity must be positive")
+    if not math.isfinite(req.price) or req.price <= 0:
+        raise HTTPException(400, "Valid price is required")
+
+    now_iso = datetime.now(IST).isoformat()
+    try:
+        if side == "BUY":
+            stop_loss = float(req.stop_loss) if req.stop_loss and req.stop_loss > 0 else round(req.price * 0.95, 2)
+            target = float(req.target) if req.target and req.target > 0 else round(req.price * 1.10, 2)
+            notes = (req.tag or "").strip() or "Manual order"
+            position = trial_desk.execute_buy(
+                clean_symbol,
+                int(req.quantity),
+                stop_loss,
+                target,
+                notes=notes,
+                entry_price=float(req.price),
+                entry_time=now_iso,
+                price_source="manual_order",
+                metadata={
+                    "session_day": now_iso[:10],
+                    "strategy": "manual",
+                    "signal_source": notes,
+                    "direction": "LONG",
+                    "product_type": "CNC",
+                },
+            )
+            return {"status": "success", "position": position, "account": trial_desk.review()}
+
+        # SELL: close matching open position quantity on the unified ledger
+        open_match = next(
+            (p for p in trial_desk.positions if p.get("status") == "OPEN" and p.get("symbol") == clean_symbol),
+            None,
+        )
+        if not open_match:
+            raise HTTPException(400, f"No open paper position found for {clean_symbol} to sell.")
+        closed = trial_desk.close_position(
+            open_match["id"],
+            exit_price=float(req.price),
+            reason="MANUAL_EXIT",
+            exit_time=now_iso,
+        )
+        return {"status": "success", "position": closed, "account": trial_desk.review()}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @router.put("/auto-trial")
 async def set_auto_trial(req: TrialControl, auth: bool = Depends(verify_api_key)):
     trial_desk.set_enabled(req.enabled)

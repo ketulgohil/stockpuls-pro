@@ -214,7 +214,25 @@ def test_non_finite_and_non_positive_marks_are_data_quality_failures():
     )
     assert result["missing_marks"] == ["NAN", "ZERO"]
     assert result["mark_data_quality"]["missing_symbols"] == ["NAN", "ZERO"]
+    assert result["mark_data_quality"]["invalid_symbols"] == ["NAN", "ZERO"]
+    assert "invalid_current_price" in result["mark_data_quality"]["reasons"]
     assert result["mark_data_quality"]["status"] == "unavailable"
+
+
+def test_missing_and_invalid_marks_are_distinguished():
+    result = compute_portfolio_risk_summary(
+        account_id="auto_trial",
+        cash=1_000.0,
+        initial_capital=1_000.0,
+        positions=[
+            {"symbol": "MISSING", "quantity": 1, "entry_price": 100, "current_price": None},
+            {"symbol": "NEGATIVE", "quantity": 1, "entry_price": 100, "current_price": -1},
+            {"symbol": "TEXT", "quantity": 1, "entry_price": 100, "current_price": "not-a-price"},
+        ],
+    )
+
+    assert result["mark_data_quality"]["missing_symbols"] == ["MISSING", "NEGATIVE", "TEXT"]
+    assert result["mark_data_quality"]["invalid_symbols"] == ["NEGATIVE", "TEXT"]
 
 
 def test_timestamped_missing_values_are_unavailable_with_raw_observation_metadata():

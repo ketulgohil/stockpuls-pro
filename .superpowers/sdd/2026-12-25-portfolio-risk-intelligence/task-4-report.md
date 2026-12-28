@@ -54,3 +54,23 @@ Implemented and committed Task 4 only.
 ## Round 1 concerns
 - Existing unrelated working-tree modifications remain untouched.
 - Full frontend lint remains outside this fix scope and retains the previously reported unrelated warnings.
+
+# Round 2 Fix Report
+
+## Findings addressed
+- Fresh paper desks now initialize `equity_high_water_mark_at` at creation before the first state save; reload retains it, and lower-equity updates leave the HWM timestamp unchanged.
+- Risk summaries now emit `mark_data_quality.invalid_symbols` and the `invalid_current_price` reason for non-null NaN, zero, negative, or nonnumeric current prices, while preserving missing-symbol reporting.
+- The dashboard contract and Mark quality section render invalid symbols and their backend reasons without changing the existing warning/breach behavior.
+
+## Round 2 tests and verification
+- TDD red run: the new invalid-mark UI assertion failed before implementation.
+- Focused Vitest: `npm test -- --run src/features/trading/PortfolioRiskPanel.test.tsx` — 8 tests passed.
+- Frontend typecheck: `npm run typecheck` — passed.
+- Changed-file ESLint — passed with `--max-warnings 0`.
+- Backend Python compile check — passed.
+- Backend HWM reload and invalid-mark smoke checks — passed.
+- Full Python pytest was not runnable because the environment has no `pytest` module (`python3: No module named pytest`).
+
+## Round 2 concerns
+- Existing unrelated working-tree modifications remain untouched.
+- Full frontend lint retains the previously reported unrelated warnings.

@@ -88,6 +88,22 @@ def test_equity_high_water_mark_initializes_persists_and_is_monotonic(tmp_path):
     assert restored.equity_high_water_mark_at == marked_at
 
 
+def test_fresh_hwm_timestamp_is_persisted_and_survives_reload(tmp_path):
+    path = tmp_path / "fresh-hwm.json"
+    desk = PaperTradingDesk(initial_capital=1000.0, storage_file=str(path))
+
+    created_at = desk.equity_high_water_mark_at
+    assert created_at
+    assert desk.equity_high_water_mark_persisted is True
+    assert json.loads(path.read_text())["equity_high_water_mark_at"] == created_at
+
+    desk.sync_authoritative_account_state(900.0, current_equity=900.0)
+    assert desk.equity_high_water_mark_at == created_at
+
+    restored = PaperTradingDesk(initial_capital=1.0, storage_file=str(path))
+    assert restored.equity_high_water_mark_at == created_at
+
+
 def test_legacy_hwm_below_initial_capital_is_corrected_and_persisted(tmp_path):
     path = tmp_path / "legacy-hwm.json"
     path.write_text(json.dumps({

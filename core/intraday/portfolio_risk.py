@@ -45,6 +45,7 @@ def compute_portfolio_risk_summary(
     missing_stops: List[str] = []
     unknown_sector_symbols: List[str] = []
     stale_marks: List[str] = []
+    invalid_mark_symbols: List[str] = []
     missing_timestamp_symbols: List[str] = []
     future_mark_symbols: List[str] = []
     mark_quality_reasons: List[str] = []
@@ -70,6 +71,8 @@ def compute_portfolio_risk_summary(
         mark = pos.get("current_price")
         entry = float(pos.get("entry_price") or 0.0)
         mark_available = mark is not None and _finite_positive(mark)
+        if mark is not None and not mark_available:
+            invalid_mark_symbols.append(sym)
         mark_timestamp = next((pos.get(key) for key in mark_timestamp_keys if pos.get(key) is not None), None)
         if mark_available and mark_freshness_seconds is not None and (
             not freshness_valid or not now_valid
@@ -142,6 +145,7 @@ def compute_portfolio_risk_summary(
         missing_timestamp_symbols,
         future_mark_symbols,
         mark_quality_reasons,
+        invalid_mark_symbols,
     )
     sector_quality = {
         "status": "available" if not unknown_sector_symbols else "unavailable",
@@ -216,15 +220,21 @@ def _mark_data_quality(
     missing_timestamp_symbols: Sequence[str],
     future_mark_symbols: Sequence[str],
     reasons: Sequence[str],
+    invalid_symbols: Sequence[str],
 ) -> Dict[str, Any]:
     unavailable = sorted(set(missing_marks))
+    invalid = sorted(set(invalid_symbols))
+    quality_reasons = set(reasons)
+    if invalid:
+        quality_reasons.add("invalid_current_price")
     return {
         "status": "available" if not unavailable and not reasons else "unavailable",
         "missing_symbols": unavailable,
+        "invalid_symbols": invalid,
         "stale_symbols": sorted(set(stale_marks)),
         "missing_timestamp_symbols": sorted(set(missing_timestamp_symbols)),
         "future_symbols": sorted(set(future_mark_symbols)),
-        "reasons": sorted(set(reasons)),
+        "reasons": sorted(quality_reasons),
     }
 
 

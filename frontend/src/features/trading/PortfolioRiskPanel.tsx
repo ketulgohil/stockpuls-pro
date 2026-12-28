@@ -33,6 +33,7 @@ export interface PortfolioRiskSummary {
   mark_data_quality?: {
     status: 'available' | 'unavailable';
     missing_symbols?: string[];
+    invalid_symbols?: string[];
     stale_symbols?: string[];
     missing_timestamp_symbols?: string[];
     future_symbols?: string[];
@@ -96,6 +97,7 @@ export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultA
   const missingMarkSymbols = data
     ? uniqueSymbols(data.missing_marks, markQuality?.missing_symbols)
     : [];
+  const invalidMarkSymbols = markQuality?.invalid_symbols ?? [];
   const staleMarkSymbols = data
     ? uniqueSymbols(data.stale_marks, markQuality?.stale_symbols)
     : [];
@@ -206,11 +208,12 @@ export function PortfolioRiskPanel({ defaultAccount = 'auto_trial' }: { defaultA
             <div className="grid gap-3 sm:grid-cols-3">
               <section aria-labelledby="mark-quality-heading" className="rounded border border-border/60 p-2.5">
                 <h4 id="mark-quality-heading" className="text-xs font-semibold">Mark quality</h4>
-                {markQuality?.status === 'unavailable' || missingMarkSymbols.length > 0 || staleMarkSymbols.length > 0 || missingTimestampSymbols.length > 0 || futureMarkSymbols.length > 0 ? (
+                {markQuality?.status === 'unavailable' || missingMarkSymbols.length > 0 || invalidMarkSymbols.length > 0 || staleMarkSymbols.length > 0 || missingTimestampSymbols.length > 0 || futureMarkSymbols.length > 0 ? (
                   <div className="mt-1 space-y-1 text-xs text-warning" role="status">
                     {markQuality?.status === 'unavailable' && <div>Mark quality unavailable</div>}
                     {staleMarkSymbols.length > 0 && <div>Stale marks: {staleMarkSymbols.join(', ')}</div>}
                     {missingMarkSymbols.length > 0 && <div>Missing live marks: {missingMarkSymbols.join(', ')}</div>}
+                    {invalidMarkSymbols.length > 0 && <div>Invalid marks: {invalidMarkSymbols.join(', ')}</div>}
                     {missingTimestampSymbols.length > 0 && <div>Missing mark timestamps: {missingTimestampSymbols.join(', ')}</div>}
                     {futureMarkSymbols.length > 0 && <div>Future marks: {futureMarkSymbols.join(', ')}</div>}
                     {markQualityReasons.length > 0 && <div>Reasons: {markQualityReasons.map(readable).join(', ')}</div>}

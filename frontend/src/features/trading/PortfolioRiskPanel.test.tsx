@@ -49,6 +49,7 @@ function riskSummary(overrides: Partial<PortfolioRiskSummary> = {}): PortfolioRi
     mark_data_quality: {
       status: 'available',
       missing_symbols: [],
+      invalid_symbols: [],
       stale_symbols: [],
       missing_timestamp_symbols: [],
       future_symbols: [],
@@ -264,5 +265,24 @@ describe('PortfolioRiskPanel', () => {
     expect(await screen.findByText(/Mark quality unavailable/i)).toBeInTheDocument();
     expect(screen.getByText(/Reasons: invalid now/i)).toBeInTheDocument();
     expect(screen.getByRole('alert', { name: 'Blocking portfolio risk breaches' })).toBeInTheDocument();
+  });
+
+  it('renders invalid mark symbols and their backend reason', async () => {
+    vi.mocked(api.get).mockResolvedValue(riskSummary({
+      mark_data_quality: {
+        status: 'unavailable',
+        missing_symbols: ['MISSING'],
+        invalid_symbols: ['ZERO', 'NAN'],
+        stale_symbols: [],
+        missing_timestamp_symbols: [],
+        future_symbols: [],
+        reasons: ['invalid_current_price'],
+      },
+    }));
+
+    renderPanel();
+
+    expect(await screen.findByText(/Invalid marks: ZERO, NAN/i)).toBeInTheDocument();
+    expect(screen.getByText(/Reasons: invalid current price/i)).toBeInTheDocument();
   });
 });

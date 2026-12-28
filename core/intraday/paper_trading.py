@@ -31,7 +31,7 @@ class PaperTradingDesk:
         self.reset_generation: int = 0
         self.last_reset_key: Optional[str] = None
         self.equity_high_water_mark = float(initial_capital)
-        self.equity_high_water_mark_at: Optional[str] = None
+        self.equity_high_water_mark_at: Optional[str] = datetime.now(timezone.utc).isoformat()
         self.equity_high_water_mark_persisted = False
         self.equity_high_water_mark_legacy_initialized = False
         self._hwm_needs_persist = True

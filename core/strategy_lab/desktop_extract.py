@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -25,6 +26,37 @@ def _extract_python() -> Optional[Path]:
     return None
 
 
+def _select_extractor_command(input_path: Path, artifacts_dir: Path) -> Optional[tuple[str, List[str]]]:
+    """Choose extractor backend: STRATEGY_LAB_EXTRACTOR=gemini, local desktop venv, or Gemini API fallback."""
+    from .gemini_extract import is_gemini_extractor_available
+
+    preference = os.getenv("STRATEGY_LAB_EXTRACTOR", "").strip().lower()
+    desktop_python = _extract_python()
+
+    if preference == "gemini" and is_gemini_extractor_available():
+        return (
+            "gemini",
+            [sys.executable, "-m", "core.strategy_lab.gemini_extract", str(input_path), str(artifacts_dir)],
+        )
+    if desktop_python is not None:
+        return (
+            "desktop",
+            [str(desktop_python), str(PROBE_SCRIPT), "extract", str(input_path), str(artifacts_dir)],
+        )
+    if is_gemini_extractor_available():
+        return (
+            "gemini",
+            [sys.executable, "-m", "core.strategy_lab.gemini_extract", str(input_path), str(artifacts_dir)],
+        )
+    return None
+
+
+def _extractor_available() -> bool:
+    from .gemini_extract import is_gemini_extractor_available
+
+    return _extract_python() is not None or is_gemini_extractor_available()
+
+
 def _extraction_dir(source_id: str, store_root: Path) -> Path:
     if not _SAFE_ID.fullmatch(source_id):
         raise ValueError("invalid source id")
@@ -37,25 +69,27 @@ def trigger_desktop_extraction(
     data: bytes,
     store_root: Path,
 ) -> Optional[Dict[str, Any]]:
-    """Launch strategy_lab_probe.py extract in the background if desktop venv exists."""
-    python_exe = _extract_python()
-    if python_exe is None:
-        return None
-
+    """Launch desktop venv extractor or Gemini API fallback in the background."""
     out_dir = _extraction_dir(source_id, store_root)
     artifacts_dir = out_dir / "output"
+    safe_name = _SAFE_NAME.sub("_", Path(filename or "video.mp4").name).lstrip(".") or "video.mp4"
+    input_path = out_dir / safe_name
+
+    selected = _select_extractor_command(input_path, artifacts_dir)
+    if selected is None:
+        return None
+    engine, command = selected
+
     if artifacts_dir.exists():
         shutil.rmtree(artifacts_dir, ignore_errors=True)
     out_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = _SAFE_NAME.sub("_", Path(filename or "video.mp4").name).lstrip(".") or "video.mp4"
-    input_path = out_dir / safe_name
     input_path.write_bytes(data)
 
     log_path = out_dir / "extract.log"
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
     with log_path.open("wb") as log_file:
         proc = subprocess.Popen(
-            [str(python_exe), str(PROBE_SCRIPT), "extract", str(input_path), str(artifacts_dir)],
+            command,
             cwd=str(REPO_ROOT),
             env=env,
             stdout=log_file,
@@ -63,7 +97,7 @@ def trigger_desktop_extraction(
             start_new_session=True,
         )
     (out_dir / "pid").write_text(str(proc.pid), encoding="utf-8")
-    return {"status": "started", "pid": proc.pid, "output_dir": str(out_dir / "output")}
+    return {"status": "started", "engine": engine, "pid": proc.pid, "output_dir": str(artifacts_dir)}
 
 
 def _is_pid_running(pid: int) -> bool:
@@ -471,7 +505,7 @@ def get_extraction_status(source_id: str, store_root: Path) -> Dict[str, Any]:
     """Return status and available artifact metadata for a source's desktop extraction."""
     out_dir = _extraction_dir(source_id, store_root)
     artifacts_dir = out_dir / "output"
-    available = _extract_python() is not None
+    available = _extractor_available()
 
     if not out_dir.exists():
         return {

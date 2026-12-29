@@ -48,24 +48,46 @@ def _write_offset(offset: int, path: Path = OFFSET_PATH) -> None:
         pass
 
 
+BOT_COMMANDS = [
+    {"command": "q", "description": "Live quote & day stats (/q RELIANCE)"},
+    {"command": "chart", "description": "Candlestick PNG chart with alert lines"},
+    {"command": "alerts", "description": "List active alerts with pause/delete"},
+    {"command": "alert", "description": "Create whole-rupee alert (/alert TCS > 4000)"},
+    {"command": "paper", "description": "Open paper positions & today's P&L"},
+    {"command": "portfolio", "description": "Holdings summary & day P&L"},
+    {"command": "lab", "description": "Review Strategy Lab drafts"},
+    {"command": "topics", "description": "View Forum Topic routing"},
+    {"command": "settopic", "description": "Route alerts/paper/sentinel/digests"},
+    {"command": "help", "description": "List all bot commands & features"},
+]
+
+
 def _help_text() -> str:
     return "\n".join([
-        "StockPulse Pro Telegram Bot",
+        "<b>StockPulse Pro — Telegram Features</b>",
         "",
-        "/q SYMBOL            — Live quote & day stats",
-        "/chart SYMBOL        — Candlestick PNG snapshot with alert lines",
-        "/alerts              — List active alerts (pause/delete buttons)",
-        "/alert SYMBOL > PX   — Create whole-rupee alert",
-        "/paper               — Open paper positions & today's P&L",
-        "/portfolio           — Holdings summary & day P&L",
-        "/lab                 — Review Strategy Lab drafts (approve/discard)",
-        "/topics              — View Forum Topic routing",
-        "/settopic CH [ID]    — Route alerts/paper/sentinel/strategy_lab/digests",
-        "/help                — Show this menu",
+        "<b>Market &amp; Portfolio</b>",
+        "• <code>/q SYMBOL</code> — Live LTP, %, day H/L, VWAP &amp; volume",
+        "• <code>/chart SYMBOL</code> — 3M daily PNG chart with alert lines",
+        "• <code>/paper</code> — Open paper trades &amp; today's P&amp;L",
+        "• <code>/portfolio</code> — Holdings value, P&amp;L &amp; top mover",
         "",
-        "Tips:",
-        "• Send any plain question to ask Gemini AI about the market.",
-        "• Forward any trading reel link or video to queue it in Strategy Lab.",
+        "<b>Alerts &amp; Strategy Lab</b>",
+        "• <code>/alerts</code> — Active alerts with Pause / Delete buttons",
+        "• <code>/alert SYMBOL &gt; PRICE</code> — Create whole-rupee alert",
+        "• <code>/lab</code> — Approve or discard Strategy Lab drafts",
+        "",
+        "<b>Forum Topics</b>",
+        "• <code>/topics</code> — View topic routing",
+        "• <code>/settopic CHANNEL [ID]</code> — Route <code>alerts</code>, <code>paper</code>, <code>sentinel</code>, <code>strategy_lab</code>, <code>digests</code>",
+        "",
+        "<b>Automatic Features (no command needed)</b>",
+        "• Ask any plain-text question → Gemini AI market Q&amp;A",
+        "• Forward a reel link or video → Strategy Lab inbox",
+        "• Scheduled IST briefs → 08:45 pre-market, 15:05 MIS heads-up, 15:45 EOD wrap",
+        "• Auto-pushes → Price alerts, paper fills/exits, Sentinel alerts &amp; digests",
+        "",
+        "<code>/help</code> — Show this menu",
     ])
 
 
@@ -486,8 +508,10 @@ def _handle_message(token: str, creds: tuple[str, str], msg: dict, update_id: in
         cmd = parts[0].split("@", 1)[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
         markup = None
+        parse_mode = None
         if cmd in ("/start", "/help"):
             reply = _help_text()
+            parse_mode = "HTML"
         elif cmd in ("/q", "/quote"):
             reply = _format_quote(arg) if arg else "Usage: /q SYMBOL (example: /q RELIANCE)"
         elif cmd == "/chart":
@@ -516,8 +540,9 @@ def _handle_message(token: str, creds: tuple[str, str], msg: dict, update_id: in
             reply = _handle_settopic(arg, msg)
         else:
             reply = f"Unknown command: {cmd}\n\n{_help_text()}"
+            parse_mode = "HTML"
         try:
-            telegram.send_telegram(creds, reply, reply_markup=markup, message_thread_id=thread_id)
+            telegram.send_telegram(creds, reply, parse_mode=parse_mode, reply_markup=markup, message_thread_id=thread_id)
         except telegram.TelegramError as exc:
             logger.warning("Failed to reply to Telegram command %s: %s", cmd, exc)
         return True
@@ -593,6 +618,19 @@ async def telegram_bot_loop() -> None:
 
     store = Store()
     logger.info("Starting unified StockPulse Telegram bot loop")
+    config = telegram.read_json(telegram.CONFIG_PATH)
+    creds = telegram.telegram_credentials(config)
+    if creds:
+        try:
+            await asyncio.to_thread(
+                telegram.call_telegram_api,
+                creds[0],
+                "setMyCommands",
+                {"commands": BOT_COMMANDS},
+                10,
+            )
+        except Exception as exc:
+            logger.warning("Failed to register Telegram bot commands menu: %s", exc)
     while True:
         try:
             await asyncio.to_thread(poll_telegram_bot_once, store)

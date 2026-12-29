@@ -86,7 +86,11 @@ def deliver_paper_telegram(ledger_path, receipts_path):
         if latest.get("paper_trades_since") != config.get("paper_trades_since") or telegram.telegram_credentials(latest) != credentials:
             break
         try:
-            telegram.send_telegram(credentials, _message(traded_at, kind, position))
+            thread_id = telegram.topic_id(latest, "paper")
+            if thread_id:
+                telegram.send_telegram(credentials, _message(traded_at, kind, position), message_thread_id=thread_id)
+            else:
+                telegram.send_telegram(credentials, _message(traded_at, kind, position))
         except telegram.TelegramError as error:
             logger.warning("Paper Telegram delivery pending: %s", error)
             return max(30, error.retry_after)

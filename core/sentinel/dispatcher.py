@@ -5,6 +5,7 @@ import urllib.request
 import urllib.parse
 from typing import List, Dict, Any, Optional
 from datetime import datetime
+from core import telegram
 from core.sentinel.types import SentinelAlert, MarketDigest
 
 def _short(text: str, limit: int = 140) -> str:
@@ -59,6 +60,26 @@ def format_sentinel_telegram(alert: SentinelAlert) -> str:
         lines.append("\n" + "  |  ".join(parts))
 
     lines.append("\n_Research only · not an order_")
+    return "\n".join(lines)
+
+
+def format_digest_telegram(digest: MarketDigest) -> str:
+    """Format a concise Sentinel market digest for Telegram."""
+    label = str(digest.routine_type or "DIGEST").replace("_", " ").title()
+    lines = [f"📰 *{label}*", _short(digest.title, 120) or "Market Digest"]
+    summary = _short(digest.summary, 300)
+    if summary:
+        lines.append(f"\n{summary}")
+    if digest.macro_cues:
+        lines.append("\n*Macro:* " + "; ".join(_short(c, 80) for c in digest.macro_cues[:3]))
+    if digest.top_stocks_in_focus:
+        lines.append("*Focus:* " + ", ".join(_short(s, 30) for s in digest.top_stocks_in_focus[:6]))
+    if digest.sector_leaders:
+        lines.append("🟢 *Leaders:* " + ", ".join(_short(s, 30) for s in digest.sector_leaders[:3]))
+    if digest.sector_laggards:
+        lines.append("🔴 *Laggards:* " + ", ".join(_short(s, 30) for s in digest.sector_laggards[:3]))
+    if digest.data_as_of:
+        lines.append(f"\n_As of {digest.data_as_of}_")
     return "\n".join(lines)
 
 
@@ -137,33 +158,36 @@ class SentinelDispatcher:
     def send_telegram(self, alert: SentinelAlert):
         if not self.telegram_alerts_enabled:
             return
-        config_path = "data/telegram_config.json"
-        bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
-        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-
-        if os.path.exists(config_path):
-            try:
-                with open(config_path, "r") as f:
-                    cfg = json.load(f)
-                bot_token = cfg.get("bot_token") or bot_token
-                chat_id = cfg.get("chat_id") or chat_id
-            except Exception:
-                pass
-
-        if not bot_token or not chat_id:
+        config = telegram.read_json(telegram.CONFIG_PATH)
+        creds = telegram.telegram_credentials(config)
+        if not creds:
             return
-
         try:
-            text = format_sentinel_telegram(alert)
-            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-            data = urllib.parse.urlencode({
-                "chat_id": chat_id,
-                "text": text,
-                "parse_mode": "Markdown",
-                "disable_web_page_preview": "true",
-            }).encode("utf-8")
-            req = urllib.request.Request(url, data=data)
-            urllib.request.urlopen(req, timeout=5)
+            telegram.send_telegram(
+                creds,
+                format_sentinel_telegram(alert),
+                parse_mode="Markdown",
+                disable_web_page_preview=True,
+                message_thread_id=telegram.topic_id(config, "sentinel"),
+            )
+        except Exception:
+            pass
+
+    def send_digest_telegram(self, digest: MarketDigest):
+        if not self.telegram_alerts_enabled:
+            return
+        config = telegram.read_json(telegram.CONFIG_PATH)
+        creds = telegram.telegram_credentials(config)
+        if not creds:
+            return
+        try:
+            telegram.send_telegram(
+                creds,
+                format_digest_telegram(digest),
+                parse_mode="Markdown",
+                disable_web_page_preview=True,
+                message_thread_id=telegram.topic_id(config, "digests"),
+            )
         except Exception:
             pass
 
@@ -175,5 +199,6 @@ class SentinelDispatcher:
     async def dispatch_digest(self, digest: MarketDigest):
         self.save_digest(digest)
         await self.broadcast_ws({"type": "SENTINEL_DIGEST", "digest": digest.model_dump()})
+        self.send_digest_telegram(digest)
 
 dispatcher = SentinelDispatcher()

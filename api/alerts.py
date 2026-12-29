@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import html
 import json
+import logging
 import os
 import math
 from functools import wraps
@@ -38,6 +40,92 @@ from core.auth import verify_api_key
 from api.advanced import send_telegram_message
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
+logger = logging.getLogger(__name__)
+
+PRICE_RULE_TYPES = {
+    "above",
+    "below",
+    "target",
+    "stop",
+    "cross_above",
+    "cross_below",
+    "enter_range",
+    "leave_range",
+}
+MAX_TELEGRAM_ATTEMPTS = 5
+
+
+_ALERT_META = {
+    "above": ("📈", "Above Alert"),
+    "cross_above": ("📈", "Crossed Above"),
+    "below": ("📉", "Below Alert"),
+    "cross_below": ("📉", "Crossed Below"),
+    "target": ("🎯", "Target Hit"),
+    "stop": ("🛑", "Stop Hit"),
+    "pct_move": ("⚡", "Price Move"),
+    "opening_bell": ("🔔", "Opening Bell"),
+    "time": ("⏰", "Reminder"),
+    "enter_range": ("↔️", "Entered Range"),
+    "leave_range": ("↕️", "Left Range"),
+    "rsi_above": ("📈", "RSI Crossed Above"),
+    "rsi_below": ("📉", "RSI Crossed Below"),
+    "ma_cross_above": ("📈", "SMA Crossed Above"),
+    "ma_cross_below": ("📉", "SMA Crossed Below"),
+}
+
+
+def _fmt_rupee(value: Optional[float], decimals: int = 2) -> str:
+    if value is None or not math.isfinite(float(value)):
+        return "—"
+    v = float(value)
+    if decimals == 0 or v.is_integer():
+        return f"₹{v:,.0f}"
+    return f"₹{v:,.{decimals}f}"
+
+
+def format_alert_telegram(rule: dict, body: str, rung_ts: str) -> str:
+    """Format a clean, scannable HTML Telegram alert message."""
+    raw_sym = str(rule.get("symbol") or "").upper()
+    sym = html.escape(raw_sym.removesuffix(".NS").removesuffix(".BO"))
+    atype = str(rule.get("type") or "")
+    icon, label = _ALERT_META.get(atype, ("🔔", atype.replace("_", " ").title() or "Alert"))
+
+    lines = [f"{icon} <b>{sym}</b>  ·  {html.escape(label)}", ""]
+
+    last_price = rule.get("last_price")
+    threshold = rule.get("price")
+    change_pct = rule.get("last_change_pct")
+
+    if atype in ("above", "below", "target", "stop", "cross_above", "cross_below") and last_price is not None:
+        price_str = _fmt_rupee(last_price, decimals=2)
+        if change_pct is not None and math.isfinite(float(change_pct)):
+            price_str += f"  ({float(change_pct):+.2f}%)"
+        lines.append(f"Price:   <b>{html.escape(price_str)}</b>")
+        if threshold is not None:
+            lines.append(f"Level:   <code>{html.escape(_fmt_rupee(threshold, decimals=0 if float(threshold).is_integer() else 2))}</code>")
+    elif atype in ("enter_range", "leave_range") and last_price is not None:
+        lines.append(f"Price:   <b>{html.escape(_fmt_rupee(last_price, decimals=2))}</b>")
+        if threshold is not None and rule.get("upper") is not None:
+            lines.append(
+                f"Range:   <code>{html.escape(_fmt_rupee(threshold, decimals=0))} – "
+                f"{html.escape(_fmt_rupee(rule.get('upper'), decimals=0))}</code>"
+            )
+    elif atype == "pct_move" and last_price is not None:
+        lines.append(f"Price:   <b>{html.escape(_fmt_rupee(last_price, decimals=2))}</b>")
+        if change_pct is not None and math.isfinite(float(change_pct)):
+            lines.append(f"Move:    <code>{float(change_pct):+.2f}%</code>")
+    else:
+        lines.append(html.escape(body))
+
+    lines.append(f"Time:    {html.escape(rung_ts)}")
+    return "\n".join(lines)
+
+
+def normalize_alert_price(value: Optional[float]) -> Optional[float]:
+    """Round Indian equity alert prices to whole rupees."""
+    if value is None or not math.isfinite(value):
+        return value
+    return float(round(value))
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 ALERTS_FILE = os.path.join(DATA_DIR, "alerts.json")
@@ -206,6 +294,12 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
         if rule.type == "time" and not rule.at:
             raise HTTPException(status_code=400, detail="time type requires an at (HH:MM)")
 
+        if rule.type in PRICE_RULE_TYPES:
+            if rule.price is not None:
+                rule.price = normalize_alert_price(rule.price)
+            if rule.upper is not None:
+                rule.upper = normalize_alert_price(rule.upper)
+
         if rule.type in CHART_RULE_TYPES:
             if not rule.type.startswith("ma_") and (rule.price is None or not math.isfinite(rule.price) or rule.price <= 0):
                 raise HTTPException(400, "A positive threshold is required")
@@ -319,6 +413,31 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
         quote_cache = {}
         indicator_cache = {}
 
+        quote_symbols = []
+        for r in rules.get("rules", []):
+            if r.get("paused") or (r.get("expires") and r["expires"] < today):
+                continue
+            if r.get("session_only") and (not is_trading_day(now.date()) or not OPEN <= now.time() < CLOSE):
+                continue
+            if r.get("rung") and not r.get("rearm"):
+                continue
+            if r.get("date") and r.get("date") != today:
+                continue
+            atype = r.get("type")
+            sym = r.get("symbol")
+            if sym and (
+                atype in ("above", "below", "target", "stop", "pct_move")
+                or (atype in CHART_RULE_TYPES and atype not in INDICATOR_TRANSITIONS)
+            ):
+                if sym not in quote_symbols:
+                    quote_symbols.append(sym)
+        if quote_symbols:
+            try:
+                batch = upstox_data.get_quotes(quote_symbols) or {}
+                quote_cache.update(batch)
+            except Exception as exc:
+                logger.warning("Batch quote fetch failed during alert check: %s", exc)
+
         def latest_quote(symbol):
             if symbol not in quote_cache:
                 quote_cache[symbol] = upstox_data.get_quote(symbol)
@@ -340,6 +459,7 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
             fired = False
             key = None
             msg = ""
+            triggered_quote = None
 
             if atype in CHART_RULE_TYPES:
                 if atype in INDICATOR_TRANSITIONS:
@@ -386,11 +506,13 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 if atype in ("above", "target"):
                     if price is not None and price >= threshold and not state.get(key):
                         fired = True
-                        msg = "%s at or above ₹%s (current ₹%s)" % (sym, threshold, price)
+                        triggered_quote = q
+                        msg = "%s at or above %s (current %s)" % (sym, _fmt_rupee(threshold), _fmt_rupee(price))
                 elif atype in ("below", "stop"):
                     if price is not None and price <= threshold and not state.get(key):
                         fired = True
-                        msg = "%s at or below ₹%s (current ₹%s)" % (sym, threshold, price)
+                        triggered_quote = q
+                        msg = "%s at or below %s (current %s)" % (sym, _fmt_rupee(threshold), _fmt_rupee(price))
 
             elif atype == "pct_move" and r.get("pct") is not None:
                 q = latest_quote(sym)
@@ -404,12 +526,23 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                     direction = r.get("ref") or ("up" if move_pct >= 0 else "down")
                     if abs(move_pct) >= r["pct"] and not state.get(key):
                         fired = True
-                        msg = "%s moved %.2f%% %s from previous close ₹%s (current ₹%s)" % (
-                            sym, abs(move_pct), direction, prev, price)
+                        triggered_quote = q
+                        msg = "%s moved %.2f%% %s from previous close %s (current %s)" % (
+                            sym, abs(move_pct), direction, _fmt_rupee(prev), _fmt_rupee(price))
 
             if fired:
                 r["rung"] = True
                 r["rung_at"] = checked_at
+                r["last_message"] = msg
+                if triggered_quote is not None:
+                    r["last_price"] = triggered_quote.get("price")
+                    r["last_change_pct"] = triggered_quote.get("changePercent")
+                else:
+                    r["last_price"] = None
+                    r["last_change_pct"] = None
+                r["telegram_sent"] = False
+                r["telegram_attempts"] = 0
+                r["telegram_error"] = None
                 _record_alert_change(rules, "trigger", r.get("id"), sym)
                 rang.append({
                     "id": r.get("id"),
@@ -422,22 +555,41 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 if key is not None:
                     state[key] = True
 
-        # Deliver fired alerts via Telegram when opted in
-        telegram_rules = {
-            rule.get("id"): rule
-            for rule in rules.get("rules", [])
-            if rule.get("telegram_delivery")
-        }
-        for fired in rang:
-            rule = telegram_rules.get(fired["id"])
-            if rule:
-                message = (
-                    f"🚨 StockPulse Alert\n"
-                    f"{rule.get('symbol')} · {rule.get('type')}\n"
-                    f"{fired['message']}\n"
-                    f"{fired['rung_at']}"
+        # Deliver fired alerts (and retry any failed deliveries) via Telegram when opted in
+        for rule in rules.get("rules", []):
+            if not rule.get("telegram_delivery") or not rule.get("rung"):
+                continue
+            if rule.get("telegram_sent"):
+                continue
+            attempts = int(rule.get("telegram_attempts") or 0)
+            if attempts >= MAX_TELEGRAM_ATTEMPTS:
+                continue
+            body = rule.get("last_message") or ""
+            if not body:
+                continue
+            rung_at_raw = rule.get("rung_at") or checked_at
+            try:
+                rung_ts = datetime.datetime.fromisoformat(rung_at_raw).astimezone(IST).strftime("%d %b, %I:%M %p IST")
+            except (TypeError, ValueError):
+                rung_ts = str(rung_at_raw)
+            message = format_alert_telegram(rule, body, rung_ts)
+            rule["telegram_attempts"] = attempts + 1
+            result = send_telegram_message(message, parse_mode="HTML", channel="alerts")
+            if isinstance(result, dict) and result.get("ok"):
+                rule["telegram_sent"] = True
+                rule["telegram_error"] = None
+            else:
+                error_text = result.get("error") if isinstance(result, dict) else "Unknown delivery error"
+                rule["telegram_sent"] = False
+                rule["telegram_error"] = error_text
+                logger.warning(
+                    "Telegram alert delivery failed for %s (%s), attempt %d/%d: %s",
+                    rule.get("symbol"),
+                    rule.get("id"),
+                    rule["telegram_attempts"],
+                    MAX_TELEGRAM_ATTEMPTS,
+                    error_text,
                 )
-                send_telegram_message(message)
 
         # Persist updated rules (rung flags) and state
         _save_json(ALERTS_FILE, rules)

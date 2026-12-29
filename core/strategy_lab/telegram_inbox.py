@@ -51,6 +51,65 @@ def _write_offset(path: Path, offset: int) -> None:
         pass
 
 
+def handle_media_or_reference_message(
+    token: str,
+    creds: tuple[str, str],
+    msg: dict,
+    update_id: int,
+    store: Store | None = None,
+) -> bool:
+    """Save a video/document or Instagram reel link from a single Telegram message."""
+    s = store or Store()
+    folder = inbox_dir(s.path.parent)
+    folder.mkdir(parents=True, exist_ok=True)
+
+    video = msg.get("video")
+    doc = msg.get("document")
+    media_obj = video if isinstance(video, dict) else (
+        doc if isinstance(doc, dict) and str(doc.get("mime_type") or "").startswith("video/") else None
+    )
+    if media_obj and media_obj.get("file_id"):
+        try:
+            file_info = _api_json(token, "getFile", {"file_id": media_obj["file_id"]})
+            remote_path = (file_info.get("result") or {}).get("file_path") or ""
+            if not remote_path:
+                return False
+            raw_name = media_obj.get("file_name") or Path(remote_path).name or f"tg_{update_id}.mp4"
+            safe_name = _SAFE_NAME.sub("_", Path(raw_name).name).lstrip(".") or f"tg_{update_id}.mp4"
+            if Path(safe_name).suffix.lower() not in VIDEO_EXTS:
+                safe_name = f"{Path(safe_name).stem}.mp4"
+            data = _download_file(token, remote_path)
+            dest = folder / safe_name
+            if dest.exists():
+                dest = folder / f"{dest.stem}_{update_id}{dest.suffix}"
+            dest.write_bytes(data)
+            logger.info("Downloaded Telegram video %s (%d bytes) into inbox", dest.name, len(data))
+            try:
+                telegram.send_telegram(creds, f"Queued {dest.name} for Strategy Lab extraction (will wait for your approval).")
+            except Exception:
+                pass
+            return True
+        except Exception as exc:
+            logger.warning("Failed to download Telegram video for update %s: %s", update_id, exc)
+            return False
+
+    text = str(msg.get("text") or msg.get("caption") or "").strip()
+    match = IG_URL_RE.search(text)
+    if match:
+        url = match.group(0)
+        try:
+            res = s.add_reference(url)
+            logger.info("Saved Telegram Instagram reference %s (%s)", url, res.get("id"))
+            try:
+                telegram.send_telegram(creds, f"Saved Instagram reference link to Strategy Lab: {url}")
+            except Exception:
+                pass
+            return True
+        except LabError as exc:
+            logger.info("Ignored invalid Instagram link from Telegram (%s): %s", exc.code, url)
+    return False
+
+
 def poll_telegram_inbox_once(store: Store | None = None) -> int:
     """Poll Telegram getUpdates once and save matching video/reel messages into Strategy Lab inbox."""
     config = telegram.read_json(telegram.CONFIG_PATH)
@@ -73,8 +132,6 @@ def poll_telegram_inbox_once(store: Store | None = None) -> int:
     if not resp.get("ok"):
         return 0
 
-    folder = inbox_dir(s.path.parent)
-    folder.mkdir(parents=True, exist_ok=True)
     handled = 0
     next_offset = offset
 
@@ -88,50 +145,8 @@ def poll_telegram_inbox_once(store: Store | None = None) -> int:
         if chat_id != str(allowed_chat):
             continue
 
-        video = msg.get("video")
-        doc = msg.get("document")
-        media_obj = video if isinstance(video, dict) else (
-            doc if isinstance(doc, dict) and str(doc.get("mime_type") or "").startswith("video/") else None
-        )
-        if media_obj and media_obj.get("file_id"):
-            try:
-                file_info = _api_json(token, "getFile", {"file_id": media_obj["file_id"]})
-                remote_path = (file_info.get("result") or {}).get("file_path") or ""
-                if not remote_path:
-                    continue
-                raw_name = media_obj.get("file_name") or Path(remote_path).name or f"tg_{update_id}.mp4"
-                safe_name = _SAFE_NAME.sub("_", Path(raw_name).name).lstrip(".") or f"tg_{update_id}.mp4"
-                if Path(safe_name).suffix.lower() not in VIDEO_EXTS:
-                    safe_name = f"{Path(safe_name).stem}.mp4"
-                data = _download_file(token, remote_path)
-                dest = folder / safe_name
-                if dest.exists():
-                    dest = folder / f"{dest.stem}_{update_id}{dest.suffix}"
-                dest.write_bytes(data)
-                handled += 1
-                logger.info("Downloaded Telegram video %s (%d bytes) into inbox", dest.name, len(data))
-                try:
-                    telegram.send_telegram(creds, f"Queued {dest.name} for Strategy Lab extraction (will wait for your approval).")
-                except Exception:
-                    pass
-            except Exception as exc:
-                logger.warning("Failed to download Telegram video for update %s: %s", update_id, exc)
-            continue
-
-        text = str(msg.get("text") or msg.get("caption") or "").strip()
-        match = IG_URL_RE.search(text)
-        if match:
-            url = match.group(0)
-            try:
-                res = s.add_reference(url)
-                handled += 1
-                logger.info("Saved Telegram Instagram reference %s (%s)", url, res.get("id"))
-                try:
-                    telegram.send_telegram(creds, f"Saved Instagram reference link to Strategy Lab: {url}")
-                except Exception:
-                    pass
-            except LabError as exc:
-                logger.info("Ignored invalid Instagram link from Telegram (%s): %s", exc.code, url)
+        if handle_media_or_reference_message(token, creds, msg, update_id, s):
+            handled += 1
 
     if next_offset != offset:
         _write_offset(offset_path, next_offset)

@@ -416,13 +416,18 @@ export function Chart() {
     retry: false,
   });
   const saveAlert = useMutation({
-    mutationFn: (rule: NonNullable<typeof alertDraft>) => api.post<{ rule: AlertRule }>('/alerts/rules', {
-      symbol: rule.symbol, price: rule.direction.startsWith('ma_') ? undefined : rule.price, type: rule.direction,
-      upper: rule.upper, period: rule.period ?? 14, slow_period: rule.slow ?? 21,
-      expires: rule.expires || undefined, session_only: rule.sessionOnly ?? true,
-      rearm: rule.rearm ?? false, browser_notifications: rule.browser ?? false,
-      telegram_delivery: rule.telegram ?? true,
-    }),
+    mutationFn: (rule: NonNullable<typeof alertDraft>) => {
+      const isPriceRule = !rule.direction.startsWith('ma_') && !rule.direction.startsWith('rsi_');
+      const normalizedPrice = isPriceRule ? Math.round(rule.price) : rule.price;
+      const normalizedUpper = isPriceRule && rule.upper != null ? Math.round(rule.upper) : rule.upper;
+      return api.post<{ rule: AlertRule }>('/alerts/rules', {
+        symbol: rule.symbol, price: rule.direction.startsWith('ma_') ? undefined : normalizedPrice, type: rule.direction,
+        upper: normalizedUpper, period: rule.period ?? 14, slow_period: rule.slow ?? 21,
+        expires: rule.expires || undefined, session_only: rule.sessionOnly ?? true,
+        rearm: rule.rearm ?? false, browser_notifications: rule.browser ?? false,
+        telegram_delivery: rule.telegram ?? true,
+      });
+    },
     onSuccess: ({ rule }) => {
       queryClient.setQueryData<{ rules: AlertRule[] }>(['chart-alert-rules'], prior => ({
         rules: [...(prior?.rules ?? []).filter(item => item.id !== rule.id), rule],
@@ -1191,7 +1196,7 @@ export function Chart() {
     setFeedback('');
     setActiveTool(null);
     setDraft([]);
-    setAlertDraft({ symbol: ticker, price: Number(price.toFixed(2)), direction: 'above' });
+    setAlertDraft({ symbol: ticker, price: Math.round(price), direction: 'above' });
     setShowAlerts(true);
   }, [replaying, saveAlert, symbol]);
 
@@ -2317,8 +2322,8 @@ export function Chart() {
                   aria-label="Alert price"
                   type="number"
                   ref={alertPriceInputRef}
-                  min="0.01"
-                  step="0.01"
+                  min={alertDraft.direction.startsWith('rsi_') ? '0.01' : '1'}
+                  step={alertDraft.direction.startsWith('rsi_') ? '0.01' : '1'}
                   required
                   value={alertDraft.price || ''}
                   onChange={event => setAlertDraft({ ...alertDraft, price: Number(event.target.value) })}
@@ -2330,7 +2335,8 @@ export function Chart() {
                   <input
                     className="h-7 w-24 rounded-md border border-border bg-background px-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                     type="number"
-                    step="0.01"
+                    min="1"
+                    step="1"
                     required
                     value={alertDraft.upper ?? ''}
                     onChange={event => setAlertDraft({ ...alertDraft, upper: Number(event.target.value) })}

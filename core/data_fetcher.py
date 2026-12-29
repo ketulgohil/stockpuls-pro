@@ -129,21 +129,43 @@ def get_stock_list() -> list[dict]:
 
 @cached(stock_cache)
 def get_stock_data(symbol: str, period: str = "6mo", interval: str = "1d") -> Optional[pd.DataFrame]:
+    from core import twelvedata
+    if twelvedata.is_twelvedata_symbol(symbol):
+        return twelvedata.get_dataframe(symbol, period=period, interval=interval)
     return upstox_data.get_stock_data(symbol, period=period, interval=interval)
 
 
 @cached(stock_cache)
 def get_stock_info(symbol: str) -> Optional[dict]:
+    from core import twelvedata
+    if twelvedata.is_twelvedata_symbol(symbol):
+        quote = twelvedata.get_spot_price(symbol)
+        if not quote:
+            return None
+        return {
+            "symbol": "XAUUSD",
+            "name": "Gold Spot / US Dollar",
+            "exchange": "SPOT",
+            "currency": "USD",
+            "sector": "Precious Metals",
+            "currentPrice": quote["price"],
+            "source": "twelvedata",
+        }
     return upstox_data.get_stock_info(symbol)
 
 
 @cached(price_cache)
 def get_live_price(symbol: str) -> Optional[dict]:
+    from core import twelvedata
+    if twelvedata.is_twelvedata_symbol(symbol):
+        return twelvedata.get_spot_price(symbol)
     return upstox_data.get_live_price(symbol)
 
 
 def search_stocks(query: str) -> list[dict]:
-    return upstox_data.search_stocks(query)
+    from core import twelvedata
+    spot_matches = twelvedata.search_symbol(query)
+    return spot_matches + upstox_data.search_stocks(query)
 
 
 def get_sector_data() -> dict:

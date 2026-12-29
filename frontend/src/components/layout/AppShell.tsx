@@ -12,7 +12,7 @@ import { PWAStatusToast } from '@/components/pwa/PWAStatus';
 
 const QUICK_SEARCH_SYMBOLS = [
   'RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK',
-  'SBIN', 'TATAMOTORS', 'BHARTIARTL', 'ITC', 'LT',
+  'SBIN', 'TATAMOTORS', 'BHARTIARTL', 'ITC', 'LT', 'XAUUSD',
 ];
 
 export interface AppShellProps {

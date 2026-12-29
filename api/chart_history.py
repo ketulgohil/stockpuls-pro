@@ -80,6 +80,21 @@ def chart_history(symbol, resolution, start, end, limit, *, refresh_session=Fals
     if start >= end or end - start > timedelta(days=3650) or start > now:
         raise HTTPException(422, "Choose an ordered range of up to 3650 days starting in the past")
     unit, interval, days = RESOLUTIONS[resolution]
+    from core import twelvedata
+    if twelvedata.is_twelvedata_symbol(symbol):
+        try:
+            return twelvedata.get_candles(
+                symbol,
+                resolution=resolution,
+                start=start,
+                end=end,
+                limit=limit,
+                refresh=refresh_session,
+            )
+        except twelvedata.TwelveDataError as exc:
+            headers = {"Retry-After": "60"} if exc.status_code == 429 else None
+            raise HTTPException(exc.status_code, str(exc), headers=headers) from exc
+
     client = get_client()
     instrument = client.resolve_instrument_key(symbol)
     if not instrument:

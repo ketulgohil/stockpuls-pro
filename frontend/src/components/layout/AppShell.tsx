@@ -7,6 +7,8 @@ import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { useAppStore } from '@/stores/useAppStore';
 import { NAV_ITEMS } from '@/config/navigation';
+import { usePWA } from '@/hooks/usePWA';
+import { PWAStatusToast } from '@/components/pwa/PWAStatus';
 
 const QUICK_SEARCH_SYMBOLS = [
   'RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK',
@@ -91,6 +93,7 @@ export function AppShell({ children }: AppShellProps) {
     };
   }, [closeNavigation, mobileDrawerOpen]);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const pwa = usePWA();
   const settingsDialog = React.useRef<HTMLDialogElement>(null);
   const settingsOpener = React.useRef<HTMLElement | null>(null);
   const openSettings = () => {
@@ -431,6 +434,21 @@ export function AppShell({ children }: AppShellProps) {
                   {reducedMotion ? 'On' : 'Off'}
                 </button>
               </div>
+              {pwa.canInstall && (
+                <div className="flex items-center justify-between gap-4 border-t border-border/50 pt-3">
+                  <div>
+                    <p className="font-medium text-foreground">Install App</p>
+                    <p className="text-xs text-muted-foreground">Launch StockPulse Pro in its own window</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void pwa.promptInstall()}
+                    className="px-3 py-1.5 text-xs font-medium rounded-md bg-primary text-on-primary hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  >
+                    Install
+                  </button>
+                </div>
+              )}
             </div>
             <div className="mt-6 flex justify-end">
               <button
@@ -444,6 +462,11 @@ export function AppShell({ children }: AppShellProps) {
           </div>
         </dialog>
       )}
+      <PWAStatusToast
+        isOnline={pwa.isOnline}
+        updateAvailable={pwa.updateAvailable}
+        onApplyUpdate={pwa.applyUpdate}
+      />
     </div>
   );
 }

@@ -2,40 +2,23 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0F172A" />
-    <meta name="description" content="StockPulse Pro - Professional Trading Terminal" />
+    <meta name="background-color" content="#020617" />
+    <meta name="description" content="StockPulse Pro - Professional Trading Terminal with real-time data, AI analysis, and paper trading" />
+    <meta name="application-name" content="StockPulse Pro" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="StockPulse" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-96x96.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.json" />
     <title>StockPulse Pro</title>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <script>
-      if ('serviceWorker' in navigator) {
-        if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
-          // In local dev, unregister service worker and clear cache to avoid stale HMR / WS tokens
-          navigator.serviceWorker.getRegistrations().then(registrations => {
-            for (const registration of registrations) {
-              registration.unregister();
-            }
-          });
-          if ('caches' in window) {
-            caches.keys().then(names => {
-              for (const name of names) caches.delete(name);
-            });
-          }
-        } else {
-          window.addEventListener('load', () => {
-            navigator.serviceWorker.register('/sw.js').then(reg => {
-              console.log('[SW] Registered:', reg.scope);
-            }).catch(err => {
-              console.log('[SW] Registration failed:', err);
-            });
-          });
-        }
-      }
-    </script>
   </body>
 </html>

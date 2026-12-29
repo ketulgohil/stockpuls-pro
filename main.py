@@ -497,7 +497,7 @@ async def _fetch_candles(
 ):
     """Fetch historical candles for a symbol."""
     try:
-        from core.upstox_data import get_stock_data
+        from core.data_fetcher import get_stock_data
         import pandas as pd
         import datetime
 

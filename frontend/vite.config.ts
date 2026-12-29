@@ -1,8 +1,70 @@
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import fs from 'fs';
 import path from 'path';
 import { visualizer } from 'rollup-plugin-visualizer';
+
+function stockpulsePwaPlugin(): Plugin {
+  let outDir = path.resolve(__dirname, 'dist');
+  return {
+    name: 'stockpulse-pwa-sw',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      const swPath = path.join(outDir, 'sw.js');
+      if (!fs.existsSync(swPath)) return;
+
+      const assetsDir = path.join(outDir, 'assets');
+      const assetFiles: string[] = [];
+      if (fs.existsSync(assetsDir)) {
+        const walk = (dir: string, rel: string) => {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const fullPath = path.join(dir, entry.name);
+            const relPath = path.posix.join(rel, entry.name);
+            if (entry.isDirectory()) {
+              walk(fullPath, relPath);
+            } else if (/\.(js|css|woff2?)$/i.test(entry.name) && !entry.name.endsWith('.map')) {
+              assetFiles.push(`/assets/${relPath}`);
+            }
+          }
+        };
+        walk(assetsDir, '');
+      }
+
+      const precacheAssets = Array.from(
+        new Set([
+          '/',
+          '/index.html',
+          '/manifest.json',
+          '/favicon.svg',
+          '/icons/icon-192x192.png',
+          '/icons/icon-512x512.png',
+          '/icons/maskable-192x192.png',
+          '/icons/maskable-512x512.png',
+          '/icons/apple-touch-icon.png',
+          ...assetFiles,
+        ])
+      );
+
+      const version = process.env.npm_package_version
+        ? `${process.env.npm_package_version}-${Date.now().toString(36)}`
+        : Date.now().toString(36);
+
+      const swContent = fs
+        .readFileSync(swPath, 'utf-8')
+        .replace('__SW_CACHE_VERSION__', version)
+        .replace(
+          /\/\* __PRECACHE_ASSETS__ \*\/ \[[\s\S]*?\];/,
+          `${JSON.stringify(precacheAssets, null, 2)};`
+        );
+
+      fs.writeFileSync(swPath, swContent, 'utf-8');
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   // Load environment variables
@@ -12,6 +74,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       tailwindcss(),
       react(),
+      stockpulsePwaPlugin(),
       visualizer({ open: false, filename: 'bundle-analysis.html', gzipSize: true, brotliSize: true }),
     ],
     resolve: {

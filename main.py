@@ -950,6 +950,21 @@ def spa_fallback(full_path: str):
     dist_root = FRONTEND_DIST.resolve()
     candidate = (dist_root / full_path).resolve()
     if full_path and candidate.is_file() and candidate.is_relative_to(dist_root):
+        if full_path == "sw.js":
+            return FileResponse(
+                str(candidate),
+                media_type="application/javascript",
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "Service-Worker-Allowed": "/",
+                },
+            )
+        if full_path == "manifest.json":
+            return FileResponse(
+                str(candidate),
+                media_type="application/manifest+json",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
         return FileResponse(str(candidate))
     index_file = dist_root / "index.html"
     if index_file.is_file():

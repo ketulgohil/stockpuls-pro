@@ -117,8 +117,10 @@
   .chart-instrument input { font-size: 16px; }
   .chart-feed { flex-basis: 100%; margin: 0; }
   :is(.chart-header, .chart-body, .chart-footer) :is(button, select) { min-height: 44px; touch-action: manipulation; }
+  :is(.chart-header, .chart-footer) select { height: 44px; padding-block: 0; line-height: 44px; white-space: nowrap; flex-shrink: 0; }
   .chart-commands button[aria-label], .chart-draw-tools button[aria-label], .chart-draw-tools select { min-width: 44px; }
-  .chart-commands { gap: 2px; overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
+  .chart-commands { gap: 4px; flex-wrap: wrap; overflow-x: visible; }
+  .chart-commands [aria-label="Workspace actions"] { margin-left: 0; border-left: 0; padding-left: 0; }
   .chart-canvas { min-height: clamp(320px, 54dvh, 600px); }
   .chart-workspace dialog {
     max-width: 100%;

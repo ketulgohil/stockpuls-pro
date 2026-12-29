@@ -89,7 +89,7 @@ export function MarketStatusBadge() {
         aria-live="polite"
         aria-label={`${data.message}${data.nextOpen ? `. Next open: ${data.nextOpen}` : ''}`}
         className={cn(
-          'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap select-none',
+          'inline-flex shrink-0 items-center gap-1.5 rounded-full border p-1 sm:px-2 sm:py-0.5 text-[11px] font-medium whitespace-nowrap select-none',
           style.badge
         )}
       >
@@ -99,7 +99,6 @@ export function MarketStatusBadge() {
           )}
           <span className={cn('relative inline-flex h-2 w-2 rounded-full', style.dot)} />
         </span>
-        <span className="sm:hidden">{style.shortLabel}</span>
         <span className="hidden sm:inline">
           {style.label}
           {holidaySuffix && <span className="hidden md:inline opacity-80">{holidaySuffix}</span>}

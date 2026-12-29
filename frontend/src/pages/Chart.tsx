@@ -1907,10 +1907,11 @@ export function Chart() {
             size="sm"
             variant="ghost"
             className={cn('h-7 gap-1 px-2 text-xs', showWatchlist && 'bg-primary/15 text-primary hover:bg-primary/20')}
+            aria-label="Toggle watchlist panel"
             aria-expanded={showWatchlist}
             onClick={() => setShowWatchlist(!showWatchlist)}
           >
-            <span>Watchlist</span>
+            <span>Lists</span>
             <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showWatchlist && 'rotate-180')} aria-hidden="true" />
           </Button>
           <div role="group" aria-label="Workspace actions" className="ml-auto flex items-center gap-0.5 border-l border-border pl-1.5">

@@ -419,18 +419,20 @@ export default function StrategyLab() {
                     <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium">
                       {{ ready: 'Ready', failed: 'Failed', cleaned: 'Cleaned' }[row.status]}
                     </span>
-                    <Button size="sm" variant="outline" disabled={!!pending} aria-expanded={selected === row.id}
+                    <Button size="sm" variant="outline" className="min-h-[44px] sm:min-h-0" disabled={!!pending} aria-expanded={selected === row.id}
                       aria-controls={`lab-evidence-${row.id}`}
                       aria-label={`Details for ${row.label}`} onClick={() => {
                         if (selected === row.id) setSelected('');
-                        else void run('Loading details…', async () => {
-                          const detail = await api.get<Source>(`${sources}/${row.id}`, config());
-                          update(detail);
-                          if (detail.kind === 'upload' && detail.status === 'ready') {
-                            await loadExtraction(row.id).catch(() => {});
-                          }
+                        else {
                           setSelected(row.id);
-                        });
+                          void run('Loading details…', async () => {
+                            const detail = await api.get<Source>(`${sources}/${row.id}`, config());
+                            update(detail);
+                            if (detail.kind === 'upload' && detail.status === 'ready') {
+                              await loadExtraction(row.id).catch(() => {});
+                            }
+                          });
+                        }
                       }}>Details</Button>
                   </div>
                   <div id={`lab-evidence-${row.id}`} hidden={selected !== row.id}>

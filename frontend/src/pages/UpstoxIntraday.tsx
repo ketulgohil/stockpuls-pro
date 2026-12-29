@@ -335,7 +335,7 @@ export function UpstoxIntraday() {
         </Button>}
       </div>
       {/* Sub-tab Navigation Strip */}
-      <div className="flex items-center gap-1 overflow-x-auto p-1 rounded-lg bg-card border border-border">
+      <div role="tablist" aria-label="Upstox intraday sections" className="flex items-center gap-1 overflow-x-auto p-1 rounded-lg bg-card border border-border">
         {SUB_TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = currentSubTab === tab.id;
@@ -343,12 +343,14 @@ export function UpstoxIntraday() {
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={() => {
                 setActiveSubTab('upstox', tab.id);
                 navigate(`/upstox/${tab.id}`);
               }}
               className={cn(
-                'flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap',
+                'flex items-center gap-2 min-h-[44px] sm:min-h-0 px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap shrink-0',
                 isActive
                   ? 'bg-primary text-on-primary font-semibold shadow-1'
                   : 'text-muted-foreground hover:bg-muted hover:text-foreground'

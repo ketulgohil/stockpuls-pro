@@ -61,6 +61,7 @@ const NavItem = memo(function NavItem({
     sidebarCollapsed && !isMobile
       ? 'justify-center h-10 w-10 mx-auto rounded-xl'
       : 'gap-3 rounded-lg px-3 py-2.5',
+    isMobile && 'min-h-[44px]',
     'text-sm font-medium',
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
     active ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -326,8 +327,8 @@ export function Sidebar({ isMobile = false, collapsed, onToggle, onClose, onOpen
           <div className="border-t border-border p-3 space-y-2">
             <Button
               variant="outline"
-              className="w-full justify-start gap-2"
-              size="sm"
+              className="w-full justify-start gap-2 min-h-[44px]"
+              size="md"
               onClick={() => {
                 onClose?.();
                 onOpenSettings?.();

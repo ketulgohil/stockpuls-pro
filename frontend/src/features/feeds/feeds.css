@@ -60,5 +60,15 @@
     font-size: 16px;
   }
 
+  .feed-workspace select {
+    height: 44px;
+    padding-block: 0;
+    line-height: 44px;
+  }
+
+  .feed-workspace [role="tab"] {
+    min-height: 44px;
+  }
+
   .feed-entry { padding: 12px; }
 }

@@ -659,6 +659,12 @@ a#tv-attr-logo,
   padding: var(--space-lg);
 }
 
+@media (max-width: 639px) {
+  .card-dashboard {
+    padding: var(--space-sm, 0.5rem);
+  }
+}
+
 .card-dashboard-sm { padding: var(--space-md); }
 .card-dashboard-lg { padding: var(--space-xl); }
 

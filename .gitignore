@@ -14,3 +14,4 @@ frontend/bundle-analysis.html
 # Runtime state from IDT merge (not committed)
 graphify-out/
 data/
+node_modules/

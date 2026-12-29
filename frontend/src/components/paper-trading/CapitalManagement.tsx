@@ -88,21 +88,21 @@ export function CapitalManagement() {
   return (
     <Card className="h-full flex flex-col">
       <CardHeader className="p-4 pb-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base font-semibold flex items-center gap-2">
             <Wallet className="h-5 w-5 text-primary" />
             <span>Capital Management</span>
           </CardTitle>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => { setShowDepositModal(true); setModalAmount(''); }}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => { setShowDepositModal(true); setModalAmount(''); }}>
               <Plus className="h-3.5 w-3.5 mr-1" />
               Deposit
             </Button>
-            <Button variant="outline" size="sm" onClick={() => { setShowWithdrawModal(true); setModalAmount(''); }} disabled={cash <= 0}>
+            <Button variant="outline" size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => { setShowWithdrawModal(true); setModalAmount(''); }} disabled={cash <= 0}>
               <Minus className="h-3.5 w-3.5 mr-1" />
               Withdraw
             </Button>
-            <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={handleReset} aria-label="Reset account">
+            <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-8 sm:w-8 text-destructive" onClick={handleReset} aria-label="Reset account">
               <RotateCcw className="h-4 w-4" />
             </Button>
           </div>

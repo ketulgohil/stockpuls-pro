@@ -47,6 +47,26 @@
     min-height: 44px;
     font-size: 16px;
   }
+
+  .research-workspace select {
+    height: 44px;
+    padding-block: 0;
+    line-height: 44px;
+  }
+
+  .research-workspace [role="tab"] {
+    min-height: 44px;
+  }
+
+  .research-table th button {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .research-table :is(th, td):first-child {
+    border-right: 1px solid var(--color-border);
+  }
 }
 
 .research-stock-dialog {

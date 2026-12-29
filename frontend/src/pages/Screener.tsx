@@ -252,30 +252,30 @@ export function Screener() {
 
   const columns = useMemo<Column<StockData>[]>(
     () => [
-      { key: 'symbol', header: 'Symbol', width: 240, align: 'left', render: (item) => (
+      { key: 'symbol', header: 'Symbol', width: 145, align: 'left', render: (item) => (
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(item.symbol))}`)}
-            className="font-semibold text-foreground hover:text-primary transition-colors text-left"
+            className="inline-flex min-h-[36px] items-center font-semibold text-foreground hover:text-primary transition-colors text-left"
           >
             {formatStockSymbol(item.symbol)}
           </button>
           {item.videoWatch && <Badge variant="default" size="sm">Video</Badge>}
         </div>
       )},
-      { key: 'ltp', header: 'Last price', width: 170, align: 'right', render: (item) => (
+      { key: 'ltp', header: 'Last price', width: 105, align: 'right', render: (item) => (
         <span className="font-mono text-foreground">{formatQuotePrice(item.ltp)}</span>
       )},
-      { key: 'changePercent', header: 'Change %', width: 150, align: 'right', render: (item) => (
+      { key: 'changePercent', header: 'Change %', width: 95, align: 'right', render: (item) => (
         <span className={cn('font-mono font-semibold', item.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
           {formatQuoteChange(item.changePercent)}
         </span>
       )},
-      { key: 'volume', header: 'Volume', width: 140, align: 'right', render: (item) => (
+      { key: 'volume', header: 'Volume', width: 100, align: 'right', render: (item) => (
         <span className="font-mono text-muted-foreground">{formatResearchVolume(item.volume)}</span>
       )},
-      { key: 'signal', header: 'Signal', width: 150, align: 'center', render: (item) => (
+      { key: 'signal', header: 'Signal', width: 110, align: 'center', render: (item) => (
         <Badge variant={getSignalVariant(item.signal)} size="sm" dot>
           {item.signal}
         </Badge>
@@ -294,13 +294,15 @@ export function Screener() {
           </div>
         ) : <span className="text-xs text-muted-foreground">—</span>
       )},
-      { key: 'action', header: 'Chart', width: 100, align: 'right', render: (item) => (
+      { key: 'action', header: 'Chart', width: 72, align: 'right', render: (item) => (
         <Button
           size="sm"
           variant="outline"
+          className="min-h-[36px] min-w-[40px]"
+          aria-label={`Open ${formatStockSymbol(item.symbol)} chart`}
           onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(item.symbol))}`)}
         >
-          <TrendingUp className="h-3.5 w-3.5" />
+          <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
       )},
     ],

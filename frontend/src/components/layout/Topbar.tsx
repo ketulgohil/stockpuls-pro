@@ -121,7 +121,7 @@ function PaperTradeNotifications() {
       <Tooltip content="Paper trade activity" side="bottom">
         <DropdownMenuTrigger
           aria-label={unread ? `Notifications, ${unread} unread paper trade events` : 'Notifications'}
-          className="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          className="relative inline-flex h-10 w-10 sm:h-8 sm:w-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           <Bell className="h-4 w-4" aria-hidden="true" />
           {unread > 0 && <span aria-hidden="true" className="absolute right-0 top-0 rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground">{unread}</span>}
@@ -188,7 +188,7 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
     <header
       className={cn(
         'sticky top-0 z-[var(--z-sticky)] h-14 bg-background/90 backdrop-blur-md border-b border-border',
-        'flex items-center justify-between px-3 md:px-6 gap-3 transition-[margin,padding] duration-base',
+        'flex items-center justify-between px-2.5 sm:px-3 md:px-6 gap-2 sm:gap-3 transition-[margin,padding] duration-base',
         sidebarCollapsed ? 'lg:ml-16' : 'lg:ml-64'
       )}
       role="banner"
@@ -200,7 +200,7 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
           size="icon"
           onClick={onOpenMobileMenu}
           aria-label="Open mobile navigation menu"
-          className="lg:hidden flex-shrink-0"
+          className="lg:hidden flex-shrink-0 h-10 w-10"
         >
           <Menu className="h-5 w-5" />
         </Button>
@@ -224,8 +224,17 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
       )}
 
       {/* Right: Quick actions + Controls + Profile */}
-      <div className="flex shrink-0 items-center gap-1 md:gap-2">
+      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1 md:gap-2">
         {/* Global Quick Search Button */}
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onOpenSearch}
+          className="sm:hidden h-10 w-10 text-muted-foreground hover:text-foreground"
+          aria-label="Search symbols, tools, and commands"
+        >
+          <Search className="h-4 w-4" />
+        </Button>
         <Button
           variant="outline"
           size="sm"
@@ -247,7 +256,7 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
             size="icon"
             onClick={() => setDensity(density === 'compact' ? 'comfortable' : 'compact')}
             aria-label="Toggle layout density"
-            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+            className="hidden sm:inline-flex h-8 w-8 text-muted-foreground hover:text-foreground"
           >
             <Sliders className="h-4 w-4" />
           </Button>
@@ -274,7 +283,7 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
               }
             }}
             aria-label={isLight ? 'Switch to dark theme' : 'Switch to light theme'}
-            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+            className="hidden sm:inline-flex h-8 w-8 text-muted-foreground hover:text-foreground"
           >
             {isLight ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </Button>
@@ -301,7 +310,7 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label="User account menu"
-            className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="inline-flex items-center justify-center h-10 w-10 sm:h-8 sm:w-8 rounded-full bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
             <User className="h-4 w-4" />
           </DropdownMenuTrigger>
@@ -312,6 +321,35 @@ export function Topbar({ sidebarCollapsed, chartWorkspace, onOpenMobileMenu, onO
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className="gap-2 sm:hidden"
+              onClick={() => {
+                const next = isLight ? 'dark' : 'light';
+                setTheme(next);
+                try {
+                  const raw = localStorage.getItem('stockpulse-react-chart-v1');
+                  if (raw) {
+                    const saved = JSON.parse(raw);
+                    if (saved && saved.theme !== 'inherit') {
+                      localStorage.setItem('stockpulse-react-chart-v1', JSON.stringify({ ...saved, theme: 'inherit' }));
+                    }
+                  }
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+            >
+              {isLight ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+              <span>{isLight ? 'Dark theme' : 'Light theme'}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="gap-2 sm:hidden"
+              onClick={() => setDensity(density === 'compact' ? 'comfortable' : 'compact')}
+            >
+              <Sliders className="h-4 w-4" />
+              <span>Density: {density === 'compact' ? 'Compact' : 'Comfortable'}</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator className="sm:hidden" />
             <DropdownMenuItem className="gap-2" onClick={() => navigate('/sentinel')}>
               <Shield className="h-4 w-4" />
               <span>Sentinel alerts</span>

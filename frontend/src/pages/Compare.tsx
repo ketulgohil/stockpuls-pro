@@ -258,11 +258,16 @@ export function Compare() {
               <h3 className="text-sm font-semibold">Daily close index</h3>
               <p className="mb-2 text-xs text-muted-foreground">100 on the first trading date shared by the plotted stocks. Gaps indicate unavailable closes.</p>
               {trend.rows.length > 1 ? <div className="h-56 min-w-0">
-                <ResponsiveContainer width="100%" height="100%"><LineChart data={trend.rows}>
+                <ResponsiveContainer width="100%" height="100%"><LineChart data={trend.rows} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
                   <CartesianGrid stroke="var(--color-chart-grid)" vertical={false} />
-                  <XAxis dataKey="date" tickFormatter={(date: string) => date.slice(5)} tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 11 }} />
+                  <XAxis dataKey="date" minTickGap={28} tickFormatter={(date: string) => date.slice(5)} tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 11 }} />
                   <YAxis domain={['auto', 'auto']} width={38} tick={{ fill: 'var(--color-chart-text-muted)', fontSize: 11 }} />
-                  <Tooltip formatter={(value: number) => value.toFixed(2)} contentStyle={{ background: 'var(--color-card)', borderColor: 'var(--color-border)' }} />
+                  <Tooltip
+                    formatter={(value: number) => value.toFixed(2)}
+                    contentStyle={{ background: 'var(--color-card)', borderColor: 'var(--color-border)', color: 'var(--color-foreground)', borderRadius: 8 }}
+                    labelStyle={{ color: 'var(--color-muted-foreground)' }}
+                    itemStyle={{ color: 'var(--color-foreground)' }}
+                  />
                   <Legend />
                   {trend.symbols.map((symbol, index) => <Line key={symbol} dataKey={symbol} name={formatStockSymbol(symbol)} stroke={`var(--color-${TREND_COLORS[index]})`} strokeWidth={2} strokeDasharray={index ? `${index + 2} 3` : undefined} dot={false} isAnimationActive={false} />)}
                 </LineChart></ResponsiveContainer>

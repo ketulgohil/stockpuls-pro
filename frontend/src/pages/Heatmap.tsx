@@ -163,7 +163,7 @@ export function Heatmap() {
 
   const liveNifty = useQuery({
     queryKey: ['live-nifty50'],
-    queryFn: () => api.get<Nifty50Response>('/portfolio/nifty50'),
+    queryFn: () => api.get<Nifty50Response>('/nifty50'),
     staleTime: 300_000,
     retry: 1,
   });
@@ -350,7 +350,7 @@ export function Heatmap() {
                   size="sm"
                   onClick={() => { setActiveFilter(filter.value); setSectorFilter('all'); setSelectedSymbol(null); }}
                   aria-pressed={activeFilter === filter.value}
-                  className="transition-colors"
+                  className="transition-colors min-h-[44px] sm:min-h-0"
                 >
                   {filter.label}
                 </Button>
@@ -359,7 +359,7 @@ export function Heatmap() {
                 aria-label="Filter by sector"
                 value={sectorFilter}
                 onChange={e => { setSectorFilter(e.target.value); setSelectedSymbol(null); }}
-                className="h-9 rounded-md border border-border bg-card px-2 text-xs"
+                className="h-11 sm:h-9 rounded-md border border-border bg-card px-2 py-0 leading-[44px] sm:leading-normal text-xs"
               >
                 <option value="all">All sectors</option>
                 {sectors.map(sec => (
@@ -370,22 +370,22 @@ export function Heatmap() {
                 aria-label="Sort heatmap stocks"
                 value={sortMode}
                 onChange={e => setSortMode(e.target.value as SortMode)}
-                className="h-9 rounded-md border border-border bg-card px-2 text-xs"
+                className="h-11 sm:h-9 rounded-md border border-border bg-card px-2 py-0 leading-[44px] sm:leading-normal text-xs"
               >
                 <option value="mcap">Sort: Market Cap</option>
                 <option value="gainers">Sort: Top Gainers</option>
                 <option value="losers">Sort: Top Losers</option>
               </select>
             </div>
-            <div className="relative flex-1 max-w-md">
+            <div className="relative w-full sm:flex-1 sm:max-w-md">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
               <Input
                 type="text"
                 aria-label="Search heatmap stocks"
-                placeholder="Search symbols, names, sectors…"
+                placeholder="Search symbols or sectors…"
                 value={searchQuery}
                 onChange={e => { setSearchQuery(e.target.value); setSelectedSymbol(null); }}
-                className="pl-10 h-9"
+                className="pl-10 h-11 sm:h-9"
               />
             </div>
             <div className="flex flex-wrap items-center gap-sm text-xs text-muted-foreground">

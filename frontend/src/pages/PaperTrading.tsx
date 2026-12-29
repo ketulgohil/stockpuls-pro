@@ -82,7 +82,7 @@ export function PaperTrading() {
             <TabTrigger
               key={tab.id}
               value={tab.id}
-              className="tabs-trigger shrink-0 gap-1.5 whitespace-nowrap px-3 py-1.5 text-xs font-medium"
+              className="tabs-trigger shrink-0 gap-1.5 whitespace-nowrap min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 text-xs font-medium"
               role="tab"
             >
               <tab.icon className="h-3.5 w-3.5" aria-hidden="true" />

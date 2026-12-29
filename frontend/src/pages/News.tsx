@@ -104,17 +104,27 @@ function articleURL(value?: string) {
   }
 }
 
+function decodeEntities(value: string): string {
+  return value
+    .replaceAll('&amp;', '&')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&apos;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>');
+}
+
 function mapNewsItem(item: NewsApiItem): NewsItem {
-  const headline = item.headline?.trim() || item.title?.trim() || 'Untitled market update';
+  const headline = decodeEntities(item.headline?.trim() || item.title?.trim() || 'Untitled market update');
   const publishedAt = articleTimestamp(item.publishedAt ?? item.published ?? item.time);
   const url = articleURL(item.url ?? item.link);
-  const source = item.source?.trim() || 'Source unavailable';
+  const source = decodeEntities(item.source?.trim() || 'Source unavailable');
   const sentiment = String(item.sentiment ?? '').toLowerCase();
 
   return {
     id: item.id != null ? String(item.id) : url ?? JSON.stringify([source, headline, publishedAt]),
     headline,
-    summary: item.summary ?? '',
+    summary: decodeEntities(item.summary ?? ''),
     source,
     url,
     publishedAt,
@@ -260,8 +270,14 @@ export function News() {
             Market headlines with publisher, publication time, and sentiment.
           </p>
         </div>
-        <div className="flex items-center gap-sm">
-          <Button variant="outline" size="sm" onClick={() => { if (!feed.isFetching) void feed.refetch(); }} aria-disabled={feed.isFetching}>
+        <div className="flex flex-wrap items-center gap-sm">
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0 whitespace-nowrap min-h-[44px] sm:min-h-0"
+            onClick={() => { if (!feed.isFetching) void feed.refetch(); }}
+            aria-disabled={feed.isFetching}
+          >
             <RefreshCw className={cn('h-4 w-4', feed.isFetching && 'animate-spin')} />
             Check for updates
           </Button>

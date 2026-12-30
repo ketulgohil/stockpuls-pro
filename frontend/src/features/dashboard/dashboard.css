@@ -89,8 +89,9 @@
 .dash-events > li > div { min-width: 0; overflow-wrap: anywhere; }
 .dash-events a { font-weight: 650; }
 .dash-events > li + li, .dash-alerts > li + li { border-top: 1px solid var(--color-border); }
-.dash-event-value { text-align: end; }
-.dash-event-value time { display: block; }
+.dash-event-value { text-align: end; flex-shrink: 0; }
+.dash-event-value :is(time, span) { display: block; font-size: 0.72rem; color: var(--color-muted-foreground); }
+.dash-positions-mobile { display: none; }
 
 .dash-empty, .dash-message { padding: 0.75rem 1rem 0.95rem; }
 .dash-workspace .dash-message.text-warning { color: var(--color-warning); }
@@ -114,6 +115,11 @@
   .dash-paper-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dash-paper-metrics > div:nth-child(3) { border-inline-start: 0; }
   .dash-paper-metrics > div:nth-child(n + 3) { border-top: 1px solid var(--color-border); }
+}
+
+@container (max-width: 520px) {
+  .dash-positions-desktop { display: none; }
+  .dash-positions-mobile { display: block; }
 }
 
 @container (max-width: 410px) {

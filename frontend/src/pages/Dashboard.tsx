@@ -82,16 +82,32 @@ function PaperAutoSection() {
       <div className="dash-paper-detail">
         <section aria-labelledby="dash-open-positions">
           <div className="dash-section-heading"><h3 id="dash-open-positions">Open positions</h3></div>
-          {positions.length ? <div className="dash-table-region" tabIndex={0} role="region" aria-label="Open paper positions">
-            <table className="dash-table">
-              <thead><tr>{['Symbol', 'Qty', 'Entry', 'Last mark', 'Gross P&L'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-              <tbody>{livePositions.map(position => <tr key={position.id}>
-                <th scope="row"><Link to={`/chart?symbol=${encodeURIComponent(position.symbol)}`}>{formatStockSymbol(position.symbol)}</Link></th>
-                <td>{position.quantity}</td><td>{formatQuotePrice(position.entry_price)}</td>
-                <td><LivePrice value={position.mark} /></td><td className={pnlColor(position.unrealizedPnl)}><LivePrice value={position.unrealizedPnl} format={v => pnl(v ?? 0)} /></td>
-              </tr>)}</tbody>
-            </table>
-          </div> : <p className="dash-empty">No open paper positions.</p>}
+          {positions.length ? <>
+            <div className="dash-table-region dash-positions-desktop" tabIndex={0} role="region" aria-label="Open paper positions">
+              <table className="dash-table">
+                <thead><tr>{['Symbol', 'Qty', 'Entry', 'Last mark', 'Gross P&L'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+                <tbody>{livePositions.map(position => <tr key={position.id}>
+                  <th scope="row"><Link to={`/chart?symbol=${encodeURIComponent(position.symbol)}`}>{formatStockSymbol(position.symbol)}</Link></th>
+                  <td>{position.quantity}</td><td>{formatQuotePrice(position.entry_price)}</td>
+                  <td><LivePrice value={position.mark} /></td><td className={pnlColor(position.unrealizedPnl)}><LivePrice value={position.unrealizedPnl} format={v => pnl(v ?? 0)} /></td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            <ul className="dash-events dash-positions-mobile" aria-label="Open paper positions">
+              {livePositions.map(position => <li key={position.id}>
+                <div>
+                  <Link to={`/chart?symbol=${encodeURIComponent(position.symbol)}`}>{formatStockSymbol(position.symbol)}</Link>
+                  <p>{position.quantity} qty · {formatQuotePrice(position.entry_price)} → <LivePrice value={position.mark} /></p>
+                </div>
+                <div className="dash-event-value">
+                  <strong className={pnlColor(position.unrealizedPnl)}>
+                    <LivePrice value={position.unrealizedPnl} format={v => pnl(v ?? 0)} />
+                  </strong>
+                  <span>Gross P&amp;L</span>
+                </div>
+              </li>)}
+            </ul>
+          </> : <p className="dash-empty">No open paper positions.</p>}
         </section>
         <section aria-labelledby="dash-paper-activity">
           <div className="dash-section-heading"><h3 id="dash-paper-activity">Recent fills and exits</h3></div>

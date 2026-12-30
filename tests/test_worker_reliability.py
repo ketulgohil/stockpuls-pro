@@ -302,6 +302,45 @@ async def test_standby_retries_and_takes_over_after_lease_expiry(tmp_path):
         await mgr_b.stop()
 
 
+@pytest.mark.asyncio
+async def test_lease_loss_recovers_and_restarts_workers(tmp_path):
+    db_path = tmp_path / "lease_recover.sqlite"
+    events = []
+
+    async def start_fn():
+        events.append("start")
+
+    async def stop_fn():
+        events.append("stop")
+
+    mgr = WorkerRuntimeManager(
+        SingletonWorkerLease(db_path),
+        owner_id="self-heal-inst",
+        ttl_seconds=0.05,
+        heartbeat_interval_seconds=0.02,
+    )
+
+    try:
+        assert await mgr.start(start_fn, stop_fn) is True
+        assert mgr.status == "active"
+        assert events == ["start"]
+
+        # Simulate heartbeat missing the TTL window (e.g., event-loop stall).
+        expired_now = datetime.now(timezone.utc) + timedelta(seconds=10)
+        assert await mgr.heartbeat_once(now=expired_now) is False
+        assert mgr.status == "lease_lost"
+        assert events == ["start", "stop"]
+
+        # Recovery loop should automatically re-acquire the lease and restart workers.
+        await asyncio.sleep(0.08)
+        assert mgr.status == "active"
+        assert mgr.is_owner is True
+        assert mgr.lease_info is not None and mgr.lease_info.fencing_token >= 1
+        assert events == ["start", "stop", "start"]
+    finally:
+        await mgr.stop()
+
+
 def test_readiness_distinguishes_market_closed_stale_feed_and_calendar(tmp_path):
     mgr = WorkerRuntimeManager(SingletonWorkerLease(tmp_path / "lease.sqlite"), owner_id="ok-inst")
     mgr.status = "active"

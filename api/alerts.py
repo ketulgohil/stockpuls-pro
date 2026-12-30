@@ -607,5 +607,5 @@ async def alert_monitor_loop(interval_seconds: int = 15):
         try:
             await asyncio.to_thread(check_alerts, True)
         except Exception:
-            pass
+            logger.exception("Alert monitor check failed")
         await asyncio.sleep(interval_seconds)

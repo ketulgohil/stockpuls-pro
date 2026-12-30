@@ -21,7 +21,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LEASE_TTL_SECONDS = 30.0
+DEFAULT_LEASE_TTL_SECONDS = 90.0
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 10.0
 
 
@@ -295,6 +295,7 @@ class WorkerRuntimeManager:
         self.reconciliation: Optional[ReconciliationReport] = None
         self._heartbeat_task: Optional[asyncio.Task] = None
         self._standby_task: Optional[asyncio.Task] = None
+        self._start_fn: Optional[StartFn] = None
         self._stop_fn: Optional[StopFn] = None
         self._jobs_started = False
 
@@ -316,6 +317,7 @@ class WorkerRuntimeManager:
         Returns ``True`` if this instance owns the lease and started workers,
         or ``False`` if workers are disabled or another instance holds the lease.
         """
+        self._start_fn = start_fn
         self._stop_fn = stop_fn
         if disabled:
             self.status = "disabled"
@@ -382,11 +384,11 @@ class WorkerRuntimeManager:
         return True
 
     async def _standby_loop(self, start_fn: StartFn, stop_fn: StopFn) -> None:
-        """Retry lease acquisition while in standby, without enabling overlap."""
+        """Retry lease acquisition while in standby or after lease loss, without enabling overlap."""
         try:
-            while self.status == "standby":
+            while self.status in ("standby", "lease_lost"):
                 await asyncio.sleep(self.heartbeat_interval_seconds)
-                if self.status != "standby":
+                if self.status not in ("standby", "lease_lost"):
                     break
                 await self.start(
                     start_fn,
@@ -421,6 +423,15 @@ class WorkerRuntimeManager:
                 await self._stop_fn()
             except Exception as exc:
                 logger.exception("Error stopping background jobs after lease loss: %s", exc)
+        if self._start_fn is not None and self._stop_fn is not None and self._standby_task is None:
+            logger.info(
+                "Worker runtime %s scheduling lease recovery loop (interval=%.1fs)",
+                self.owner_id,
+                self.heartbeat_interval_seconds,
+            )
+            self._standby_task = asyncio.create_task(
+                self._standby_loop(self._start_fn, self._stop_fn)
+            )
         return False
 
     async def _heartbeat_loop(self) -> None:

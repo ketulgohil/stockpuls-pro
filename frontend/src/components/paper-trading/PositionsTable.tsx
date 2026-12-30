@@ -1,5 +1,5 @@
 import { formatStockSymbol } from '@/lib/stockSymbol';
-import { PositionStateBadge, TradeModeBadge } from '@/features/trading/tradeLabels';
+import { TradeModeBadge } from '@/features/trading/tradeLabels';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { LivePrice } from '@/components/ui/LivePrice';
@@ -228,116 +228,201 @@ export function PositionsTable() {
             <p className="text-xs text-muted-foreground mt-1">Place an order from the Orders tab to begin simulation</p>
           </div>
         ) : (
-          <div className="w-full overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="border-b border-border/60 bg-muted/20 text-xs font-medium text-muted-foreground">
-                  <th scope="col" className="px-4 py-2.5 text-left whitespace-nowrap">Symbol</th>
-                  <th scope="col" className="px-4 py-2.5 text-left whitespace-nowrap">Source / Strategy</th>
-                  <th scope="col" className="px-3 py-2.5 text-left whitespace-nowrap">Type</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Qty</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Entry</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Current</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">SL</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Target</th>
-                  <th scope="col" className="px-3 py-2.5 text-center whitespace-nowrap">State</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Unrealized P&L</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Day Chg</th>
-                  <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Day %</th>
-                  <th scope="col" className="px-4 py-2.5 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/50">
-                {positions.map((pos) => (
-                  <tr key={pos.id} className="hover:bg-muted/20 transition-colors">
-                    <td className="px-4 py-3 align-middle whitespace-nowrap">
-                      <span className="font-semibold font-mono text-foreground">{formatStockSymbol(pos.symbol)}</span>
-                    </td>
-                    <td className="px-4 py-3 align-middle">
-                      <div className="flex items-center gap-2 whitespace-nowrap">
-                        {pos.source === 'auto' && <Badge variant="info" size="sm">Auto</Badge>}
-                        <span className="text-sm text-muted-foreground" title={pos.name}>{pos.name}</span>
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 align-middle whitespace-nowrap">
-                      <Badge variant={pos.type === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{pos.type}</Badge>
-                    </td>
-                    <td className="px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap text-foreground">
-                      {formatNumber(pos.quantity)}
-                    </td>
-                    <td className="px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap text-muted-foreground">
-                      {formatQuotePrice(pos.entryPrice)}
-                    </td>
-                    <td className="px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap font-semibold text-foreground">
-                      <LivePrice value={pos.currentPrice} />
-                    </td>
-                    <td className="px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap text-bearish/90">
-                      {pos.stopLoss != null ? formatQuotePrice(pos.stopLoss) : '—'}
-                    </td>
-                    <td className="px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap text-bullish/90">
-                      {pos.target != null ? formatQuotePrice(pos.target) : '—'}
-                    </td>
-                    <td className="px-3 py-3 align-middle text-center whitespace-nowrap">
-                      <PositionStateBadge status="OPEN" />
-                    </td>
-                    <td className={cn('px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap font-medium', pos.unrealizedPnl >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      <LivePrice value={pos.unrealizedPnl} format={v => formatResearchPriceChange(v ?? 0)} />
-                    </td>
-                    <td className={cn('px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap', pos.dayChange >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      <LivePrice value={pos.dayChange} format={v => formatResearchPriceChange(v ?? 0)} />
-                    </td>
-                    <td className={cn('px-3 py-3 align-middle text-right font-mono tabular-nums whitespace-nowrap', pos.dayChangePct >= 0 ? 'text-bullish' : 'text-bearish')}>
-                      {formatQuoteChange(pos.dayChangePct)}
-                    </td>
-                    <td className="px-4 py-3 align-middle text-right whitespace-nowrap">
-                      <div className="inline-flex items-center justify-end gap-1">
-                        <Button asChild size="icon" variant="ghost" className="h-7 w-7">
-                          <Link
-                            to={pos.source === 'auto' ? `/chart?${new URLSearchParams({ symbol: pos.symbol })}` : `/chart?${new URLSearchParams({ symbol: pos.symbol, paperRisk: pos.id })}`}
-                            aria-label={`Measure risk and reward for ${formatStockSymbol(pos.symbol)}`}
-                            title="Open chart"
-                          >
-                            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                          </Link>
-                        </Button>
-                        {pos.source === 'auto' ? (
-                          <>
+          <>
+            {/* Desktop compact table — fits inside viewport without horizontal scroll */}
+            <div className="hidden md:block w-full">
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr className="border-b border-border/60 bg-muted/20 text-xs font-medium text-muted-foreground">
+                    <th scope="col" className="px-3 py-2.5 text-left">Position</th>
+                    <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">Qty</th>
+                    <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">Entry</th>
+                    <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">Current</th>
+                    <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">SL</th>
+                    <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">Target</th>
+                    <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">Unrealized P&L</th>
+                    <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">Day</th>
+                    <th scope="col" className="px-3 py-2.5 text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/50">
+                  {positions.map((pos) => (
+                    <tr key={pos.id} className="hover:bg-muted/20 transition-colors">
+                      <td className="px-3 py-2.5 align-middle min-w-0 max-w-[230px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold font-mono text-foreground">{formatStockSymbol(pos.symbol)}</span>
+                          <Badge variant={pos.type === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{pos.type}</Badge>
+                          {pos.source === 'auto' && <Badge variant="info" size="sm">Auto</Badge>}
+                        </div>
+                        <p className="text-xs text-muted-foreground truncate mt-0.5" title={pos.name}>{pos.name}</p>
+                      </td>
+                      <td className="px-2 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap text-foreground">
+                        {formatNumber(pos.quantity)}
+                      </td>
+                      <td className="px-2 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap text-muted-foreground">
+                        {formatQuotePrice(pos.entryPrice)}
+                      </td>
+                      <td className="px-2 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap font-semibold text-foreground">
+                        <LivePrice value={pos.currentPrice} />
+                      </td>
+                      <td className="px-2 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap text-bearish/90">
+                        {pos.stopLoss != null ? formatQuotePrice(pos.stopLoss) : '—'}
+                      </td>
+                      <td className="px-2 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap text-bullish/90">
+                        {pos.target != null ? formatQuotePrice(pos.target) : '—'}
+                      </td>
+                      <td className={cn('px-2 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap font-medium', pos.unrealizedPnl >= 0 ? 'text-bullish' : 'text-bearish')}>
+                        <LivePrice value={pos.unrealizedPnl} format={v => formatResearchPriceChange(v ?? 0)} />
+                      </td>
+                      <td className={cn('px-2 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap text-xs', pos.dayChange >= 0 ? 'text-bullish' : 'text-bearish')}>
+                        <div><LivePrice value={pos.dayChange} format={v => formatResearchPriceChange(v ?? 0)} /></div>
+                        <div className="opacity-80">{formatQuoteChange(pos.dayChangePct)}</div>
+                      </td>
+                      <td className="px-3 py-2.5 align-middle text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-0.5">
+                          <Button asChild size="icon" variant="ghost" className="h-7 w-7">
+                            <Link
+                              to={pos.source === 'auto' ? `/chart?${new URLSearchParams({ symbol: pos.symbol })}` : `/chart?${new URLSearchParams({ symbol: pos.symbol, paperRisk: pos.id })}`}
+                              aria-label={`Measure risk and reward for ${formatStockSymbol(pos.symbol)}`}
+                              title="Open chart"
+                            >
+                              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Link>
+                          </Button>
+                          {pos.source === 'auto' ? (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-foreground hover:bg-muted"
+                                onClick={() => openEditLevels(pos)}
+                                aria-label={`Edit stop loss and target for ${formatStockSymbol(pos.symbol)}`}
+                                title="Edit SL / Target"
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
+                              <Button asChild size="icon" variant="ghost" className="h-7 w-7 text-primary hover:bg-primary/10">
+                                <Link to="/paper-trading/auto-trade" aria-label={`Manage ${formatStockSymbol(pos.symbol)} in Auto Trade`} title="Manage in Auto Trade">
+                                  <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                                </Link>
+                              </Button>
+                            </>
+                          ) : (
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-7 w-7 text-foreground hover:bg-muted"
-                              onClick={() => openEditLevels(pos)}
-                              aria-label={`Edit stop loss and target for ${formatStockSymbol(pos.symbol)}`}
-                              title="Edit SL / Target"
+                              className="h-7 w-7 text-destructive hover:bg-destructive/10"
+                              disabled={quotes.isError || !Number.isFinite(pos.currentPrice)}
+                              onClick={() => handleClose(pos)}
+                              aria-label={`Close ${formatStockSymbol(pos.symbol)} position`}
+                              title="Close position"
                             >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              <X className="h-3.5 w-3.5" />
                             </Button>
-                            <Button asChild size="icon" variant="ghost" className="h-7 w-7 text-primary hover:bg-primary/10">
-                              <Link to="/paper-trading/auto-trade" aria-label={`Manage ${formatStockSymbol(pos.symbol)} in Auto Trade`} title="Manage in Auto Trade">
-                                <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                              </Link>
-                            </Button>
-                          </>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-destructive hover:bg-destructive/10"
-                            disabled={quotes.isError || !Number.isFinite(pos.currentPrice)}
-                            onClick={() => handleClose(pos)}
-                            aria-label={`Close ${formatStockSymbol(pos.symbol)} position`}
-                            title="Close position"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile stacked cards — zero horizontal scroll */}
+            <ul className="md:hidden divide-y divide-border/50" aria-label="Open paper positions">
+              {positions.map((pos) => (
+                <li key={pos.id} className="p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold font-mono text-sm text-foreground">{formatStockSymbol(pos.symbol)}</span>
+                        <Badge variant={pos.type === 'LONG' ? 'success' : 'destructive'} size="sm" dot>{pos.type}</Badge>
+                        {pos.source === 'auto' && <Badge variant="info" size="sm">Auto</Badge>}
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      <p className="text-xs text-muted-foreground truncate mt-0.5" title={pos.name}>{pos.name}</p>
+                    </div>
+                    <div className="text-right shrink-0 font-mono tabular-nums">
+                      <div className={cn('text-sm font-semibold', pos.unrealizedPnl >= 0 ? 'text-bullish' : 'text-bearish')}>
+                        <LivePrice value={pos.unrealizedPnl} format={v => formatResearchPriceChange(v ?? 0)} />
+                      </div>
+                      <div className={cn('text-xs', pos.dayChangePct >= 0 ? 'text-bullish' : 'text-bearish')}>
+                        Day {formatQuoteChange(pos.dayChangePct)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <dl className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums bg-muted/20 rounded-md px-2.5 py-2">
+                    <div>
+                      <dt className="font-sans text-[11px] text-muted-foreground">Qty</dt>
+                      <dd className="text-foreground font-medium">{formatNumber(pos.quantity)}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-sans text-[11px] text-muted-foreground">Entry</dt>
+                      <dd className="text-muted-foreground">{formatQuotePrice(pos.entryPrice)}</dd>
+                    </div>
+                    <div className="text-right">
+                      <dt className="font-sans text-[11px] text-muted-foreground">Current</dt>
+                      <dd className="text-foreground font-semibold"><LivePrice value={pos.currentPrice} /></dd>
+                    </div>
+                    <div>
+                      <dt className="font-sans text-[11px] text-muted-foreground">Stop Loss</dt>
+                      <dd className="text-bearish/90">{pos.stopLoss != null ? formatQuotePrice(pos.stopLoss) : '—'}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-sans text-[11px] text-muted-foreground">Target</dt>
+                      <dd className="text-bullish/90">{pos.target != null ? formatQuotePrice(pos.target) : '—'}</dd>
+                    </div>
+                    <div className="text-right">
+                      <dt className="font-sans text-[11px] text-muted-foreground">Day Chg</dt>
+                      <dd className={pos.dayChange >= 0 ? 'text-bullish' : 'text-bearish'}>
+                        <LivePrice value={pos.dayChange} format={v => formatResearchPriceChange(v ?? 0)} />
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="flex items-center justify-end gap-1.5">
+                    <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-xs">
+                      <Link
+                        to={pos.source === 'auto' ? `/chart?${new URLSearchParams({ symbol: pos.symbol })}` : `/chart?${new URLSearchParams({ symbol: pos.symbol, paperRisk: pos.id })}`}
+                      >
+                        <Activity className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+                        Chart
+                      </Link>
+                    </Button>
+                    {pos.source === 'auto' ? (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => openEditLevels(pos)}
+                        >
+                          <Pencil className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+                          SL / Target
+                        </Button>
+                        <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs text-primary">
+                          <Link to="/paper-trading/auto-trade" aria-label={`Manage ${formatStockSymbol(pos.symbol)} in Auto Trade`}>
+                            <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Link>
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs text-destructive"
+                        disabled={quotes.isError || !Number.isFinite(pos.currentPrice)}
+                        onClick={() => handleClose(pos)}
+                      >
+                        <X className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+                        Close
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </CardBody>
       <ConfirmDialog

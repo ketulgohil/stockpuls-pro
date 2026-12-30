@@ -456,7 +456,7 @@ export function PositionsTable() {
               </p>
             </CardHeader>
             <CardBody className="pt-4">
-              <form onSubmit={handleSaveLevels} className="space-y-4">
+              <form onSubmit={handleSaveLevels} noValidate className="space-y-4">
                 <div className="space-y-1.5">
                   <label htmlFor="edit-sl-input" className="text-xs font-medium text-muted-foreground">
                     Stop Loss (₹)
@@ -464,8 +464,9 @@ export function PositionsTable() {
                   <Input
                     id="edit-sl-input"
                     type="number"
-                    step="0.05"
+                    step="any"
                     min="0.01"
+                    inputMode="decimal"
                     value={editSl}
                     onChange={e => setEditSl(e.target.value)}
                     required
@@ -478,8 +479,9 @@ export function PositionsTable() {
                   <Input
                     id="edit-target-input"
                     type="number"
-                    step="0.05"
+                    step="any"
                     min="0.01"
+                    inputMode="decimal"
                     value={editTarget}
                     onChange={e => setEditTarget(e.target.value)}
                     required

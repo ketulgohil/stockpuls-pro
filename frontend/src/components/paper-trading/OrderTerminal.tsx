@@ -42,7 +42,7 @@ const orderSchema = z.object({
   symbol: z.string().trim().min(1, 'Select a supported symbol'),
   side: z.enum(['BUY', 'SELL']),
   type: z.enum(['MARKET', 'LIMIT', 'SL', 'SL-M']),
-  quantity: z.number().int().min(1, 'Quantity must be at least 1'),
+  quantity: z.number({ invalid_type_error: 'Enter a valid quantity', required_error: 'Enter quantity' }).int().min(1, 'Quantity must be at least 1'),
   price: z.number().optional(),
   triggerPrice: z.number().optional(),
   stopLoss: z.number().optional(),
@@ -152,7 +152,7 @@ export function OrderTerminal() {
       }
       void queryClient.invalidateQueries({ queryKey: paperAutoTrialOptions.queryKey });
       setUnifiedFeedback(`${order.side} ${order.quantity} ${order.symbol} @ ${formatQuotePrice(order.price)} — unified balance updated.`);
-      form.reset({ symbol: order.symbol, side: order.side, type: order.type, quantity: 1, tag: '' });
+      form.reset({ symbol: order.symbol, side: order.side, type: order.type, quantity: undefined, tag: '' });
     },
     onError: (err) => {
       const detail = err instanceof ApiError && err.details && typeof err.details === 'object' && 'detail' in err.details && typeof err.details.detail === 'string'
@@ -180,7 +180,7 @@ export function OrderTerminal() {
       symbol: selectedSymbol.symbol,
       side: 'BUY',
       type: 'MARKET',
-      quantity: 1,
+      quantity: undefined,
       price: undefined,
       triggerPrice: undefined,
       tag: '',
@@ -203,7 +203,10 @@ export function OrderTerminal() {
   const quotes = useLiveQuotes(quoteSymbols, true);
   const quote = quotes.isError || !symbolData ? undefined : quotes.data?.[symbolData.symbol];
   const executionPrice = needsPrice ? form.watch('price') : quote?.price;
-  const estimatedValue = executionPrice && executionPrice > 0 ? form.watch('quantity') * executionPrice : undefined;
+  const watchedQuantity = form.watch('quantity');
+  const estimatedValue = executionPrice && executionPrice > 0 && watchedQuantity && watchedQuantity > 0
+    ? watchedQuantity * executionPrice
+    : undefined;
   const canAfford = estimatedValue !== undefined && (selectedSide !== 'BUY' || estimatedValue <= cash);
 
   const reviewOrder = (data: OrderFormData) => {

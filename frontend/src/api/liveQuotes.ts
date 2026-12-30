@@ -16,6 +16,8 @@ export interface LiveQuote {
   receivedAt?: number;
   dayHigh?: number;
   dayLow?: number;
+  open?: number;
+  previousClose?: number;
   volume?: number;
   vwap?: number;
   sector?: string;

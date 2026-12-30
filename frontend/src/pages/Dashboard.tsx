@@ -1,6 +1,7 @@
-import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, ArrowUpRight, BarChart3, Bell, Layers3, Wallet, Zap } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, ArrowRight, ArrowUpRight, BarChart3, Bell, BellRing, Bookmark, Layers3, Pause, Plus, Search, Wallet, Zap } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, ApiError } from '@/api/client';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { LivePrice } from '@/components/ui/LivePrice';
@@ -8,14 +9,16 @@ import { useLivePortfolio } from '@/api/livePortfolio';
 import { sentinelQueries } from '@/api/sentinel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { SentinelTime } from '@/features/feeds/SentinelTime';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { summarizeWealth } from '@/features/research/wealth';
-import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions, paperTradeActivity } from '@/features/trading/paperAutoTrial';
+import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions } from '@/features/trading/paperAutoTrial';
 import { formatStockSymbol } from '@/lib/stockSymbol';
 import { usePositionsStore } from '@/stores/paper-trading/usePositionsStore';
 import { useTradesStore } from '@/stores/paper-trading/useTradesStore';
+import { cn } from '@/components/ui/cn';
 import '@/features/dashboard/dashboard.css';
 
 const AUTO_URL = '/paper-trading/auto-trade';
@@ -48,7 +51,6 @@ function PaperAutoSection() {
     ? data.total_portfolio_value + (openPnl - data.unrealized_pnl)
     : data?.total_portfolio_value;
   const closed = data?.positions.filter(position => position.status === 'CLOSED').length ?? 0;
-  const activity = paperTradeActivity(data).slice(0, 4);
   const paperModes = data?.strategies?.filter(strategy => strategy.mode === 'live').length;
   const mode = !data?.enabled ? 'Entries paused' : paperModes === 0 ? 'Shadow scanning' : 'Entries enabled';
   const lastScan = data?.last_scan && Number.isFinite(Date.parse(data.last_scan)) ? data.last_scan : null;
@@ -108,20 +110,6 @@ function PaperAutoSection() {
               </li>)}
             </ul>
           </> : <p className="dash-empty">No open paper positions.</p>}
-        </section>
-        <section aria-labelledby="dash-paper-activity">
-          <div className="dash-section-heading"><h3 id="dash-paper-activity">Recent fills and exits</h3></div>
-          {activity.length ? <ul className="dash-events">{activity.map(event => <li key={event.id}>
-            <div><strong>{formatStockSymbol(event.symbol)}</strong>
-              <p>{event.reason ? event.reason.replaceAll('_', ' ').toLowerCase() : event.kind} · {event.quantity} shares
-                {event.pnl !== undefined && event.price !== null && ` · Exit ${formatQuotePrice(event.price)}`}
-              </p>
-            </div>
-            <div className="dash-event-value">
-              <strong className={pnlColor(event.pnl)}>{event.pnl === undefined ? formatQuotePrice(event.price) : `${pnl(event.pnl)} P&L`}</strong>
-              <time dateTime={event.time}>{formatTrialTime(event.time)} IST</time>
-            </div>
-          </li>)}</ul> : <p className="dash-empty">No fills or exits recorded yet.</p>}
         </section>
       </div>
     </>}
@@ -230,6 +218,449 @@ function SentinelFeedSection() {
   </section>;
 }
 
+interface DashboardAlertRule {
+  id: string;
+  symbol: string;
+  type: string;
+  price?: number | null;
+  paused?: boolean;
+  rung?: boolean;
+  label?: string;
+}
+
+interface ChartWatchlistGroup {
+  id: string;
+  name: string;
+  symbols: string[];
+}
+
+interface MarketBreadthData {
+  session_date: string | null;
+  as_of: string | null;
+  covered: number;
+  total: number;
+  advances: number | null;
+  declines: number | null;
+  unchanged: number | null;
+}
+
+interface MarketPulseData {
+  mood?: string;
+  label?: string;
+  color?: string;
+  avgChange?: number;
+}
+
+function QuickLauncherSection() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [symbol, setSymbol] = useState('');
+  const [showAlertForm, setShowAlertForm] = useState(false);
+  const [alertType, setAlertType] = useState<'above' | 'below'>('above');
+  const [alertPrice, setAlertPrice] = useState('');
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const clean = symbol.trim().toUpperCase();
+
+  const createAlert = useMutation({
+    mutationFn: (payload: { symbol: string; type: 'above' | 'below'; price: number }) =>
+      api.post('/alerts/rules', { ...payload, session_only: true, telegram_delivery: true }),
+    onSuccess: (_d, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-alert-rules'] });
+      void queryClient.invalidateQueries({ queryKey: ['chart-alert-rules'] });
+      setFeedback({ ok: true, text: `Alert set: ${formatStockSymbol(vars.symbol)} ${vars.type} ₹${vars.price}` });
+      setAlertPrice('');
+      setShowAlertForm(false);
+    },
+    onError: () => {
+      setFeedback({ ok: false, text: 'Could not create alert. Check API key or price.' });
+    },
+  });
+
+  const handleAlertSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const price = Number(alertPrice);
+    if (!clean || !Number.isFinite(price) || price <= 0) {
+      setFeedback({ ok: false, text: 'Enter a symbol and valid positive price.' });
+      return;
+    }
+    setFeedback(null);
+    createAlert.mutate({ symbol: clean, type: alertType, price });
+  };
+
+  return (
+    <section className="dash-panel dash-launcher" aria-label="Quick launcher">
+      <div className="dash-launcher-row">
+        <div className="relative flex-1 min-w-[160px]">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+          <Input
+            value={symbol}
+            onChange={e => { setSymbol(e.target.value.toUpperCase()); setFeedback(null); }}
+            placeholder="Quick symbol (e.g., KRISHANA, TITAN)…"
+            className="h-9 pl-8 text-sm font-mono uppercase"
+            aria-label="Quick symbol launcher"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!clean}
+            onClick={() => navigate(`/chart?symbol=${encodeURIComponent(clean)}`)}
+          >
+            <ArrowUpRight className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+            Chart
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!clean}
+            onClick={() => navigate(`/paper-trading/orders?symbol=${encodeURIComponent(clean)}`)}
+          >
+            <Zap className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+            Paper Order
+          </Button>
+          <Button
+            size="sm"
+            variant={showAlertForm ? 'primary' : 'outline'}
+            disabled={!clean}
+            onClick={() => { setShowAlertForm(v => !v); setFeedback(null); }}
+          >
+            <Plus className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+            Alert
+          </Button>
+        </div>
+      </div>
+      {showAlertForm && clean && (
+        <form onSubmit={handleAlertSubmit} noValidate className="dash-launcher-alert">
+          <span className="font-mono text-xs font-semibold text-foreground">{formatStockSymbol(clean)}</span>
+          <select
+            value={alertType}
+            onChange={e => setAlertType(e.target.value === 'below' ? 'below' : 'above')}
+            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            aria-label="Alert condition"
+          >
+            <option value="above">Above</option>
+            <option value="below">Below</option>
+          </select>
+          <Input
+            type="number"
+            step="any"
+            min="0.01"
+            inputMode="decimal"
+            value={alertPrice}
+            onChange={e => setAlertPrice(e.target.value)}
+            placeholder="Price ₹"
+            className="h-8 w-28 text-xs font-mono"
+            autoFocus
+            required
+          />
+          <Button type="submit" size="sm" className="h-8 text-xs" disabled={createAlert.isPending}>
+            {createAlert.isPending ? 'Saving…' : 'Set Alert'}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" className="h-8 text-xs" onClick={() => setShowAlertForm(false)}>
+            Cancel
+          </Button>
+        </form>
+      )}
+      {feedback && (
+        <p role={feedback.ok ? 'status' : 'alert'} className={cn('px-4 pb-2.5 text-xs', feedback.ok ? 'text-bullish' : 'text-destructive')}>
+          {feedback.text}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ActiveAlertsSection() {
+  const queryClient = useQueryClient();
+  const rulesQuery = useQuery({
+    queryKey: ['dashboard-alert-rules'],
+    queryFn: ({ signal }) => api.get<{ rules: DashboardAlertRule[] }>('/alerts/rules', { signal }),
+    refetchInterval: 30000,
+    retry: false,
+  });
+  const needsKey = isUnauthorized(rulesQuery.error);
+  const armed = useMemo(
+    () => (rulesQuery.data?.rules ?? []).filter(
+      r => !r.paused && !r.rung && (r.type === 'above' || r.type === 'below' || r.type === 'target' || r.type === 'stop') && r.price != null && r.price > 0,
+    ),
+    [rulesQuery.data],
+  );
+  const symbols = useMemo(() => Array.from(new Set(armed.map(r => r.symbol))), [armed]);
+  const quotes = useLiveQuotes(symbols);
+
+  const pauseAlert = useMutation({
+    mutationFn: (id: string) => api.patch(`/alerts/rules/${encodeURIComponent(id)}`, { paused: true }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-alert-rules'] });
+      void queryClient.invalidateQueries({ queryKey: ['chart-alert-rules'] });
+    },
+  });
+
+  const ranked = useMemo(() => {
+    return armed
+      .map(rule => {
+        const quote = quotes.data?.[rule.symbol.toUpperCase()];
+        const price = quote?.price;
+        const threshold = rule.price as number;
+        const distancePct = price && price > 0 ? Math.abs((threshold - price) / price) * 100 : null;
+        return { rule, price, threshold, distancePct };
+      })
+      .sort((a, b) => (a.distancePct ?? Infinity) - (b.distancePct ?? Infinity))
+      .slice(0, 6);
+  }, [armed, quotes.data]);
+
+  return (
+    <section className="dash-panel" aria-labelledby="dash-alerts-title">
+      <header className="dash-panel-header">
+        <div className="dash-heading">
+          <span className="dash-icon"><BellRing size={17} aria-hidden="true" /></span>
+          <div>
+            <h2 id="dash-alerts-title">Active alerts</h2>
+            <p>{armed.length} armed · sorted nearest to trigger</p>
+          </div>
+        </div>
+        <SectionLink to="/chart">Manage in Chart</SectionLink>
+      </header>
+      {needsKey ? (
+        <p className="dash-message">Connect your StockPulse API key to see active alerts.</p>
+      ) : rulesQuery.isPending ? (
+        <p className="dash-message" role="status">Loading active alerts…</p>
+      ) : rulesQuery.isError ? (
+        <p className="dash-message text-warning" role="status">Alerts unavailable.</p>
+      ) : !ranked.length ? (
+        <p className="dash-empty">No armed price alerts right now.</p>
+      ) : (
+        <ul className="dash-events border-t border-border">
+          {ranked.map(({ rule, price, threshold, distancePct }) => {
+            const isClose = distancePct !== null && distancePct <= 1.0;
+            const isAbove = rule.type === 'above' || rule.type === 'target';
+            return (
+              <li key={rule.id} className="items-center">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Link to={`/chart?symbol=${encodeURIComponent(rule.symbol)}`}>{formatStockSymbol(rule.symbol)}</Link>
+                    <Badge variant={isClose ? 'warning' : 'default'} size="sm">
+                      {isAbove ? '>' : '<'} {formatQuotePrice(threshold)}
+                    </Badge>
+                  </div>
+                  <p className="font-mono tabular-nums">
+                    Now {price != null ? formatQuotePrice(price) : '—'}
+                    {distancePct !== null && ` · ${distancePct.toFixed(2)}% away`}
+                  </p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
+                  disabled={pauseAlert.isPending}
+                  onClick={() => pauseAlert.mutate(rule.id)}
+                  title="Pause alert"
+                  aria-label={`Pause alert for ${formatStockSymbol(rule.symbol)}`}
+                >
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function WatchlistGroupMoversSection() {
+  const [selectedGroup, setSelectedGroup] = useState<string>('all');
+  const wsQuery = useQuery({
+    queryKey: ['chart-workspace-watchlists'],
+    queryFn: ({ signal }) => api.get<{ workspace: { groups?: ChartWatchlistGroup[] } | null }>('/chart/workspace', { signal }),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const needsKey = isUnauthorized(wsQuery.error);
+  const groups = useMemo<ChartWatchlistGroup[]>(
+    () => (Array.isArray(wsQuery.data?.workspace?.groups) ? wsQuery.data!.workspace!.groups! : []),
+    [wsQuery.data],
+  );
+  const symbols = useMemo(() => {
+    const active = selectedGroup === 'all' ? groups : groups.filter(g => g.id === selectedGroup);
+    return Array.from(new Set(active.flatMap(g => g.symbols ?? [])));
+  }, [groups, selectedGroup]);
+  const quotes = useLiveQuotes(symbols);
+
+  const ranked = useMemo(() => {
+    return symbols
+      .map(sym => {
+        const q = quotes.data?.[sym.toUpperCase()];
+        return q ? { symbol: sym, price: q.price, changePercent: q.changePercent } : null;
+      })
+      .filter((x): x is { symbol: string; price: number; changePercent: number } => x !== null && Number.isFinite(x.changePercent))
+      .sort((a, b) => b.changePercent - a.changePercent);
+  }, [symbols, quotes.data]);
+
+  const gainers = ranked.filter(r => r.changePercent > 0).slice(0, 4);
+  const losers = ranked.filter(r => r.changePercent < 0).slice(-4).reverse();
+
+  return (
+    <section className="dash-panel" aria-labelledby="dash-group-movers-title">
+      <header className="dash-panel-header">
+        <div className="dash-heading">
+          <span className="dash-icon"><Bookmark size={17} aria-hidden="true" /></span>
+          <div>
+            <h2 id="dash-group-movers-title">Watchlist movers</h2>
+            <p>Top moves from your Live Chart groups</p>
+          </div>
+        </div>
+        <SectionLink to="/watchlist">Watchlists</SectionLink>
+      </header>
+      {needsKey ? (
+        <p className="dash-message">Connect your StockPulse API key to see watchlist movers.</p>
+      ) : wsQuery.isPending ? (
+        <p className="dash-message" role="status">Loading watchlist groups…</p>
+      ) : groups.length === 0 ? (
+        <p className="dash-empty">No Live Chart watchlist groups yet.</p>
+      ) : (
+        <>
+          <div className="dash-pill-row" role="tablist" aria-label="Filter watchlist group">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedGroup === 'all'}
+              className={cn('dash-pill', selectedGroup === 'all' && 'dash-pill-active')}
+              onClick={() => setSelectedGroup('all')}
+            >
+              All groups
+            </button>
+            {groups.map(g => (
+              <button
+                key={g.id}
+                type="button"
+                role="tab"
+                aria-selected={selectedGroup === g.id}
+                className={cn('dash-pill', selectedGroup === g.id && 'dash-pill-active')}
+                onClick={() => setSelectedGroup(g.id)}
+              >
+                {g.name}
+              </button>
+            ))}
+          </div>
+          <div className="dash-movers">
+            <section aria-label="Watchlist gainers">
+              <div className="dash-section-heading"><h3>Gainers</h3></div>
+              {gainers.length ? (
+                <ul className="dash-events">
+                  {gainers.map(row => (
+                    <li key={row.symbol}>
+                      <div>
+                        <Link to={`/chart?symbol=${encodeURIComponent(row.symbol)}`}>{formatStockSymbol(row.symbol)}</Link>
+                        <p>{formatQuotePrice(row.price)}</p>
+                      </div>
+                      <strong className="text-bullish">{formatQuoteChange(row.changePercent)}</strong>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="dash-empty">No gainers right now.</p>}
+            </section>
+            <section aria-label="Watchlist losers">
+              <div className="dash-section-heading"><h3>Losers</h3></div>
+              {losers.length ? (
+                <ul className="dash-events">
+                  {losers.map(row => (
+                    <li key={row.symbol}>
+                      <div>
+                        <Link to={`/chart?symbol=${encodeURIComponent(row.symbol)}`}>{formatStockSymbol(row.symbol)}</Link>
+                        <p>{formatQuotePrice(row.price)}</p>
+                      </div>
+                      <strong className="text-bearish">{formatQuoteChange(row.changePercent)}</strong>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="dash-empty">No losers right now.</p>}
+            </section>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function MarketBreadthSection() {
+  const breadth = useQuery({
+    queryKey: ['dashboard-market-breadth'],
+    queryFn: ({ signal }) => api.get<MarketBreadthData>('/market/breadth', { signal }),
+    refetchInterval: 60000,
+    retry: false,
+  });
+  const pulse = useQuery({
+    queryKey: ['dashboard-market-pulse'],
+    queryFn: ({ signal }) => api.get<MarketPulseData>('/market/pulse', { signal }),
+    refetchInterval: 60000,
+    retry: false,
+  });
+
+  const adv = breadth.data?.advances ?? 0;
+  const dec = breadth.data?.declines ?? 0;
+  const unc = breadth.data?.unchanged ?? 0;
+  const total = adv + dec + unc;
+  const advPct = total > 0 ? (adv / total) * 100 : 0;
+  const decPct = total > 0 ? (dec / total) * 100 : 0;
+  const ratio = dec > 0 ? (adv / dec).toFixed(2) : adv > 0 ? '∞' : '—';
+  const moodLabel = pulse.data?.label ?? pulse.data?.mood ?? null;
+  const avgChange = pulse.data?.avgChange;
+
+  return (
+    <section className="dash-panel" aria-labelledby="dash-breadth-title">
+      <header className="dash-panel-header">
+        <div className="dash-heading">
+          <span className="dash-icon"><Activity size={17} aria-hidden="true" /></span>
+          <div>
+            <h2 id="dash-breadth-title">Market breadth &amp; regime</h2>
+            <p>{breadth.data?.session_date ? `Session ${breadth.data.session_date} · ${breadth.data.covered} NSE stocks` : 'Advance / decline snapshot'}</p>
+          </div>
+        </div>
+        {moodLabel && (
+          <Badge variant={avgChange != null ? (avgChange > 0 ? 'success' : avgChange < 0 ? 'destructive' : 'default') : 'default'} size="sm" dot>
+            {moodLabel}
+          </Badge>
+        )}
+      </header>
+      {breadth.isPending ? (
+        <p className="dash-message" role="status">Loading market breadth…</p>
+      ) : breadth.isError || !total ? (
+        <p className="dash-message text-warning" role="status">Market breadth unavailable right now.</p>
+      ) : (
+        <div className="border-t border-border p-4 space-y-3">
+          <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted" role="img" aria-label={`Advances ${adv}, Declines ${dec}, Unchanged ${unc}`}>
+            <div className="bg-bullish transition-all" style={{ width: `${advPct}%` }} />
+            <div className="bg-bearish transition-all" style={{ width: `${decPct}%` }} />
+          </div>
+          <dl className="grid grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+            <div>
+              <dt className="font-sans text-[11px] text-muted-foreground">Advances</dt>
+              <dd className="text-sm font-semibold text-bullish">{adv}</dd>
+            </div>
+            <div>
+              <dt className="font-sans text-[11px] text-muted-foreground">Declines</dt>
+              <dd className="text-sm font-semibold text-bearish">{dec}</dd>
+            </div>
+            <div>
+              <dt className="font-sans text-[11px] text-muted-foreground">A/D Ratio</dt>
+              <dd className="text-sm font-semibold text-foreground">{ratio}</dd>
+            </div>
+            <div className="text-right">
+              <dt className="font-sans text-[11px] text-muted-foreground">Avg Move</dt>
+              <dd className={cn('text-sm font-semibold', pnlColor(avgChange))}>
+                {avgChange != null ? `${avgChange >= 0 ? '+' : ''}${avgChange.toFixed(2)}%` : '—'}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function Dashboard() {
   return <div className="dash-workspace">
     <header className="dash-hero">
@@ -240,13 +671,17 @@ export function Dashboard() {
         <Button asChild variant="outline" size="sm"><Link to="/paper-trading/analytics">Analytics</Link></Button>
       </nav>
     </header>
+    <ErrorBoundary name="Quick launcher" level="widget"><QuickLauncherSection /></ErrorBoundary>
     <ErrorBoundary name="Paper Auto Trade" level="widget"><PaperAutoSection /></ErrorBoundary>
     <div className="dash-columns">
       <div className="dash-stack">
+        <ErrorBoundary name="Watchlist movers" level="widget"><WatchlistGroupMoversSection /></ErrorBoundary>
         <ErrorBoundary name="Market movers" level="widget"><MarketMoversSection /></ErrorBoundary>
         <ErrorBoundary name="Investment portfolio" level="widget"><InvestmentSnapshot /></ErrorBoundary>
       </div>
       <div className="dash-stack">
+        <ErrorBoundary name="Active alerts" level="widget"><ActiveAlertsSection /></ErrorBoundary>
+        <ErrorBoundary name="Market breadth" level="widget"><MarketBreadthSection /></ErrorBoundary>
         <ErrorBoundary name="Paper simulator" level="widget"><BrowserPaperSnapshot /></ErrorBoundary>
         <ErrorBoundary name="Sentinel alerts" level="widget"><SentinelFeedSection /></ErrorBoundary>
       </div>

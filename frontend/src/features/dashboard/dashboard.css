@@ -90,7 +90,7 @@
 .dash-events a { font-weight: 650; }
 .dash-events > li + li, .dash-alerts > li + li { border-top: 1px solid var(--color-border); }
 .dash-event-value { text-align: end; flex-shrink: 0; }
-.dash-event-value :is(time, span) { display: block; font-size: 0.72rem; color: var(--color-muted-foreground); }
+.dash-event-value > :is(time, span) { display: block; font-size: 0.72rem; color: var(--color-muted-foreground); }
 .dash-positions-mobile { display: none; }
 
 .dash-empty, .dash-message { padding: 0.75rem 1rem 0.95rem; }

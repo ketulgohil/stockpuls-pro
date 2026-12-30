@@ -80,7 +80,9 @@ async function cacheFirstAsset(request) {
 
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    const contentType = response.headers.get('content-type') || '';
+    const isHtmlFallback = contentType.includes('text/html');
+    if (response.ok && !isHtmlFallback) {
       const runtimeCache = await caches.open(RUNTIME_CACHE);
       runtimeCache.put(request, response.clone());
     }

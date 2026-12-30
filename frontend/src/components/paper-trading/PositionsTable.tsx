@@ -3,18 +3,19 @@ import { PositionStateBadge, TradeModeBadge } from '@/features/trading/tradeLabe
 import { formatResearchPriceChange } from '@/features/research/format';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { LivePrice } from '@/components/ui/LivePrice';
-import { paperAutoTrialOptions } from '@/features/trading/paperAutoTrial';
-import { ApiError } from '@/api/client';
+import { paperAutoTrialOptions, TRIAL_KEY } from '@/features/trading/paperAutoTrial';
+import { api, ApiError } from '@/api/client';
 
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { usePaperTradingStore } from '@/stores/usePaperTradingStore';
-import { TrendingUp, TrendingDown, X, Inbox, Activity, Zap } from 'lucide-react';
+import { TrendingUp, TrendingDown, X, Inbox, Activity, Zap, Pencil } from 'lucide-react';
 import { cn, formatNumber } from '@/components/ui/cn';
 
 type CombinedPosition = {
@@ -32,10 +33,12 @@ type CombinedPosition = {
   dayChange: number;
   dayChangePct: number;
   source: 'manual' | 'auto';
+  rawId?: string;
   strategyLabel?: string;
 };
 
 export function PositionsTable() {
+  const queryClient = useQueryClient();
   const { positions: storedPositions, closePosition } = usePaperTradingStore();
   const autoTrial = useQuery({
     ...paperAutoTrialOptions,
@@ -88,6 +91,7 @@ export function PositionsTable() {
       dayChange: (quote?.change ?? 0) * position.quantity,
       dayChangePct: quote?.changePercent ?? 0,
       source: 'auto',
+      rawId: position.id,
       strategyLabel: position.signal_source,
     };
   });
@@ -95,6 +99,56 @@ export function PositionsTable() {
   const positions = [...autoPositions, ...manualPositions];
   const [closeFeedback, setCloseFeedback] = useState<{ error: boolean; message: string }>();
   const [pendingClose, setPendingClose] = useState<CombinedPosition | null>(null);
+  const [editingPos, setEditingPos] = useState<CombinedPosition | null>(null);
+  const [editSl, setEditSl] = useState('');
+  const [editTarget, setEditTarget] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const updateLevelsMutation = useMutation({
+    mutationFn: ({ id, stop_loss, target }: { id: string; stop_loss: number; target: number }) =>
+      api.patch(`/paper/auto-trial/positions/${encodeURIComponent(id)}`, { stop_loss, target }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: TRIAL_KEY });
+      const sym = editingPos ? formatStockSymbol(editingPos.symbol) : '';
+      setEditingPos(null);
+      setEditError(null);
+      setCloseFeedback({
+        error: false,
+        message: `Updated ${sym} SL to ${formatQuotePrice(variables.stop_loss)} and Target to ${formatQuotePrice(variables.target)}.`,
+      });
+    },
+    onError: (err: unknown) => {
+      setEditError(err instanceof Error ? err.message : 'Failed to update SL / Target.');
+    },
+  });
+
+  const openEditLevels = (pos: CombinedPosition) => {
+    setEditError(null);
+    setEditSl(pos.stopLoss != null ? String(pos.stopLoss) : '');
+    setEditTarget(pos.target != null ? String(pos.target) : '');
+    setEditingPos(pos);
+  };
+
+  const handleSaveLevels = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPos?.rawId) return;
+    const sl = Number(editSl);
+    const tgt = Number(editTarget);
+    if (!Number.isFinite(sl) || sl <= 0 || !Number.isFinite(tgt) || tgt <= 0) {
+      setEditError('Enter valid positive numbers for both Stop Loss and Target.');
+      return;
+    }
+    if (editingPos.type === 'LONG' && sl >= tgt) {
+      setEditError('For LONG positions, Stop Loss must be below Target.');
+      return;
+    }
+    if (editingPos.type === 'SHORT' && sl <= tgt) {
+      setEditError('For SHORT positions, Stop Loss must be above Target.');
+      return;
+    }
+    setEditError(null);
+    updateLevelsMutation.mutate({ id: editingPos.rawId, stop_loss: sl, target: tgt });
+  };
 
   const totalMtm = positions.reduce((sum, p) => sum + (Number.isFinite(p.mtm) ? p.mtm : 0), 0);
   const totalDayChange = positions.reduce((sum, p) => sum + (Number.isFinite(p.dayChange) ? p.dayChange : 0), 0);
@@ -247,11 +301,23 @@ export function PositionsTable() {
                           </Link>
                         </Button>
                         {pos.source === 'auto' ? (
-                          <Button asChild size="icon" variant="ghost" className="h-7 w-7 text-primary hover:bg-primary/10">
-                            <Link to="/paper-trading/auto-trade" aria-label={`Manage ${formatStockSymbol(pos.symbol)} in Auto Trade`} title="Manage in Auto Trade">
-                              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Link>
-                          </Button>
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-foreground hover:bg-muted"
+                              onClick={() => openEditLevels(pos)}
+                              aria-label={`Edit stop loss and target for ${formatStockSymbol(pos.symbol)}`}
+                              title="Edit SL / Target"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                            <Button asChild size="icon" variant="ghost" className="h-7 w-7 text-primary hover:bg-primary/10">
+                              <Link to="/paper-trading/auto-trade" aria-label={`Manage ${formatStockSymbol(pos.symbol)} in Auto Trade`} title="Manage in Auto Trade">
+                                <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Link>
+                            </Button>
+                          </>
                         ) : (
                           <Button
                             variant="ghost"
@@ -287,6 +353,75 @@ export function PositionsTable() {
         onConfirm={confirmClose}
         onCancel={() => setPendingClose(null)}
       />
+      {editingPos && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-levels-title"
+          onClick={() => !updateLevelsMutation.isPending && setEditingPos(null)}
+        >
+          <Card className="w-full max-w-sm shadow-xl" onClick={e => e.stopPropagation()}>
+            <CardHeader className="pb-3 border-b border-border/60">
+              <CardTitle id="edit-levels-title" className="text-base font-semibold">
+                Edit SL / Target · {formatStockSymbol(editingPos.symbol)}
+              </CardTitle>
+              <p className="text-xs text-muted-foreground mt-1 font-mono tabular-nums">
+                {editingPos.quantity} qty · Entry {formatQuotePrice(editingPos.entryPrice)} · Mark <LivePrice value={editingPos.currentPrice} />
+              </p>
+            </CardHeader>
+            <CardBody className="pt-4">
+              <form onSubmit={handleSaveLevels} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="edit-sl-input" className="text-xs font-medium text-muted-foreground">
+                    Stop Loss (₹)
+                  </label>
+                  <Input
+                    id="edit-sl-input"
+                    type="number"
+                    step="0.05"
+                    min="0.01"
+                    value={editSl}
+                    onChange={e => setEditSl(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="edit-target-input" className="text-xs font-medium text-muted-foreground">
+                    Target (₹)
+                  </label>
+                  <Input
+                    id="edit-target-input"
+                    type="number"
+                    step="0.05"
+                    min="0.01"
+                    value={editTarget}
+                    onChange={e => setEditTarget(e.target.value)}
+                    required
+                  />
+                </div>
+                {editError && (
+                  <p role="alert" className="text-xs text-destructive">{editError}</p>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={updateLevelsMutation.isPending}
+                    onClick={() => setEditingPos(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" disabled={updateLevelsMutation.isPending}>
+                    {updateLevelsMutation.isPending ? 'Saving…' : 'Save'}
+                  </Button>
+                </div>
+              </form>
+            </CardBody>
+          </Card>
+        </div>
+      )}
     </Card>
   );
 }

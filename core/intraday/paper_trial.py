@@ -434,6 +434,44 @@ class PaperTrialDesk(PaperTradingDesk):
         self.status = "waiting" if enabled else "paused"
         self._save_state()
 
+    def update_position_levels(
+        self,
+        position_id: str,
+        stop_loss: Optional[float] = None,
+        target: Optional[float] = None,
+    ) -> dict:
+        """Update stop-loss and/or target on an OPEN paper position."""
+        if stop_loss is None and target is None:
+            raise ValueError("Provide at least stop_loss or target to update")
+        pos = next(
+            (p for p in self.positions if p.get("id") == position_id and p.get("status") == "OPEN"),
+            None,
+        )
+        if pos is None:
+            raise KeyError(f"Open paper position not found: {position_id}")
+
+        new_sl = float(stop_loss) if stop_loss is not None else float(pos.get("stop_loss") or 0.0)
+        new_target = float(target) if target is not None else float(pos.get("target") or 0.0)
+
+        if stop_loss is not None and (not math.isfinite(new_sl) or new_sl <= 0):
+            raise ValueError("stop_loss must be a positive number")
+        if target is not None and (not math.isfinite(new_target) or new_target <= 0):
+            raise ValueError("target must be a positive number")
+
+        direction = str(pos.get("direction") or "LONG").upper()
+        if new_sl > 0 and new_target > 0:
+            if direction == "SHORT" and new_sl <= new_target:
+                raise ValueError("For SHORT positions, stop_loss must be greater than target")
+            if direction != "SHORT" and new_sl >= new_target:
+                raise ValueError("For LONG positions, stop_loss must be less than target")
+
+        if stop_loss is not None:
+            pos["stop_loss"] = round(new_sl, 2)
+        if target is not None:
+            pos["target"] = round(new_target, 2)
+        self._save_state()
+        return dict(pos)
+
     def set_selection_mode(self, mode: str, fixed_strategy_id: str | None = None):
         if mode not in SELECTION_MODES:
             raise ValueError(f"selection_mode must be one of {SELECTION_MODES}")

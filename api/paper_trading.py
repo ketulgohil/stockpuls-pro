@@ -775,6 +775,31 @@ class ManualTrialOrderRequest(BaseModel):
     tag: Optional[str] = None
 
 
+class UpdatePositionLevelsRequest(BaseModel):
+    stop_loss: Optional[float] = None
+    target: Optional[float] = None
+
+
+@router.patch("/auto-trial/positions/{position_id}")
+async def update_auto_trial_position_levels(
+    position_id: str,
+    req: UpdatePositionLevelsRequest,
+    auth: bool = Depends(verify_api_key),
+):
+    """Update stop-loss and/or target for an OPEN paper auto-trial position."""
+    try:
+        updated = trial_desk.update_position_levels(
+            position_id,
+            stop_loss=req.stop_loss,
+            target=req.target,
+        )
+        return {"status": "success", "position": updated, "account": trial_desk.review()}
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @router.post("/auto-trial/order")
 async def place_manual_trial_order(
     req: ManualTrialOrderRequest,

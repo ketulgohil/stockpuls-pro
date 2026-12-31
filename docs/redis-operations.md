@@ -252,12 +252,13 @@ tests/test_alerts_cache_stabilization.py tests/test_db_usage_stabilization.py`
 latest result: **53 passed, 16 skipped, 104 warnings**.
 
 The latest requested full backend command against disposable local PostgreSQL
-completed with **926 passed, 1 failed, 343 warnings**. The sole failure is
-`tests/test_sentinel_api.py::TestSentinelAPI::test_trigger_routine_valid`
-(`503 != 200`) with external integrations disabled. Prior full-run totals of
-921 passed/4 failed and 924 passed/2 failed, and the earlier 925 passed/1
-failed count in this document are superseded by this final run. Full frontend
-validation: Vitest **244 passed (50 files)**, typecheck passed, lint passed
+completed with **928 passed, 343 warnings, 0 failures**. The Sentinel routine
+success test patches deterministic timestamped Upstox index quotes and the
+digest persistence boundary while exercising the real endpoint and
+`sentinel_engine.run_routine`; this is independent of credentials and database
+configuration. A separate no-observations regression still asserts HTTP 503,
+preserving the production safety contract. Full frontend validation: Vitest
+**244 passed (50 files)**, typecheck passed, lint passed
 with zero warnings.
 
 Follow-up (2026-12-31): legacy Telegram migration markers now include a

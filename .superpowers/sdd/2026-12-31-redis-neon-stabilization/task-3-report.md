@@ -19,6 +19,7 @@ Implemented on `feat/redis-neon-phase2`.
 - GREEN: combined Telegram, workflow outbox, and cache stabilization run: **33 passed, 20 skipped**.
 - The skips are PostgreSQL integration cases gated on `PAPER_PHASE2_TEST_DATABASE_URL`. No disposable PostgreSQL URL was available in this run.
 - `pytest` emitted the existing `pytest-asyncio` unset fixture-loop-scope deprecation warning.
+- Round 1 follow-up: updated the remaining default-idle-delay expectations in `tests/test_paper_telegram_phase2.py` from 5 to 60 seconds (including the concurrent-worker assertion). Verification with `PAPER_PHASE2_TEST_DATABASE_URL=postgresql://127.0.0.1:55439/paper_phase2 TESTING=1` across `test_paper_telegram_stabilization.py`, `test_paper_telegram.py`, `test_paper_telegram_phase2.py`, `test_workflow_outbox_phase2.py`, and `test_redis_notifications.py`: **50 passed**.
 
 ## Concerns / limits
 

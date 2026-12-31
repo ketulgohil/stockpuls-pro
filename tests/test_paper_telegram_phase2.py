@@ -429,7 +429,7 @@ def test_restart_recovers_crashed_claim_via_lease_expiry(outbox_db, monkeypatch)
     assert len(claimed) == 1
     assert paper_telegram.deliver_paper_telegram(
         outbox_db.tmp_path / "trial.json", outbox_db.tmp_path / "receipts.json", outbox=Repo(),
-    ) == 5
+    ) == 60
     assert delivered == []  # active lease from another worker is not double-delivered
 
     real_time.sleep(0.2)
@@ -437,7 +437,7 @@ def test_restart_recovers_crashed_claim_via_lease_expiry(outbox_db, monkeypatch)
     # Worker B starts fresh (restart) and drains after fallback interval / restart scan.
     assert paper_telegram.deliver_paper_telegram(
         outbox_db.tmp_path / "trial.json", outbox_db.tmp_path / "receipts.json", outbox=Repo(),
-    ) == 5
+    ) == 60
     assert len(delivered) == 1 and "RELIANCE" in delivered[0]
 
 
@@ -719,6 +719,6 @@ def test_concurrent_paper_telegram_workers_deliver_event_once(outbox_db, monkeyp
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(worker, range(2)))
 
-    assert results == [5, 5]
+    assert results == [60, 60]
     assert len(delivered) == 1 and "TCS" in delivered[0]
     assert repo.get_event_by_idempotency_key(entry["idempotency_key"])["status"] == "DISPATCHED"

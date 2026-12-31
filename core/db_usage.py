@@ -1,0 +1,305 @@
+"""Request-scoped, durable and provider-level database usage telemetry."""
+from __future__ import annotations
+
+from contextvars import ContextVar
+from datetime import datetime, timezone
+import json
+import logging
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
+
+
+class RequestUsage:
+    def __init__(self):
+        self.queries = 0
+        self.result_bytes = 0
+        self.lock = threading.Lock()
+
+    def add_query(self, result_bytes: int = 0):
+        with self.lock:
+            self.queries += 1
+            self.result_bytes += max(0, int(result_bytes or 0))
+
+    def add_bytes(self, result_bytes: int):
+        with self.lock:
+            self.result_bytes += max(0, int(result_bytes or 0))
+
+    def snapshot(self):
+        with self.lock:
+            return {"queries": self.queries, "result_bytes": self.result_bytes}
+
+
+_request_usage: ContextVar[RequestUsage | None] = ContextVar("db_request_usage", default=None)
+_request_metrics_lock = threading.Lock()
+_request_metrics = {"requests": 0, "queries_sum": 0, "queries_count": 0, "queries_max": 0,
+                    "result_bytes_sum": 0, "result_bytes_count": 0, "result_bytes_max": 0}
+
+
+def start_request():
+    usage = RequestUsage()
+    return _request_usage.set(usage)
+
+
+def end_request(token) -> dict[str, int]:
+    usage = _request_usage.get()
+    result = usage.snapshot() if usage is not None else {"queries": 0, "result_bytes": 0}
+    _request_usage.reset(token)
+    with _request_metrics_lock:
+        _request_metrics["requests"] += 1
+        for name, value in (("queries", result["queries"]), ("result_bytes", result["result_bytes"])):
+            _request_metrics[f"{name}_sum"] += value
+            _request_metrics[f"{name}_count"] += 1
+            _request_metrics[f"{name}_max"] = max(_request_metrics[f"{name}_max"], value)
+    _get_tracker().add_request(result)
+    return result
+
+
+def record_query(result_bytes: int = 0):
+    usage = _request_usage.get()
+    if usage is not None:
+        usage.add_query(result_bytes)
+    _get_tracker().add(queries=1, result_bytes=max(0, int(result_bytes or 0)))
+
+
+def record_result_bytes(result_bytes: int):
+    amount = max(0, int(result_bytes or 0))
+    usage = _request_usage.get()
+    if usage is not None:
+        usage.add_bytes(amount)
+    _get_tracker().add(result_bytes=amount)
+
+
+def request_metrics_snapshot():
+    with _request_metrics_lock:
+        return dict(_request_metrics)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class UsageTracker:
+    def __init__(self, path: str | None = None, clock: Callable[[], datetime] | None = None):
+        self.path = Path(path or os.getenv("DB_USAGE_PATH", "data/db_usage.json"))
+        self.clock = clock or _now
+        self.lock = threading.RLock()
+        self.last_flush = 0.0
+        self.data: dict[str, Any] = {"daily": {}, "monthly": {}}
+        try:
+            self.data = json.loads(self.path.read_text())
+            self.data.setdefault("daily", {})
+            self.data.setdefault("monthly", {})
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _period(self):
+        current = self.clock().astimezone(timezone.utc)
+        return current.strftime("%Y-%m-%d"), current.strftime("%Y-%m")
+
+    def _entry(self, bucket, key):
+        return bucket.setdefault(key, {"queries": 0, "result_bytes": 0, "requests": 0})
+
+    def add(self, queries=0, result_bytes=0):
+        with self.lock:
+            day, month = self._period()
+            for bucket, key in ((self.data["daily"], day), (self.data["monthly"], month)):
+                entry = self._entry(bucket, key)
+                entry["queries"] += queries
+                entry["result_bytes"] += result_bytes
+            self._flush_if_due()
+
+    def add_request(self, usage):
+        with self.lock:
+            day, month = self._period()
+            for bucket, key in ((self.data["daily"], day), (self.data["monthly"], month)):
+                self._entry(bucket, key)["requests"] += 1
+            self._flush_if_due()
+
+    def _flush_if_due(self):
+        try:
+            interval = max(0.0, float(os.getenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "30")))
+        except ValueError:
+            interval = 30.0
+        if time.monotonic() - self.last_flush >= interval:
+            self._flush_locked()
+
+    def _flush_locked(self):
+        for section, keep in (("daily", 35), ("monthly", 13)):
+            keys = sorted(self.data[section])
+            self.data[section] = {key: self.data[section][key] for key in keys[-keep:]}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
+                                             prefix=f".{self.path.name}.", delete=False) as temp:
+                temp_path = temp.name
+                json.dump(self.data, temp, sort_keys=True)
+                temp.flush()
+                os.fsync(temp.fileno())
+            os.replace(temp_path, self.path)
+            self.last_flush = time.monotonic()
+        except OSError:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+            logger.warning("Database usage tracker flush failed")
+
+    def flush(self):
+        with self.lock:
+            self._flush_locked()
+
+    def snapshot(self):
+        with self.lock:
+            return json.loads(json.dumps(self.data))
+
+    def current_snapshot(self):
+        with self.lock:
+            day, month = self._period()
+            return {"day": dict(self.data["daily"].get(day, {})),
+                    "month": dict(self.data["monthly"].get(month, {}))}
+
+
+_tracker_lock = threading.Lock()
+_tracker: UsageTracker | None = None
+_test_clock: Callable[[], datetime] | None = None
+
+
+def _get_tracker():
+    global _tracker
+    with _tracker_lock:
+        if _tracker is None:
+            _tracker = UsageTracker(clock=_test_clock)
+        return _tracker
+
+
+def flush_usage():
+    _get_tracker().flush()
+
+
+def usage_snapshot():
+    return _get_tracker().current_snapshot()
+
+
+def reset_for_tests():
+    global _tracker
+    with _tracker_lock:
+        _tracker = UsageTracker(clock=_test_clock)
+    with _request_metrics_lock:
+        for key in _request_metrics:
+            _request_metrics[key] = 0
+
+
+def set_usage_clock_for_tests(value: datetime | None):
+    global _test_clock, _tracker
+    _test_clock = (lambda: value) if value is not None else None
+    with _tracker_lock:
+        _tracker = None
+
+
+class NeonQuotaMonitor:
+    def __init__(self, fetcher: Callable[..., Any] | None = None):
+        self.fetcher = fetcher
+        self.lock = threading.Lock()
+        self.cached = None
+        self.cached_at = 0.0
+
+    def _fetch(self):
+        key, project = os.getenv("NEON_API_KEY"), os.getenv("NEON_PROJECT_ID")
+        if not key or not project:
+            return None
+        from_date = _now().replace(day=1).date().isoformat()
+        to_date = _now().date().isoformat()
+        params = {"project_ids": project, "from": from_date, "to": to_date,
+                  "granularity": "month",
+                  "metrics": "public_network_transfer_bytes,private_network_transfer_bytes"}
+        if self.fetcher:
+            response = self.fetcher(url="https://console.neon.tech/api/v2/consumption_history/v2/projects",
+                                    params=params, headers={"Authorization": f"Bearer {key}"}, timeout=3)
+        else:
+            import requests
+            response = requests.get("https://console.neon.tech/api/v2/consumption_history/v2/projects",
+                                    params=params, headers={"Authorization": f"Bearer {key}"}, timeout=3)
+            response.raise_for_status()
+            response = response.json()
+        if hasattr(response, "json"):
+            response = response.json()
+        return self._parse(response)
+
+    @staticmethod
+    def _parse(response):
+        names = {"public_network_transfer_bytes", "private_network_transfer_bytes"}
+        total = 0
+        found = False
+        def visit(item):
+            nonlocal total, found
+            if isinstance(item, dict):
+                metric_name = item.get("metric", item.get("name"))
+                if metric_name in names:
+                    found = True
+                    values = item.get("values", item.get("value", item.get("bytes", 0)))
+                    if isinstance(values, list):
+                        for row in values:
+                            if isinstance(row, dict):
+                                total += int(row.get("value", row.get("bytes", 0)) or 0)
+                            elif isinstance(row, (int, float)):
+                                total += int(row)
+                    elif isinstance(values, (int, float)):
+                        total += int(values)
+                for key, value in item.items():
+                    if key in names:
+                        found = True
+                        if isinstance(value, (int, float)):
+                            total += int(value)
+                        elif isinstance(value, list):
+                            for row in value:
+                                if isinstance(row, dict):
+                                    total += int(row.get("value", row.get("bytes", 0)) or 0)
+                    else:
+                        visit(value)
+            elif isinstance(item, list):
+                for value in item:
+                    visit(value)
+        visit(response)
+        return total if found else None
+
+    def snapshot(self, refresh=False):
+        try:
+            ttl = max(0, float(os.getenv("NEON_QUOTA_REFRESH_SECONDS", "900")))
+            with self.lock:
+                if not refresh and self.cached is not None and time.monotonic() - self.cached_at < ttl:
+                    return {"provider_bytes": self.cached}
+                value = self._fetch()
+                if value is None:
+                    return self._local_snapshot()
+                self.cached, self.cached_at = value, time.monotonic()
+                return {"provider_bytes": value}
+        except Exception as exc:
+            logger.warning("Neon consumption lookup unavailable (%s)", type(exc).__name__)
+            return self._local_snapshot()
+
+    @staticmethod
+    def _local_snapshot():
+        raw_quota = os.getenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES")
+        if not raw_quota:
+            return None
+        try:
+            quota = max(0, int(raw_quota))
+        except ValueError:
+            return None
+        local = usage_snapshot()["month"].get("result_bytes", 0)
+        return {"provider_bytes": None, "local_month_result_bytes": local, "quota_bytes": quota}
+
+
+_neon_monitor = NeonQuotaMonitor()
+
+
+def provider_snapshot():
+    return _neon_monitor.snapshot()

@@ -67,6 +67,8 @@ def _record_cache_metric(name: str) -> None:
 
 def record_db_query(_operation: str, result_bytes: int = 0) -> None:
     """Count a query not already observed by an engine listener."""
+    from core.db_usage import record_query
+    record_query(result_bytes)
     with _metrics_lock:
         db_metrics["queries"] += 1
         db_metrics["result_bytes"] += max(0, result_bytes)
@@ -93,6 +95,8 @@ def record_db_query(_operation: str, result_bytes: int = 0) -> None:
 
 def record_db_result_bytes(result_bytes: int, operation: str = "unknown") -> None:
     """Report an estimate for a materialized result without recounting its query."""
+    from core.db_usage import record_result_bytes
+    record_result_bytes(result_bytes)
     with _metrics_lock:
         db_metrics["result_bytes"] += max(0, result_bytes)
         total_bytes = db_metrics["result_bytes"]

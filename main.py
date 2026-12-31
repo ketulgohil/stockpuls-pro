@@ -62,6 +62,7 @@ from starlette.requests import Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import event
 from core.cache import metrics_snapshot, record_db_query, record_db_result_bytes
+from core.db_usage import end_request, flush_usage, provider_snapshot, request_metrics_snapshot, start_request, usage_snapshot
 from db.database import async_engine, sync_engine
 from db.models import AppStateRecord
 
@@ -99,6 +100,7 @@ _metrics_data = {
 
 async def metrics_middleware(request: Request, call_next):
     start_time = time.time()
+    usage_token = start_request()
     _metrics_data["http_requests_total"] += 1
     try:
         response = await call_next(request)
@@ -109,6 +111,7 @@ async def metrics_middleware(request: Request, call_next):
         _metrics_data["http_request_errors_total"] += 1
         raise
     finally:
+        end_request(usage_token)
         duration = time.time() - start_time
         _metrics_data["request_duration_sum_seconds"] += duration
 
@@ -180,6 +183,48 @@ async def metrics():
         "# TYPE db_result_bytes_total counter",
         f"db_result_bytes_total {db_metrics['result_bytes']}",
     ]
+    request_db = request_metrics_snapshot()
+    usage = usage_snapshot()
+    provider = provider_snapshot()
+    lines.extend([
+        "# TYPE http_request_db_queries_sum counter",
+        f"http_request_db_queries_sum {request_db['queries_sum']}",
+        "# TYPE http_request_db_queries_count counter",
+        f"http_request_db_queries_count {request_db['queries_count']}",
+        "# TYPE http_request_db_queries_max gauge",
+        f"http_request_db_queries_max {request_db['queries_max']}",
+        "# TYPE http_request_db_result_bytes_sum counter",
+        f"http_request_db_result_bytes_sum {request_db['result_bytes_sum']}",
+        "# TYPE http_request_db_result_bytes_count counter",
+        f"http_request_db_result_bytes_count {request_db['result_bytes_count']}",
+        "# TYPE http_request_db_result_bytes_max gauge",
+        f"http_request_db_result_bytes_max {request_db['result_bytes_max']}",
+        "# TYPE db_usage_day_queries gauge",
+        f"db_usage_day_queries {usage['day'].get('queries', 0)}",
+        "# TYPE db_usage_day_result_bytes gauge",
+        f"db_usage_day_result_bytes {usage['day'].get('result_bytes', 0)}",
+        "# TYPE db_usage_day_requests gauge",
+        f"db_usage_day_requests {usage['day'].get('requests', 0)}",
+        "# TYPE db_usage_month_queries gauge",
+        f"db_usage_month_queries {usage['month'].get('queries', 0)}",
+        "# TYPE db_usage_month_result_bytes gauge",
+        f"db_usage_month_result_bytes {usage['month'].get('result_bytes', 0)}",
+        "# TYPE db_usage_month_requests gauge",
+        f"db_usage_month_requests {usage['month'].get('requests', 0)}",
+    ])
+    if provider is not None:
+        if provider.get("provider_bytes") is not None:
+            lines.extend(["# TYPE db_usage_provider_bytes gauge",
+                          f"db_usage_provider_bytes {provider['provider_bytes']}"])
+        if provider.get("local_month_result_bytes") is not None:
+            lines.extend([
+                "# TYPE db_usage_local_month_result_bytes gauge",
+                f"db_usage_local_month_result_bytes {provider['local_month_result_bytes']}",
+                "# TYPE db_usage_quota_bytes gauge",
+                f"db_usage_quota_bytes {provider['quota_bytes']}",
+                "# TYPE db_usage_quota_ratio gauge",
+                f"db_usage_quota_ratio {provider['local_month_result_bytes'] / provider['quota_bytes'] if provider['quota_bytes'] else 0:.6f}",
+            ])
     return PlainTextResponse("\n".join(lines) + "\n")
 
 
@@ -300,6 +345,7 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     await worker_runtime.stop()
+    flush_usage()
 
 app.include_router(stocks.router)
 app.include_router(screener.router)

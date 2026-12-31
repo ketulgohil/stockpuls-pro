@@ -1,5 +1,6 @@
 """Pytest configuration for tests."""
 import os
+import tempfile
 import pytest
 from dotenv import load_dotenv
 
@@ -8,6 +9,7 @@ load_dotenv()
 
 # Ensure test environment
 os.environ.setdefault("TESTING", "1")
+os.environ.setdefault("DB_USAGE_PATH", os.path.join(tempfile.gettempdir(), f"stockpulse-test-db-usage-{os.getpid()}.json"))
 
 
 @pytest.fixture

@@ -133,7 +133,7 @@ Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_UR
 - Conservation-mode TTL multiplier effects and workload-level proof of the 2 GB Neon egress target remain unverified in production; local benchmark measurements only.
 - At-least-once notification delivery can still resend once if the process crashes after Telegram accepts a message but before the receipt is committed; concurrent worker tests verify single-claim delivery in normal operation, but live multi-instance fencing, live Redis reconnect/pubsub, user-cache invalidation, and the broader requested endpoint coverage remain unverified.
 - No live Redis server is available in this development environment; outage/reconnect tests use fakes plus unreachable loopback checks. Verify against an isolated staging Redis before rollout.
-- Latest verification (final review fix pass, 2026-12-31): Phase 2 focused suite with disposable local PostgreSQL (`test_cache_phase2.py`, `test_cache_task4.py`, `test_redis_notifications.py`, `test_workflow_outbox_phase2.py`, `test_paper_trading_phase2.py`, `test_paper_trial_phase2.py`, `test_paper_telegram_phase2.py`) **91 passed**; related scanner/backtest/market/cache/workflow/paper tests **113 passed**; Frontend Vitest **242 passed (49 files)**, TypeScript typecheck pass, ESLint **0 warnings**.
+- Historical verification counts below are superseded by the single current verification record at the end of this document.
 
 ## Rollback and release checklist
 - Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_URL`/`CACHE_REDIS_URL`) and restart the backend. Redis cache falls back to process-local memory and wake-ups fall back to bounded polling; do not flush the shared Redis instance. Leave PostgreSQL state, outbox rows, execution-control records, and paper tables untouched. No database migration is required (the durable outbox uses the existing `outbox_events` table).
@@ -141,19 +141,7 @@ Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_UR
 - Before production: test an isolated staging namespace/open Redis, verify backend tests and trade invariants, compare equivalent API workloads and provider-measured Neon usage, verify Redis error/fallback counters at `/metrics` using the operator `X-API-Key` header, and have an operator confirm the provider credential rotation.
 - Cost basis: no paid services were provisioned or pricing changed. Local benchmark evidence shows 100% reduction in measured DB result bytes on healthy cached derived reads (e.g., 4,026,000 → 0 DB bytes per 200 dashboard-signal reads); Redis traffic moves roughly the cached payload size plus command overhead to Redis. This is a local estimate only; confirm production Neon egress/cost from provider billing after staging.
 
-### Task 8 follow-up verification (2026-12-31)
-
-- Paper Telegram contract tests: **31 passed** across `test_paper_telegram.py`,
-  `test_paper_telegram_phase2.py`, and `test_paper_telegram_stabilization.py`.
-  The migration regression verifies one legacy-ledger read and delivery, idle
-  subsequent polls without rereading, and no resend after a later legacy write.
-  File-only fallback remains covered by stabilization tests.
-- Full backend suite with the disposable PostgreSQL environment: **925 passed,
-  1 failed, 343 warnings**. The only failure is the known baseline
-  `TestSentinelAPI::test_trigger_routine_valid` (`503 != 200`); no paper Telegram
-  failures remain.
-
-## Redis/Neon stabilization — Task 8 evidence (2026-12-31)
+## Redis/Neon stabilization — historical Task 8 evidence (superseded)
 
 ### Ten-finding regression map
 
@@ -242,43 +230,66 @@ authoritative writes, approvals, or Telegram delivery. PostgreSQL remains
 authoritative. Current quota estimates use application-accounted result bytes
 and are not a substitute for provider billing telemetry.
 
-### Verification and remaining limits
+### Historical verification (superseded)
 
-Focused stabilization + benchmark smoke command:
-`venv/bin/python -m pytest -q tests/test_phase2_endpoint_benchmark.py
-tests/test_paper_idempotency_stabilization.py tests/test_cache_stabilization.py
-tests/test_paper_telegram_stabilization.py tests/test_outbox_stabilization.py
-tests/test_alerts_cache_stabilization.py tests/test_db_usage_stabilization.py`
-latest result: **53 passed, 16 skipped, 104 warnings**.
+The focused totals, full-suite totals, and frontend totals formerly recorded in
+this section are historical snapshots and are superseded by the current
+verification section below. Other production limitations described above still
+apply unless explicitly addressed there.
 
-The latest requested full backend command against disposable local PostgreSQL
-completed with **928 passed, 343 warnings, 0 failures**. The Sentinel routine
-success test patches deterministic timestamped Upstox index quotes and the
-digest persistence boundary while exercising the real endpoint and
-`sentinel_engine.run_routine`; this is independent of credentials and database
-configuration. A separate no-observations regression still asserts HTTP 503,
-preserving the production safety contract. Full frontend validation: Vitest
-**244 passed (50 files)**, typecheck passed, lint passed
-with zero warnings.
+## Current stabilization verification (2026-12-31)
 
-Follow-up (2026-12-31): legacy Telegram migration markers now include a
-truncated SHA-256 fingerprint of the resolved ledger path as well as the
-existing ledger stem and `since` fingerprint. This keeps same-stem ledgers
-independent while preserving the outbox payload's stem-based ledger scope.
-The stabilization regression confirms that migrating one same-stem path does
-not suppress migration of another, and that repeating migration on an unchanged
-path does not reread its legacy files. On a clean disposable PostgreSQL test
-database, the focused Telegram tests passed (15 passed, 16 skipped); the full
-backend suite reported **924 passed, 2 failed, 343 warnings**. The remaining
-failures were `tests/test_paper_telegram.py::test_worker_idle_polls_use_outbox_not_full_ledger`
-(expects a changed legacy ledger to be reread after its one-time migration)
-and the external-integration-dependent sentinel test above. The other two
-Telegram failures from the earlier run were eliminated. No task-8/task-3 report
-file exists in this checkout, so this follow-up evidence is recorded here.
+This section is the current verification record for provider quota retention,
+usage accounting, alert persistence, and scan idempotency. PostgreSQL remains
+authoritative; Redis is optional and is not a source of truth.
 
-Not verified here: live multi-instance Redis fencing/reconnect behavior,
-production Neon wire/billing deltas, external provider delivery, and
-production scheduling/latency. Rollback remains operator-approved Redis
-disablement only (`REDIS_ENABLED=false` or remove the Redis URL); do not flush
-Redis, delete authoritative rows, bypass reconciliation, or alter deployment
-configuration as part of rollback.
+- **Provider quota on failure/expiry:** a failed provider refresh preserves the
+  last successful quota sample, including a sample at/above 95%; an expired
+  sample remains visible until replaced. Failure never downgrades conservative
+  policy to normal. Covered by `tests/test_db_usage_stabilization.py`
+  (`test_neon_provider_parsing_and_safe_fallbacks` and policy/refresh cases).
+- **Cross-process usage/checkpoints:** Redis atomic counters coordinate updates
+  across processes when Redis is configured; durable checkpoint replay is
+  atomic/idempotent so replay does not double-count. The in-process/fake-backed
+  regressions are covered by `tests/test_db_usage_stabilization.py`. Live
+  multi-process Redis behavior was not verified in this run.
+- **Alert failure and quote boundary:** failed authoritative alert-document
+  saves (returning false or raising) fail closed and do not invalidate alert
+  caches. For paper execution, a valid live quote is still required; quote
+  fallback does not authorize a fill. Covered by
+  `tests/test_alerts_cache_stabilization.py` and the existing paper execution
+  regressions.
+- **Deterministic scan replay:** an automated scan order key is derived from
+  stable scan identity and order inputs, so an identical order retried by a
+  new request/process uses the same key. Covered by
+  `tests/test_paper_idempotency_stabilization.py` and the Task 4 change.
+- **Focused regressions:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local disposable
+  PostgreSQL> venv/bin/python -m pytest -q
+  tests/test_db_usage_stabilization.py tests/test_alerts_cache_stabilization.py
+  tests/test_paper_idempotency_stabilization.py` — **61 passed, 120
+  warnings**. The disposable PostgreSQL fixture was available and the scan
+  replay regression executed.
+- **Full backend suite:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local
+  disposable PostgreSQL> venv/bin/python -m pytest -q` — **940 passed, 15
+  failed, 651 warnings**. The observed failures were nine
+  `tests/test_paper_trading_accounting.py` / `tests/test_paper_trading_phase2.py`
+  tests and these six `tests/test_upstox_api.py` cases:
+  `test_paper_portfolio_endpoint`,
+  `::test_paper_trading_order_flow`,
+  `::test_paper_order_rejects_missing_quote_without_committing_cash`,
+  `::test_paper_order_ledger_uses_validated_fill_price`,
+  `::test_paper_close_rejects_missing_quote_without_committing_cash`, and
+  `test_paper_close_ledger_uses_validated_fill_price`. Failures were blocked
+  by an already-suspended `manual_desk` (`ExecutionSuspendedError` / HTTP 503),
+  not by Redis; they are not claimed as passing. No marker or application
+  state was cleared to force a pass.
+- **Frontend:** `npm --prefix frontend test -- --run` — **244 passed (50
+  files)**; `npm run typecheck` — passed; `npm run lint` — passed with zero
+  ESLint warnings. Vitest emitted existing test stderr about table markup and
+  cross-realm AbortSignal in tests; the suite passed.
+- **Live Redis:** **not verified: no isolated live Redis available.** Neither
+  `REDIS_URL` nor legacy `CACHE_REDIS_URL` was configured. No Redis endpoint
+  was contacted, and no Redis keys were read or deleted.
+- **Safety boundary:** no production Redis/database connection, paid
+  provisioning, production environment change, Redis flush, deployment, merge,
+  or paper-execution/approval bypass was performed. No code was changed.

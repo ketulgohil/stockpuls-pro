@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { UTCTimestamp } from 'lightweight-charts';
 import { chartHistoryOptions } from './history';
-import { chartWatchlistExchange, exchangeSessionState, indianSessionRange, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote } from './sessions';
+import { chartWatchlistExchange, exchangeScheduleOptions, exchangeSessionState, indianSessionRange, quoteBucket, quoteDisplayState, shouldRefreshCandlesForQuote } from './sessions';
 import { chartInstrumentKey, sanitizePaneSymbols } from './workspace';
 
 const seconds = (iso: string) => (Date.parse(iso) / 1000) as UTCTimestamp;
+
+describe('exchange schedule polling', () => {
+  it('keeps the daily schedule fresh by date without redundant background polling', () => {
+    const options = exchangeScheduleOptions('2026-12-04');
+    expect(options.staleTime).toBe(3_600_000);
+    expect(options.refetchInterval).toBe(false);
+  });
+});
 
 describe('chart instrument identity', () => {
   it('shares history and companion identity for NSE aliases and keeps BSE separate', () => {

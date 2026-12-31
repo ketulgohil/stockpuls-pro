@@ -29,7 +29,7 @@ from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 
 from core import upstox_data
-from core.cache import Cache, cached, record_db_query, record_db_result_bytes
+from core.cache import Cache, cached
 from core.chart_alert_rules import CHART_RULE_TYPES, INDICATOR_TRANSITIONS, indicator_sample, transition
 from core.trader_core import (
     IST,
@@ -42,9 +42,6 @@ from api.advanced import send_telegram_message
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 logger = logging.getLogger(__name__)
-
-# Conservation mode
-_CONSERVATION_MODE = os.getenv("CACHE_CONSERVATION_MODE", "false").lower() == "true"
 
 # Cache instances
 _alert_rules_cache = Cache(ttl_seconds=30, namespace="alert-rules")  # Per-user, short TTL
@@ -289,9 +286,7 @@ def _alert_clock_cached():
 
 @router.get("/clock")
 def alert_clock():
-    if _CONSERVATION_MODE:
-        return _alert_clock_cached()
-    return _alert_clock_cached.__wrapped__()  # type: ignore[attr-defined]
+    return _alert_clock_cached()
 
 
 @router.post("/quote/{symbol}")
@@ -408,9 +403,7 @@ def _list_alert_rules_cached():
 @router.get("/rules")
 def list_alert_rules(auth: bool = Depends(verify_api_key)):
     """List all alert rules."""
-    if _CONSERVATION_MODE:
-        return _list_alert_rules_cached()
-    return _list_alert_rules_cached.__wrapped__()  # type: ignore[attr-defined]
+    return _list_alert_rules_cached()
 
 
 @router.get("/rules/audit")

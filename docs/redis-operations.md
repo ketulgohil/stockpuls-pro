@@ -1,6 +1,6 @@
 # Redis cache: configuration and release notes
 
-Redis accelerates **derived, non-authoritative** reads. PostgreSQL remains the source of truth for paper accounts, orders, approvals, risk controls, alert delivery receipts and durable events. This release is a cache-foundation change, **not** completion of all proposed endpoint integrations or a measured Neon egress reduction.
+Redis accelerates **derived, non-authoritative** reads. PostgreSQL remains the source of truth for paper accounts, orders, approvals, risk controls, alert delivery receipts and durable events. Phase 2 includes bounded domain caching, PostgreSQL outbox delivery with optional Redis wake-ups, and targeted frontend polling changes. Production Neon egress reduction still requires staging measurement.
 
 ## Upstash setup
 1. Rotate the credential shared in the original request. Do not paste a replacement into issues, source, logs or commits.
@@ -44,25 +44,25 @@ All keys follow the pattern `<REDIS_KEY_PREFIX>:<namespace>:<key>` with identity
 
 ### Conservation mode
 
-Set `CACHE_CONSERVATION_MODE=true` to degrade non-authoritative reads to fewer backend calls while **never** serving stale authoritative trading state (paper accounts, orders, risk controls, approvals). In conservation mode:
-- Cached endpoints bypass the cache and fetch fresh data (still non-authoritative)
-- Authoritative endpoints (paper execution, account state) remain uncached with TTL=0
-- Warning thresholds: `CACHE_QUERY_WARNING_THRESHOLD` (default 50 queries/request) and `CACHE_RESULT_BYTES_WARNING_THRESHOLD` (default 512KB) log warnings when exceeded
+Caching is **active by default** for the derived read endpoints in Task 4. `CACHE_CONSERVATION_MODE` defaults to `false`; setting it to `true` extends cache TTLs further (default multiplier `4`, configurable with `CACHE_CONSERVATION_TTL_MULTIPLIER`) so repeated non-authoritative reads generate fewer backend/Neon reads. Conservation mode never disables caching by default and never serves authoritative paper accounts, orders, risk controls, approvals, or execution state from cache. Authoritative endpoints remain uncached and PostgreSQL-authoritative.
+
+- Warning thresholds: `CACHE_QUERY_WARNING_THRESHOLD` (default 50 queries/request) and `CACHE_RESULT_BYTES_WARNING_THRESHOLD` (default 512KB) log warnings when exceeded.
+- Scanner daily/ORB results still persist through `_save_scan(doc)` on cache misses; cache hits reuse the persisted result without overwriting it.
 
 ### Query/result instrumentation
 
-- `record_db_query(operation, result_bytes)` — call after DB fetch to count queries and estimate result bytes
-- `record_db_result_bytes(bytes)` — call when query already counted (e.g., by SQLAlchemy listener)
-- Metrics exposed at `/metrics`: `db_queries_total`, `db_result_bytes_total`, `cache_redis_hits_total`, `cache_hits_total`, `cache_misses_total`, `cache_fallbacks_total`, `cache_redis_errors_total`
+- `db_queries_total` / `db_result_bytes_total` count only actual database work: completed cursor executions observed by the SQLAlchemy listeners, explicit DB-query callers, and estimated bytes for materialized `app_state_records` payloads via the row-load listener.
+- External market-data fetches and CPU computation (market overview, dashboard aggregation, indicators, backtests, scanners) do **not** increment DB query/byte counters. They use no DB counter or a separate metric if added later.
+- Metrics exposed at `/metrics`: `db_queries_total`, `db_result_bytes_total`, `cache_redis_hits_total`, `cache_hits_total`, `cache_misses_total`, `cache_fallbacks_total`, `cache_redis_errors_total`.
 
 ### Frontend React Query tuning (preserves visible freshness)
 
 | Query | staleTime | refetchInterval | Rationale |
 |-------|-----------|-----------------|-----------|
-| Chart history (intraday) | 30s | 60s | Visible candle freshness |
-| Exchange schedule | 5min | 5min | Changes once daily |
-| Paper auto-trial | 5s | — (no refetch) | Trading execution freshness, retry=false |
-| Global default | 5min | — | General queries |
+| Chart history (intraday) | 60s | 120s | Visible candle freshness via live quotes; fewer full history refetches |
+| Exchange schedule | 60min | `false` | Date-keyed; changes once per day, so no background polling is needed |
+| Paper auto-trial | 10s | component-specific (5-15s) | Trading execution freshness, retry=false, fewer redundant fetches |
+| Global default | 10min | `false` | General queries avoid unnecessary background polling |
 
 ## Task 5: Failure/concurrency/restart tests and local benchmarks
 
@@ -103,7 +103,7 @@ Interpretation:
 
 ### Required environment variables and cost basis
 
-No new production variables or paid services were added. Cache/release variables remain `REDIS_ENABLED`, `REDIS_URL` (or legacy `CACHE_REDIS_URL`), `REDIS_KEY_PREFIX`, `REDIS_CONNECT_TIMEOUT`, `REDIS_SOCKET_TIMEOUT`, `REDIS_MAX_CONNECTIONS`, `CACHE_FALLBACK_ENABLED`, `CACHE_CONSERVATION_MODE`, `CACHE_QUERY_WARNING_THRESHOLD`, `CACHE_RESULT_BYTES_WARNING_THRESHOLD`; state storage uses `DATABASE_URL` (fallback `POSTGRES_URL`) and `STOCKPULSE_STATE_STORE`; Phase 2 integration tests need a disposable `PAPER_PHASE2_TEST_DATABASE_URL`; workflow polling can tune `WORKFLOW_OUTBOX_FALLBACK_SECONDS`.
+No new production variables or paid services were added. Cache/release variables remain `REDIS_ENABLED`, `REDIS_URL` (or legacy `CACHE_REDIS_URL`), `REDIS_KEY_PREFIX`, `REDIS_CONNECT_TIMEOUT`, `REDIS_SOCKET_TIMEOUT`, `REDIS_MAX_CONNECTIONS`, `CACHE_FALLBACK_ENABLED`, `CACHE_CONSERVATION_MODE`, `CACHE_CONSERVATION_TTL_MULTIPLIER`, `CACHE_QUERY_WARNING_THRESHOLD`, `CACHE_RESULT_BYTES_WARNING_THRESHOLD`; state storage uses `DATABASE_URL` (fallback `POSTGRES_URL`) and `STOCKPULSE_STATE_STORE`; Phase 2 integration tests need a disposable `PAPER_PHASE2_TEST_DATABASE_URL`; workflow polling can tune `WORKFLOW_OUTBOX_FALLBACK_SECONDS`.
 
 Local cost estimate from the benchmark: repeated cached reads eliminate the DB result-byte component (for example 4,026,000 DB result bytes per 200 uncached dashboard-signal reads → 0 cached; ~20.1 GB per million requests saved locally before network overhead). Redis read traffic of roughly the payload size plus command overhead moves to the Redis provider. No production cost claim is verified; confirm with provider billing/usage after staging.
 
@@ -119,19 +119,21 @@ Redis writes use an expiring, namespace-scoped generation. Redis checks the gene
 
 ## Failure, rollback and verification
 
-When Redis fails, the cache circuit breaker backs off reconnect attempts and noncritical reads may use local memory. Successful Redis writes and authoritative reads (including misses) discard any local copy of that key. If an exact-key deletion fails, that cache instance retries the deletion before trusting Redis for the key again. Pending deletions are process-local and capped at the memory cache's configured size. If that cap is exceeded, or a namespaced clear cannot complete, the instance bypasses Redis until a successful namespaced `clear()` or `aclear()`. This does not preserve invalidations across restarts or protect other processes during an outage. If PostgreSQL is unavailable, paper execution must not rely on a cached balance. In particular, a failed paper-trial authoritative checkpoint now raises instead of marking itself durable; broader restart reconciliation requires further verification.
+When Redis fails, the cache circuit breaker backs off reconnect attempts and noncritical reads may use local memory. Successful Redis writes and authoritative reads (including misses) discard any local copy of that key. If an exact-key deletion fails, that cache instance retries the deletion before trusting Redis for the key again. Pending deletions are process-local and capped at the memory cache's configured size. If that cap is exceeded, or a namespaced clear cannot complete, the instance bypasses Redis until a successful namespaced `clear()` or `aclear()`. This does not preserve invalidations across restarts or protect other processes during an outage. If PostgreSQL is unavailable, paper execution must not rely on a cached balance. In particular, a failed paper-trial authoritative checkpoint now raises instead of marking itself durable. On any persistence failure, execution remains locally denied with a marker that is cleared only by explicit reconcile/resume; the control also attempts to persist the shared suspension immediately and retries in the background once PostgreSQL is available. A process-wide deny latch keeps other workers in the same process blocked until the durable suspension is persisted or explicit reconcile/resume occurs.
 
-The existing operator-authenticated `/metrics` endpoint includes `cache_redis_hits_total` in addition to total hits, misses, local fallbacks and Redis errors. `db_queries_total` counts completed cursor executions through the application's SQLAlchemy engines and explicitly recorded queries. `db_result_bytes_total` counts estimated bytes separately: for example, the application estimates the compact UTF-8 JSON size of payloads materialized from `app_state_records`. Use `record_db_result_bytes` when the engine has already counted the query. These process-local counters expose no SQL, cache keys, payloads, or credentials. They cover instrumented results only and do not measure database wire bytes or Neon transfer.
+The existing operator-authenticated `/metrics` endpoint includes `cache_redis_hits_total` in addition to total hits, misses, local fallbacks and Redis errors. `db_queries_total` counts completed cursor executions through the application's SQLAlchemy engines and explicitly recorded DB queries. `db_result_bytes_total` counts estimated bytes separately: for example, the application estimates the compact UTF-8 JSON size of payloads materialized from `app_state_records`. External market calls, indicator computation, scanners, dashboard aggregation, and backtests no longer call `record_db_query`, so these counters only reflect database work. These process-local counters expose no SQL, cache keys, payloads, or credentials. They cover instrumented results only and do not measure database wire bytes or Neon transfer.
+
+Workflow outbox wake-up producer wiring: committing workflow events through `PostgresOutboxRepository.enqueue` / `enqueue_many` (when the repository owns the transaction) or through `state_store.save_state(outbox_events=...)` publishes a best-effort `workflow-outbox` wake-up after commit. `OutboxDispatcher.wake()` also publishes to local listeners and Redis. Redis failure never affects the durable PostgreSQL row; the 30-second fallback timeout and retry/dead-letter semantics are unchanged. Paper Telegram rows use their existing dedicated wake-up channel. Outbox transition methods accept an optional `claim_token` and reject updates with a mismatched token.
 
 Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_URL`) and restart the backend. Leave PostgreSQL records untouched; let cache entries expire, and do not flush the shared Redis instance. Before enabling in production, test an isolated staging namespace, verify backend tests and trade invariants, compare equivalent API workloads and provider-measured Neon usage, verify the Redis error/fallback counters at `/metrics` using the operator `X-API-Key` header, and have an operator confirm the provider credential rotation. No database migration is required for the cache foundation.
 
 ## Outstanding production gates
 - Local paper-trial accounting, restart-exit, confirmation and approval-gate tests now pass. Unapproved strategies are shadow-only, including saved live modes on restart. Do not enable automated trading until staging verifies existing approvals and exit behavior.
 - Manual paper-order endpoints now validate a fresh quote before committing cash and record the same slippage-adjusted fill in the ledger and position snapshot. The database commit and JSON snapshot write are still separate: a snapshot write failure after commit requires authoritative reconciliation. Verify this crash window before release.
-- Conservation-mode thresholds and workload-level proof of the 2 GB Neon egress target remain unverified; local benchmark measurements only.
+- Conservation-mode TTL multiplier effects and workload-level proof of the 2 GB Neon egress target remain unverified in production; local benchmark measurements only.
 - At-least-once notification delivery can still resend once if the process crashes after Telegram accepts a message but before the receipt is committed; concurrent worker tests verify single-claim delivery in normal operation, but live multi-instance fencing, live Redis reconnect/pubsub, user-cache invalidation, and the broader requested endpoint coverage remain unverified.
 - No live Redis server is available in this development environment; outage/reconnect tests use fakes plus unreachable loopback checks. Verify against an isolated staging Redis before rollout.
-- Latest verification: Phase 2 focused suite with disposable local PostgreSQL **121 passed** (Task 5 four-file suite **60 passed**); related paper/cache/telegram/workflow tests **96 passed**; Frontend Vitest **237 passed (48 files)**, typecheck and lint **0 warnings**. Full backend default environment: **842 passed, 2 failed, 44 skipped** (pre-existing `tests/test_upstox_api.py` paper endpoints return 503 without the local `stockpulse` database/schema setup). With disposable PostgreSQL and external credentials neutralized: **885 passed, 3 failed** (the same two plus pre-existing `test_sentinel_api.py::test_trigger_routine_valid` 503).
+- Latest verification (final review fix pass, 2026-12-31): Phase 2 focused suite with disposable local PostgreSQL (`test_cache_phase2.py`, `test_cache_task4.py`, `test_redis_notifications.py`, `test_workflow_outbox_phase2.py`, `test_paper_trading_phase2.py`, `test_paper_trial_phase2.py`, `test_paper_telegram_phase2.py`) **91 passed**; related scanner/backtest/market/cache/workflow/paper tests **113 passed**; Frontend Vitest **242 passed (49 files)**, TypeScript typecheck pass, ESLint **0 warnings**.
 
 ## Rollback and release checklist
 - Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_URL`/`CACHE_REDIS_URL`) and restart the backend. Redis cache falls back to process-local memory and wake-ups fall back to bounded polling; do not flush the shared Redis instance. Leave PostgreSQL state, outbox rows, execution-control records, and paper tables untouched. No database migration is required (the durable outbox uses the existing `outbox_events` table).

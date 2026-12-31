@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 
 from core import upstox_data
-from core.cache import Cache, cached, record_db_query, record_db_result_bytes
+from core.cache import Cache, cached
 from core.data_fetcher import NIFTY50_SYMBOLS, ALL_SYMBOLS
 from core.intraday.daily_setups import (
     DEFAULT_MIN_VOLUME,
@@ -51,9 +51,6 @@ MAX_RANGE_RATIO = 0.030
 OPEN = datetime.time(9, 15)
 CLOSE = datetime.time(15, 30)
 BAR_MIN = 5
-
-# Conservation mode
-_CONSERVATION_MODE = os.getenv("CACHE_CONSERVATION_MODE", "false").lower() == "true"
 
 # Cache instances
 _universe_cache = Cache(ttl_seconds=3600, namespace="scanner-universe")  # 1 hour for static universe
@@ -107,9 +104,7 @@ def _scanner_universe_cached(full: bool):
                 "name": entry.get("short_name") or entry.get("name") or clean,
                 "sector": "Unknown",
             })
-        payload = {"count": len(universe), "universe": universe, "full": True}
-        record_db_query("scanner_universe_full", result_bytes=len(json.dumps(payload, separators=(",", ":"))))
-        return payload
+        return {"count": len(universe), "universe": universe, "full": True}
     universe = []
     for sym in ALL_SYMBOLS:
         name = sym.replace(".NS", "")
@@ -118,9 +113,7 @@ def _scanner_universe_cached(full: bool):
             "name": name,
             "sector": SECTOR_MAP.get(sym, "Unknown"),
         })
-    payload = {"count": len(universe), "universe": universe, "full": False}
-    record_db_query("scanner_universe", result_bytes=len(json.dumps(payload, separators=(",", ":"))))
-    return payload
+    return {"count": len(universe), "universe": universe, "full": False}
 
 
 @router.get("/universe")
@@ -130,9 +123,7 @@ def scanner_universe(full: bool = False, auth: bool = Depends(verify_api_key)):
     Default: the curated ALL_SYMBOLS list. ``full=true`` returns every
     NSE equity instrument Upstox provides (slower scans, use with care).
     """
-    if _CONSERVATION_MODE:
-        return _scanner_universe_cached(full)
-    return _scanner_universe_cached.__wrapped__(full)  # type: ignore[attr-defined]
+    return _scanner_universe_cached(full)
 
 
 def _daily_scan_key(req: DailyScanRequest) -> str:
@@ -222,7 +213,7 @@ def _scanner_daily_cached(req: DailyScanRequest):
         "hits": hits,
         "counts": counts,
     }
-    record_db_query("scanner_daily", result_bytes=len(json.dumps(doc, separators=(",", ":"))))
+    _save_scan(doc)
     return doc
 
 
@@ -230,21 +221,9 @@ def _scanner_daily_cached(req: DailyScanRequest):
 def scanner_daily(req: DailyScanRequest, auth: bool = Depends(verify_api_key)):
     """Pre-market daily setups scan across Nifty 50 (daily closes)."""
     try:
-        if _CONSERVATION_MODE:
-            return _scanner_daily_cached(req)
-        return _scanner_daily_cached.__wrapped__(req)  # type: ignore[attr-defined]
+        return _scanner_daily_cached(req)
     except ScannerError as se:
         raise HTTPException(status_code=400, detail=str(se))
-
-
-def _orb_scan_key(req: OrbScanRequest) -> str:
-    symbols = req.symbols or ALL_SYMBOLS
-    if req.max_confirm:
-        symbols = symbols[:req.max_confirm]
-    sym_hash = hash(tuple(sorted(symbols))) if symbols else "all"
-    return (f"orb:or_minutes={req.or_minutes}:min_price={req.min_price}:min_volume={req.min_volume}:"
-            f"min_range_ratio={req.min_range_ratio}:max_range_ratio={req.max_range_ratio}:"
-            f"max_confirm={req.max_confirm}:at={req.at or 'none'}:until={req.until or 'none'}:syms={sym_hash}")
 
 
 @cached(_orb_scan_cache)
@@ -407,7 +386,7 @@ def _scanner_orb_cached(req: OrbScanRequest):
         "hits": hits,
         "counts": counts,
     }
-    record_db_query("scanner_orb", result_bytes=len(json.dumps(doc, separators=(",", ":"))))
+    _save_scan(doc)
     return doc
 
 
@@ -415,8 +394,6 @@ def _scanner_orb_cached(req: OrbScanRequest):
 def scanner_orb(req: OrbScanRequest, auth: bool = Depends(verify_api_key)):
     """Intraday opening-range breakout (ORB) scan across Nifty 50."""
     try:
-        if _CONSERVATION_MODE:
-            return _scanner_orb_cached(req)
-        return _scanner_orb_cached.__wrapped__(req)  # type: ignore[attr-defined]
+        return _scanner_orb_cached(req)
     except ScannerError as se:
         raise HTTPException(status_code=400, detail=str(se))

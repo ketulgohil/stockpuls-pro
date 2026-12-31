@@ -121,12 +121,12 @@
 - Create/modify: targeted backend/frontend tests
 - Modify: `docs/redis-operations.md`
 
-- [ ] Add failing tests for cache keys/TTL/invalidation on market, indicator, scanner, dashboard, and backtest paths and for reduced frontend request cadence.
-- [ ] Run focused tests and verify failures.
-- [ ] Add bounded cache wrappers only around read-only, non-authoritative results; include symbol/period/interval/strategy parameters in keys.
-- [ ] Add query-count/result-byte instrumentation and configurable warning thresholds/conservation mode; conservation mode must degrade to fewer reads, not stale authoritative trading state.
-- [ ] Tune historical requests and React Query intervals/stale times while preserving visible freshness requirements and existing test contracts.
-- [ ] Run backend/frontend focused tests, typecheck, and lint; record any pre-existing warnings separately.
+- [x] Add failing tests for cache keys/TTL/invalidation on market, indicator, scanner, dashboard, and backtest paths and for reduced frontend request cadence.
+- [x] Run focused tests and verify failures.
+- [x] Add bounded cache wrappers only around read-only, non-authoritative results; include symbol/period/interval/strategy parameters in keys.
+- [x] Add query-count/result-byte instrumentation and configurable warning thresholds/conservation mode; conservation mode must degrade to fewer reads, not stale authoritative trading state.
+- [x] Tune historical requests and React Query intervals/stale times while preserving visible freshness requirements and existing test contracts.
+- [x] Run backend/frontend focused tests, typecheck, and lint; record any pre-existing warnings separately.
 
 ### Task 5: Failure/concurrency/restart tests and local benchmarks
 
@@ -194,7 +194,7 @@ Key outcomes (iterations per scenario; healthy Redis simulated at 0.2 ms/op, deg
 ### Remaining risks
 
 - No live Redis server is installed locally; reconnect/outage tests use fakes and unreachable loopback checks. Verify reconnect and pub/sub behavior against an isolated staging Redis before rollout.
-- Pending invalidations, local fallback cache, and execution-block markers written after a total PostgreSQL outage are process-local; restart reconciliation still requires explicit operator resume and authoritative checks.
+- Pending invalidations and local fallback cache entries are process-local. Execution-block markers written during a total PostgreSQL outage are persisted locally and retried in the background; if the process restarts before the shared suspension record can be written, explicit operator reconciliation/resume and authoritative checks are still required.
 - Telegram/outbox at-least-once delivery retains its inherent crash window between Telegram acceptance and receipt persistence; concurrent worker tests verify single claim delivery but staging should verify provider behavior under rate limits.
 - Authorization/user-specific cache invalidation and broader endpoint coverage remain unverified beyond the cached derived read paths from Task 4.
 - Benchmark uses local SQLite and simulated Redis; provider-measured Neon egress and real network latency remain unverified.
@@ -208,9 +208,26 @@ Key outcomes (iterations per scenario; healthy Redis simulated at 0.2 ms/op, deg
 
 ### Required environment variables
 
-Existing variables only (no production values changed): `REDIS_ENABLED`, `REDIS_URL` (legacy alias `CACHE_REDIS_URL`), `REDIS_KEY_PREFIX`, `REDIS_CONNECT_TIMEOUT`, `REDIS_SOCKET_TIMEOUT`, `REDIS_MAX_CONNECTIONS`, `CACHE_FALLBACK_ENABLED`, `CACHE_CONSERVATION_MODE`, `CACHE_QUERY_WARNING_THRESHOLD`, `CACHE_RESULT_BYTES_WARNING_THRESHOLD`, `STOCKPULSE_STATE_STORE`; database: `DATABASE_URL` (fallback `POSTGRES_URL`); tests: `PAPER_PHASE2_TEST_DATABASE_URL` for disposable PostgreSQL Phase 2 tests; optional workflow fallback `WORKFLOW_OUTBOX_FALLBACK_SECONDS`. No new secrets or deployment vars were added.
+Existing variables only (no production values changed): `REDIS_ENABLED`, `REDIS_URL` (legacy alias `CACHE_REDIS_URL`), `REDIS_KEY_PREFIX`, `REDIS_CONNECT_TIMEOUT`, `REDIS_SOCKET_TIMEOUT`, `REDIS_MAX_CONNECTIONS`, `CACHE_FALLBACK_ENABLED`, `CACHE_CONSERVATION_MODE`, `CACHE_CONSERVATION_TTL_MULTIPLIER`, `CACHE_QUERY_WARNING_THRESHOLD`, `CACHE_RESULT_BYTES_WARNING_THRESHOLD`, `STOCKPULSE_STATE_STORE`; database: `DATABASE_URL` (fallback `POSTGRES_URL`); tests: `PAPER_PHASE2_TEST_DATABASE_URL` for disposable PostgreSQL Phase 2 tests; optional workflow fallback `WORKFLOW_OUTBOX_FALLBACK_SECONDS`. No new secrets or deployment vars were added.
 
 ### Cost estimate
 
 No paid service was provisioned and no production pricing was changed. Local benchmark evidence supports eliminating essentially all Neon result bytes on repeated cached derived reads (100% DB result-byte reduction in local healthy-cache runs). Example from the local model: 4,026,000 DB result bytes per 200 uncached dashboard-signal reads vs 0 DB bytes cached; at 1,000,000 equivalent requests this is roughly 20.1 GB uncached vs 0 GB DB result bytes (local estimate, before protocol/network overhead), with Redis read volume roughly equal to the cached payload size plus command overhead. Actual Neon transfer/cost must be confirmed with provider usage after staging rollout; the 2 GB egress target remains unverified in production.
 
+
+
+---
+
+## Final review fix pass (2026-12-31)
+
+The final whole-branch review returned FAIL with seven Important findings; all seven were fixed with failing regression tests first, then implementation, then verification:
+
+1. **Frontend polling tuning now has real changes and tests.** `chartHistoryOptions` uses 60s staleTime / 120s refetchInterval; `exchangeScheduleOptions` uses 1h staleTime with `refetchInterval: false` (date-keyed); `paperAutoTrialOptions` uses 10s staleTime with `retry: false`; the shared QueryClient config in `frontend/src/api/queryClient.ts` uses 10min staleTime, `refetchInterval: false`, and no retry on 4xx. Vitest tests assert these imported options directly (no absolute paths or source regexes).
+2. **Conservation mode semantics fixed.** Derived caches are active by default. `CACHE_CONSERVATION_MODE=true` now extends TTLs via `CACHE_CONSERVATION_TTL_MULTIPLIER` (default 4x) instead of bypassing caches; authoritative paper/trading paths remain uncached and PostgreSQL-authoritative. Docs updated to match. Source-inspection tests were replaced with runtime tests.
+3. **Scanner persistence restored.** `_save_scan(doc)` is called on daily and ORB cache misses; cache hits do not overwrite the persisted scan. Regression tests cover both endpoints.
+4. **Task 4 tests replaced.** `tests/test_cache_task4.py` now contains assert-based runtime tests only (no `pass`-only placeholders, no source-text inspection, no hardcoded absolute paths); dead `_check_query_warning`/`_check_result_bytes_warning` helpers and dead `_backtest_key`/`_orb_scan_key` helpers were removed, and the stray root `task-4-report.md` was deleted.
+5. **Workflow wake-up producer wiring added.** Post-commit producer publishes `workflow_outbox_wakeup_channel()` from `PostgresOutboxRepository.enqueue`/`enqueue_many` (repository-owned commits) and `state_store.save_state` for workflow outbox rows; `OutboxDispatcher.wake()` publishes local + Redis. A test proves prompt dispatch with a 30s fallback unchanged. Claim-token validation was added to outbox transition methods.
+6. **DB telemetry narrowed to real DB work.** Removed `record_db_query` from market/dashboard/scanner/backtest/indicator external-fetch and computation paths. Tests assert non-DB work does not increment DB counters and `/metrics` still reports actual counts.
+7. **Execution suspension strengthened.** Local deny markers are kept until explicit reconcile/resume; suspension attempts durable shared persistence immediately, retries in the background after PostgreSQL recovery, and keeps a process-wide deny latch for accounts with unpersisted suspensions. Regression test covers failure before reservation commit followed by DB recovery, ensuring another worker process stays blocked until reconcile.
+
+Verification for this fix pass: Phase 2 focused backend suite with disposable local PostgreSQL **91 passed**; related backend tests **113 passed**; frontend Vitest **242 passed (49 files)**; TypeScript typecheck pass; ESLint **0 warnings**.

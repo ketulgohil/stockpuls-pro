@@ -15,6 +15,8 @@ import json
 import logging
 import os
 import tempfile
+import threading
+import time
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +27,27 @@ logger = logging.getLogger("state_store")
 
 DEFAULT_NAMESPACE = "data_json"
 EXECUTION_CONTROL_NAMESPACE = "paper_execution_control"
+
+# Process-local (host-wide within one process) deny latches for suspensions that
+# could not yet be persisted to PostgreSQL. They are cleared only by a successful
+# explicit reconcile/resume or once the durable shared record has been written.
+_PENDING_SUSPENSIONS: set[str] = set()
+_PENDING_SUSPENSIONS_LOCK = threading.Lock()
+
+
+def _mark_pending_suspension(account_id: str) -> None:
+    with _PENDING_SUSPENSIONS_LOCK:
+        _PENDING_SUSPENSIONS.add(account_id)
+
+
+def _clear_pending_suspension(account_id: str) -> None:
+    with _PENDING_SUSPENSIONS_LOCK:
+        _PENDING_SUSPENSIONS.discard(account_id)
+
+
+def _has_pending_suspension(account_id: str) -> bool:
+    with _PENDING_SUSPENSIONS_LOCK:
+        return account_id in _PENDING_SUSPENSIONS
 
 
 class PersistenceError(RuntimeError):
@@ -65,10 +88,13 @@ class PaperExecutionControl:
         self.account_id = account_id
         self.marker = Path(f"{cache_path}.execution-block")
         self.blocked = False
+        self._retry_lock = threading.Lock()
+        self._retry_stop = threading.Event()
+        self._retry_thread: Optional[threading.Thread] = None
 
     @property
     def locally_blocked(self):
-        return self.blocked or self.marker.exists()
+        return self.blocked or self.marker.exists() or _has_pending_suspension(self.account_id)
 
     def check(self, record=None):
         if self.locally_blocked or (
@@ -84,9 +110,61 @@ class PaperExecutionControl:
     def publish_local_block(self):
         # Convert an outage latch to the shared database record on the first
         # attempt after recovery. This attempt still requires explicit resume.
-        if self.locally_blocked:
+        if not self.locally_blocked:
+            return
+        if self.blocked or self.marker.exists():
             self.suspend()
-            raise self.suspension_error()
+        else:
+            self._attempt_durable_suspension()
+        raise self.suspension_error()
+
+    def _attempt_durable_suspension(self) -> bool:
+        """Best-effort write of the shared suspension record while keeping local deny."""
+        try:
+            self._persist(True)
+        except Exception:
+            logger.warning("Could not persist paper suspension for %s", self.account_id)
+            _mark_pending_suspension(self.account_id)
+            self._start_retry()
+            return False
+        _clear_pending_suspension(self.account_id)
+        self._stop_retry()
+        return True
+
+    def _start_retry(self) -> None:
+        with self._retry_lock:
+            thread = self._retry_thread
+            if thread is not None and thread.is_alive():
+                return
+            stop = threading.Event()
+            self._retry_stop = stop
+
+            def retry_loop():
+                delay = 0.05
+                deadline = time.monotonic() + 30.0
+                while not stop.is_set() and time.monotonic() < deadline:
+                    try:
+                        self._persist(True)
+                    except Exception:
+                        stop.wait(delay)
+                        delay = min(1.0, delay * 2)
+                    else:
+                        _clear_pending_suspension(self.account_id)
+                        return
+
+            thread = threading.Thread(
+                target=retry_loop, daemon=True, name=f"paper-suspend-{self.account_id}",
+            )
+            self._retry_thread = thread
+            thread.start()
+
+    def _stop_retry(self) -> None:
+        with self._retry_lock:
+            self._retry_stop.set()
+            thread = self._retry_thread
+            self._retry_thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
 
     def record(self, session):
         session.execute(execution_lock_statement(self.account_id))
@@ -140,24 +218,20 @@ class PaperExecutionControl:
                 os.fsync(directory)
             finally:
                 os.close(directory)
-            self.blocked = False
         except OSError:
             logger.exception("Could not write paper execution block for %s", self.account_id)
-        try:
-            self._persist(True)
-        except Exception:
-            logger.warning("Could not persist paper suspension for %s", self.account_id)
-        else:
-            try:
-                self.clear_local_block()
-            except OSError:
-                logger.exception("Could not clear redundant local paper block for %s", self.account_id)
+        # Keep the local deny marker even when the shared record write succeeds;
+        # only explicit reconcile/resume clears it.
+        self._attempt_durable_suspension()
 
     def clear_local_block(self):
+        self._stop_retry()
         self.marker.unlink(missing_ok=True)
         self.blocked = False
+        _clear_pending_suspension(self.account_id)
 
     def resume(self, reconcile=None):
+        self._stop_retry()
         try:
             self._persist(False, reconcile)
             self.clear_local_block()
@@ -293,6 +367,21 @@ async def _apublish_wakeup_after_commit(wakeup_channel: Optional[str], wakeup_ob
         logger.warning("Post-commit outbox wake-up failed; fallback polling remains active (%s)", type(exc).__name__)
 
 
+def _effective_outbox_wakeup_channel(wakeup_channel: Optional[str], outbox_events: Optional[list[dict]]) -> Optional[str]:
+    if wakeup_channel:
+        return wakeup_channel
+    if not outbox_events:
+        return None
+    try:
+        if any(not str(entry.get("event_name") or "").startswith("paper.telegram.") for entry in outbox_events):
+            from core.workflows.outbox import workflow_outbox_wakeup_channel
+
+            return workflow_outbox_wakeup_channel()
+    except Exception:
+        return None
+    return None
+
+
 def save_state(
     db_key: Optional[str],
     payload: Any,
@@ -385,8 +474,8 @@ def save_state(
         return False
     if authoritative:
         _write_json_cache(cache_path, payload)
-    if wakeup_channel and (outbox_events is None or inserted_outbox > 0):
-        _publish_wakeup_after_commit(wakeup_channel, wakeup)
+    if outbox_events is None or inserted_outbox > 0:
+        _publish_wakeup_after_commit(_effective_outbox_wakeup_channel(wakeup_channel, outbox_events), wakeup)
     return True
 
 
@@ -506,6 +595,6 @@ async def async_save_state(
         return False
     if authoritative:
         _write_json_cache(cache_path, payload)
-    if wakeup_channel and (outbox_events is None or inserted_outbox > 0):
-        await _apublish_wakeup_after_commit(wakeup_channel, wakeup)
+    if outbox_events is None or inserted_outbox > 0:
+        await _apublish_wakeup_after_commit(_effective_outbox_wakeup_channel(wakeup_channel, outbox_events), wakeup)
     return True

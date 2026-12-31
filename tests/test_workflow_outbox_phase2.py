@@ -313,3 +313,74 @@ def test_postgres_outbox_supports_mark_alias_and_count(pg_outbox_db):
     assert (repo.mark_delivered(eid) if hasattr(repo, "mark_delivered") else repo.mark_dispatched(eid)) is True
     assert repo.count_pending() == 0
     assert repo.get_event(eid)["status"] == "DISPATCHED"
+
+
+def test_outbox_claim_token_is_validated_on_mark_transitions(pg_outbox_db):
+    repo = _postgres_outbox()
+    eid = repo.enqueue("trade.signal", {"symbol": "TCS"}, "claim-token-key")
+    claimed = repo.claim(limit=1, event_name="trade.signal")
+    assert len(claimed) == 1 and claimed[0]["claim_token"]
+
+    assert repo.mark_dispatched(eid, claim_token="wrong-token") is False
+    assert repo.get_event(eid)["status"] == "CLAIMED"
+    assert repo.mark_failed(eid, "boom", max_retries=5, claim_token="wrong-token") is False
+    assert repo.get_event(eid)["status"] == "CLAIMED"
+    assert repo.mark_pending(eid, claim_token="wrong-token") is False
+    assert repo.get_event(eid)["status"] == "CLAIMED"
+
+    assert repo.mark_failed(eid, "boom", max_retries=5, claim_token=claimed[0]["claim_token"]) is True
+    assert repo.get_event(eid)["status"] == "PENDING"
+    reclaimed = repo.claim(limit=1, event_name="trade.signal")
+    assert repo.mark_pending(reclaimed[0]["id"], claim_token=reclaimed[0]["claim_token"]) is True
+    reclaimed = repo.claim(limit=1, event_name="trade.signal")
+    assert repo.mark_dispatched(reclaimed[0]["id"], claim_token=reclaimed[0]["claim_token"]) is True
+    assert repo.get_event(reclaimed[0]["id"])["status"] == "DISPATCHED"
+
+
+def test_enqueue_wakes_dispatcher_promptly_before_long_fallback(pg_outbox_db, monkeypatch):
+    import urllib.request
+
+    from core.workflows import outbox as outbox_module
+    from core.workflows.outbox import OutboxDispatcher
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: _ok_response())
+
+    class SharedWakeup:
+        def __init__(self):
+            self.events = {}
+            self.published = []
+
+        def publish(self, channel, payload="1"):
+            self.published.append(channel)
+            self.events.setdefault(channel, threading.Event()).set()
+            return True
+
+        def wait(self, channel, timeout, stop_event=None):
+            event = self.events.setdefault(channel, threading.Event())
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if stop_event is not None and stop_event.is_set():
+                    return False
+                if event.wait(min(0.05, max(0.0, deadline - time.monotonic()))):
+                    event.clear()
+                    return True
+            return False
+
+    wakeup = SharedWakeup()
+    monkeypatch.setattr(outbox_module, "get_default_wakeup", lambda: wakeup)
+    repo = _postgres_outbox()
+    dispatcher = OutboxDispatcher(
+        repository=repo, event_key="test-key", poll_interval=30.0, wakeup=wakeup,
+    )
+    dispatcher.start()
+    try:
+        repo.enqueue("trade.signal", {"symbol": "TCS"}, "prompt-wake-key")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if repo.get_event_by_idempotency_key("prompt-wake-key")["status"] == "DISPATCHED":
+                break
+            time.sleep(0.02)
+        assert outbox_module.workflow_outbox_wakeup_channel() in wakeup.published
+        assert repo.get_event_by_idempotency_key("prompt-wake-key")["status"] == "DISPATCHED"
+    finally:
+        dispatcher.stop(timeout=2.0)

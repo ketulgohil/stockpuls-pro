@@ -46,33 +46,23 @@ def _get_result_bytes_warning_threshold() -> int:
     return int(os.getenv("CACHE_RESULT_BYTES_WARNING_THRESHOLD", "524288"))  # 512KB
 
 
+def _conservation_mode_enabled() -> bool:
+    return os.getenv("CACHE_CONSERVATION_MODE", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _conservation_ttl_multiplier() -> float:
+    try:
+        value = float(os.getenv("CACHE_CONSERVATION_TTL_MULTIPLIER", "4"))
+        return value if 1.0 <= value <= 100.0 else 4.0
+    except ValueError:
+        return 4.0
+
+
 def _record_cache_metric(name: str) -> None:
     with _metrics_lock:
         cache_metrics[name] += 1
         if name == "redis_hits":
             cache_metrics["hits"] += 1
-
-
-def _check_query_warning(operation: str) -> None:
-    """Log warning if query count exceeds threshold for this operation."""
-    query_count = db_metrics["queries"]
-    if query_count >= _QUERY_WARNING_THRESHOLD and operation not in _warning_logged_queries:
-        _warning_logged_queries.add(operation)
-        logger.warning(
-            "Query count threshold exceeded: operation=%s queries=%d threshold=%d",
-            operation, query_count, _QUERY_WARNING_THRESHOLD
-        )
-
-
-def _check_result_bytes_warning(operation: str, result_bytes: int) -> None:
-    """Log warning if result bytes exceed threshold for this operation."""
-    total_bytes = db_metrics["result_bytes"]
-    if total_bytes >= _RESULT_BYTES_WARNING_THRESHOLD and operation not in _warning_logged_bytes:
-        _warning_logged_bytes.add(operation)
-        logger.warning(
-            "Result bytes threshold exceeded: operation=%s total_bytes=%d threshold=%d",
-            operation, total_bytes, _RESULT_BYTES_WARNING_THRESHOLD
-        )
 
 
 def record_db_query(_operation: str, result_bytes: int = 0) -> None:
@@ -657,6 +647,13 @@ class Cache:
     def _key(self, key: str) -> str:
         return ":".join(part for part in (self.key_prefix, self.namespace, key) if part)
 
+    def _effective_ttl(self, ttl: Optional[int] = None) -> Optional[int]:
+        """Return the bounded TTL; conservation mode extends TTLs instead of bypassing cache."""
+        base = self.ttl if ttl is None else ttl
+        if base is None or base <= 0 or not _conservation_mode_enabled():
+            return base
+        return max(int(base), int(round(base * _conservation_ttl_multiplier())))
+
     def notification_channel(self, event: str) -> str:
         if not self.namespace:
             raise ValueError("Cache notifications require a namespace")
@@ -816,17 +813,18 @@ class Cache:
         version, blocked, pending = self._shared_state(cache_key)
         client = None if blocked else self._sync_redis()
         written = False
+        effective_ttl = self._effective_ttl()
         if client is not None and (pending is None or self._invalidate_redis_sync(client, cache_key, pending)[0]):
             try:
                 encoded = json.dumps(value)
                 epoch = client.eval(_GET_WRITE_EPOCH, 1, self._epoch_key, uuid4().hex, _EPOCH_TTL)
                 if not self._can_write_shared(cache_key, version):
                     return
-                committed = client.eval(_FENCED_SET, 2, cache_key, self._epoch_key, epoch, encoded, self.ttl)
+                committed = client.eval(_FENCED_SET, 2, cache_key, self._epoch_key, epoch, encoded, effective_ttl)
                 written = True if committed else None
             except Exception:
                 self._sync_failure(client)
-        self._write_result(cache_key, version, written, value, None)
+        self._write_result(cache_key, version, written, value, effective_ttl)
 
     def invalidate_sync(self, key: str) -> bool:
         """Invalidate immediately using native sync Redis, even from a running loop."""
@@ -894,15 +892,16 @@ class Cache:
         if version is not None and version is not current:
             return
         written = False
+        effective_ttl = self._effective_ttl(ttl or self.ttl)
         if not blocked and (pending is None or await self._invalidate_redis_async(cache_key, pending)):
             if isinstance(self._redis, RedisCache):
                 written = await self._redis.set(
-                    cache_key, value, ttl or self.ttl, epoch_key=self._epoch_key,
+                    cache_key, value, effective_ttl, epoch_key=self._epoch_key,
                     is_current=lambda: self._can_write_shared(cache_key, current),
                 )
             else:
-                written = await self._redis.set(cache_key, value, ttl or self.ttl)
-        self._write_result(cache_key, current, written, value, ttl)
+                written = await self._redis.set(cache_key, value, effective_ttl)
+        self._write_result(cache_key, current, written, value, effective_ttl)
 
     async def aget_or_set(self, key: str, fetch: Callable[[], Any], ttl: Optional[int] = None) -> Any:
         """Coalesce concurrent misses for one process; never cache failed fetches."""

@@ -38,6 +38,28 @@ def workflow_outbox_wakeup_channel() -> str:
     return _wakeup_channel(WORKFLOW_WAKEUP_TOPIC)
 
 
+def publish_workflow_outbox_wakeup(*, wakeup: Optional[RedisWakeup] = None, channel: Optional[str] = None) -> bool:
+    """Publish a best-effort workflow wake-up after a PostgreSQL commit.
+
+    Wake-ups are advisory; callers must never depend on Redis availability for
+    durable delivery. Failures are swallowed so commits cannot fail because of
+    notification handling.
+    """
+    wk = wakeup or get_default_wakeup()
+    target = channel or workflow_outbox_wakeup_channel()
+    try:
+        if hasattr(wk, "publish"):
+            return bool(wk.publish(target, "1"))
+        if hasattr(wk, "publish_local"):
+            return bool(wk.publish_local(target, "1"))
+        if hasattr(wk, "wake"):
+            wk.wake()
+            return True
+    except Exception as exc:
+        logger.warning("Workflow outbox wake-up publish failed; fallback polling remains active (%s)", type(exc).__name__)
+    return False
+
+
 class OutboxDispatcher:
     """Dispatches durable outbox events to Inngest asynchronously with bounded retry backoff."""
 
@@ -174,13 +196,8 @@ class OutboxDispatcher:
         return dispatched_count
 
     def wake(self) -> None:
-        """Nudge local same-process waiters to drain the outbox immediately."""
-        wk = self.wakeup or get_default_wakeup()
-        publish_local = getattr(wk, "publish_local", None)
-        if publish_local is not None:
-            publish_local(self.wakeup_channel, "1")
-        else:
-            wk.publish(self.wakeup_channel, "1")
+        """Nudge local and Redis listeners to drain the outbox immediately."""
+        publish_workflow_outbox_wakeup(wakeup=self.wakeup, channel=self.wakeup_channel)
 
     def _wait_for_work(self) -> bool:
         """Wait for a Redis wake-up up to ``poll_interval`` (long fallback timeout)."""

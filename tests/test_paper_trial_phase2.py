@@ -145,6 +145,49 @@ def test_failed_trial_persist_blocks_another_connection_before_suspension_write(
                 first.result(timeout=5)
 
 
+def test_failure_before_reservation_suspends_shared_state_after_recovery_until_reconcile(
+    trial, monkeypatch, tmp_path, paper_database,
+):
+    from contextlib import contextmanager
+    from db import database
+    from core.intraday.paper_trial import PaperTrialDesk
+    from db.models import AppStateRecord
+    from sqlalchemy import select
+
+    trial.set_enabled(True)
+
+    @contextmanager
+    def unavailable():
+        raise OSError("PostgreSQL unavailable before reservation")
+        yield
+
+    with monkeypatch.context() as outage:
+        outage.setattr(database, "sync_session_factory", unavailable)
+        with pytest.raises(RuntimeError):
+            trial.execute_buy("TCS", 2, 90, 120, entry_price=100)
+
+    # PostgreSQL recovered. Another worker process (different local marker path)
+    # must not execute until an explicit reconcile/resume has been persisted.
+    other = PaperTrialDesk(tmp_path / "other-host.json", db_key="phase2_trial")
+    with pytest.raises(RuntimeError, match="suspend"):
+        other.execute_buy("TCS", 2, 90, 120, entry_price=100)
+    assert other.positions == []
+
+    with paper_database() as session:
+        record = session.scalar(select(AppStateRecord).filter_by(
+            namespace="paper_execution_control", key="phase2_trial",
+        ))
+        assert record is not None
+        assert record.payload_json.get("suspended") is True
+
+    # The originally failing process also remains denied until reconcile/resume.
+    with pytest.raises(RuntimeError, match="suspend"):
+        trial.execute_buy("TCS", 2, 90, 120, entry_price=100)
+
+    trial.reconcile_and_resume()
+    assert trial.execute_buy("TCS", 2, 90, 120, entry_price=100)["status"] == "OPEN"
+
+
 def test_trial_reconcile_refuses_state_missing_after_restart(trial, paper_database, tmp_path):
     from core.intraday.paper_trial import PaperTrialDesk
     from db.models import AppStateRecord

@@ -111,7 +111,7 @@ export const TRIAL_PATH = '/paper/auto-trial';
 export const paperAutoTrialOptions = queryOptions({
   queryKey: TRIAL_KEY,
   queryFn: ({ signal }) => api.get<Trial>(TRIAL_PATH, { signal }),
-  staleTime: 5000,
+  staleTime: 10_000,
   retry: false,
 });
 

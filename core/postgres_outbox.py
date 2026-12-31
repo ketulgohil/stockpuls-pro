@@ -127,6 +127,32 @@ def _parse_dispatched_at(value: Any) -> datetime:
     return parsed.replace(tzinfo=None) if parsed.tzinfo is not None else parsed
 
 
+def _is_workflow_event(event_name: Any) -> bool:
+    return not str(event_name or "").startswith("paper.telegram.")
+
+
+def _publish_workflow_wakeup_after_commit(rows: Iterable[Dict[str, Any]]) -> None:
+    if not any(_is_workflow_event(row.get("event_name")) for row in rows):
+        return
+    try:
+        from core.workflows.outbox import publish_workflow_outbox_wakeup
+
+        publish_workflow_outbox_wakeup()
+    except Exception as exc:
+        logger.warning("Workflow outbox wake-up producer failed; fallback polling remains active (%s)", type(exc).__name__)
+
+
+def _claim_token_matches(row: OutboxEvent, claim_token: Optional[str]) -> bool:
+    if claim_token is None:
+        return True
+    payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+    claim = payload.get(_CLAIM_KEY) if isinstance(payload, dict) else None
+    if not isinstance(claim, dict):
+        return False
+    token = claim.get("token")
+    return isinstance(token, str) and token == str(claim_token)
+
+
 class PostgresOutboxRepository:
     """Sync PostgreSQL outbox repository over ``db.models.OutboxEvent``."""
 
@@ -231,11 +257,15 @@ class PostgresOutboxRepository:
         with self._transaction(session) as s:
             inserted = self._insert_new(s, [row])
             if inserted:
-                return inserted[0]
-            existing_id = s.scalar(
-                select(OutboxEvent.id).where(OutboxEvent.idempotency_key == row["idempotency_key"])
-            )
-            return existing_id or row["id"]
+                result_id = inserted[0]
+            else:
+                existing_id = s.scalar(
+                    select(OutboxEvent.id).where(OutboxEvent.idempotency_key == row["idempotency_key"])
+                )
+                result_id = existing_id or row["id"]
+        if session is None:
+            _publish_workflow_wakeup_after_commit([row])
+        return result_id
 
     def enqueue_event(
         self,
@@ -257,7 +287,10 @@ class PostgresOutboxRepository:
         """Insert events in one transaction and return ids of *newly inserted* rows."""
         rows = self._normalize_entries(events)
         with self._transaction(session) as s:
-            return self._insert_new(s, rows)
+            inserted = self._insert_new(s, rows)
+        if session is None and inserted:
+            _publish_workflow_wakeup_after_commit(rows)
+        return inserted
 
     async def aenqueue_many(self, events: Iterable[Dict[str, Any]], *, session) -> List[str]:
         """Async counterpart of :meth:`enqueue_many` on a caller-owned session."""
@@ -382,12 +415,15 @@ class PostgresOutboxRepository:
         dispatched_at: Optional[Any] = None,
         *,
         session=None,
+        claim_token: Optional[str] = None,
     ) -> bool:
         """Mark an event ``DISPATCHED`` and clear any lease metadata."""
         stamp = _parse_dispatched_at(dispatched_at)
         with self._transaction(session) as s:
             row = s.get(OutboxEvent, event_id)
             if row is None:
+                return False
+            if not _claim_token_matches(row, claim_token):
                 return False
             row.status = STATUS_DISPATCHED
             row.dispatched_at = stamp
@@ -396,11 +432,11 @@ class PostgresOutboxRepository:
             return True
 
     # Semantic aliases used by notification consumers.
-    def mark_delivered(self, event_id: str, *, session=None) -> bool:
-        return self.mark_dispatched(event_id, session=session)
+    def mark_delivered(self, event_id: str, *, session=None, claim_token: Optional[str] = None) -> bool:
+        return self.mark_dispatched(event_id, session=session, claim_token=claim_token)
 
-    def mark_sent(self, event_id: str, *, session=None) -> bool:
-        return self.mark_dispatched(event_id, session=session)
+    def mark_sent(self, event_id: str, *, session=None, claim_token: Optional[str] = None) -> bool:
+        return self.mark_dispatched(event_id, session=session, claim_token=claim_token)
 
     def mark_failed(
         self,
@@ -409,6 +445,7 @@ class PostgresOutboxRepository:
         max_retries: Optional[int] = 5,
         *,
         session=None,
+        claim_token: Optional[str] = None,
     ) -> bool:
         """Record a failed attempt, release the claim, and optionally dead-letter.
 
@@ -419,6 +456,8 @@ class PostgresOutboxRepository:
         with self._transaction(session) as s:
             row = s.get(OutboxEvent, event_id)
             if row is None:
+                return False
+            if not _claim_token_matches(row, claim_token):
                 return False
             retries = int(row.retry_count or 0) + 1
             row.retry_count = retries
@@ -431,11 +470,13 @@ class PostgresOutboxRepository:
             s.flush()
             return True
 
-    def mark_pending(self, event_id: str, *, session=None) -> bool:
+    def mark_pending(self, event_id: str, *, session=None, claim_token: Optional[str] = None) -> bool:
         """Release a claim back to ``PENDING`` without incrementing ``retry_count``."""
         with self._transaction(session) as s:
             row = s.get(OutboxEvent, event_id)
             if row is None:
+                return False
+            if not _claim_token_matches(row, claim_token):
                 return False
             row.status = STATUS_PENDING
             row.payload_json = _clean_payload(row.payload_json)

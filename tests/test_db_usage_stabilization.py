@@ -96,8 +96,12 @@ def test_tracker_directory_creation_failure_does_not_break_recording(tmp_path, m
     assert db_usage.request_metrics_snapshot()["queries_sum"] == 1
 
 
-def test_neon_provider_parsing_and_safe_fallbacks(monkeypatch):
+def test_neon_provider_parsing_and_safe_fallbacks(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
     from core.db_usage import NeonQuotaMonitor
+    from core import db_usage
+
+    db_usage.reset_for_tests()
 
     monkeypatch.setenv("NEON_API_KEY", "secret-value")
     monkeypatch.setenv("NEON_PROJECT_ID", "project-1")
@@ -111,17 +115,29 @@ def test_neon_provider_parsing_and_safe_fallbacks(monkeypatch):
         {"metric": "private_network_transfer_bytes", "values": [{"value": 3}]},
     ]}]})
     assert nested == 43
-    assert NeonQuotaMonitor(fetcher=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("secret-value"))).snapshot(refresh=True) is None
+    failed = NeonQuotaMonitor(
+        fetcher=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("secret-value"))
+    ).snapshot(refresh=True)
+    assert failed["provider_bytes"] == 125
+    assert failed["stale"] is True
+    assert failed["error"] == "provider_unavailable"
     class FailedResponse:
         status_code = 503
 
         def json(self):
             return {"public_network_transfer_bytes": 123}
 
-    assert NeonQuotaMonitor(fetcher=lambda **kwargs: FailedResponse()).snapshot(refresh=True) is None
+    failed_response = NeonQuotaMonitor(
+        fetcher=lambda **kwargs: FailedResponse()
+    ).snapshot(refresh=True)
+    assert failed_response["provider_bytes"] == 125
+    assert failed_response["error"] == "provider_unavailable"
     monkeypatch.delenv("NEON_API_KEY")
     monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "999")
-    assert NeonQuotaMonitor().snapshot(refresh=True)["quota_bytes"] == 999
+    db_usage.reset_for_tests()
+    retained = NeonQuotaMonitor().snapshot(refresh=True)
+    assert retained["provider_bytes"] == 125
+    assert retained["stale"] is True
 
 
 def test_neon_provider_retains_sample_after_refresh_failure_and_keeps_policy_conservative(

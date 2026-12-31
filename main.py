@@ -280,11 +280,14 @@ _WORKER_TASK_NAMES = (
     "telegram_bot_task",
     "telegram_digest_task",
     "alerts_monitor_task",
+    "neon_quota_refresh_task",
 )
 
 
 async def _start_background_workers():
     sentinel_engine.start()
+    from core.db_usage import neon_quota_refresh_loop
+    app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
     app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
     app.state.paper_trial_task = asyncio.create_task(paper_trading.paper_trial_loop())
     from core.intraday.paper_telegram import paper_telegram_loop

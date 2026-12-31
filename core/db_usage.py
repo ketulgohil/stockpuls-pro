@@ -1,6 +1,7 @@
 """Request-scoped, durable and provider-level database usage telemetry."""
 from __future__ import annotations
 
+import asyncio
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
@@ -200,6 +201,8 @@ def reset_for_tests():
     with _neon_monitor.lock:
         _neon_monitor.cached = None
         _neon_monitor.cached_at = 0.0
+        _neon_monitor.observed_at = None
+        _neon_monitor.last_error = None
 
 
 def set_usage_clock_for_tests(value: datetime | None):
@@ -213,7 +216,10 @@ class NeonQuotaMonitor:
     def __init__(self, fetcher: Callable[..., Any] | None = None):
         self.fetcher = fetcher
         self.lock = threading.Lock()
-        self.cached = None
+        stored = _get_tracker().snapshot().get("neon_provider", {})
+        self.cached = stored.get("provider_bytes")
+        self.observed_at = stored.get("observed_at")
+        self.last_error = None
         self.cached_at = 0.0
 
     def _fetch(self):
@@ -279,20 +285,48 @@ class NeonQuotaMonitor:
         visit(response)
         return total if found else None
 
-    def snapshot(self, refresh=False):
+    def _retained_snapshot(self, *, stale: bool, error: str | None = None):
+        if self.cached is not None:
+            return {"provider_bytes": self.cached, "observed_at": self.observed_at,
+                    "stale": stale, "error": error or self.last_error}
+        return self._local_snapshot()
+
+    def refresh(self):
         try:
-            ttl = max(0, float(os.getenv("NEON_QUOTA_REFRESH_SECONDS", "900")))
             with self.lock:
-                if not refresh and self.cached is not None and time.monotonic() - self.cached_at < ttl:
-                    return {"provider_bytes": self.cached}
                 value = self._fetch()
                 if value is None:
-                    return self._local_snapshot()
+                    self.last_error = "provider_unavailable"
+                    return self._retained_snapshot(stale=self.cached is not None,
+                                                   error=self.last_error)
                 self.cached, self.cached_at = value, time.monotonic()
-                return {"provider_bytes": value}
+                self.observed_at = _now().isoformat()
+                self.last_error = None
+                tracker = _get_tracker()
+                with tracker.lock:
+                    tracker.data["neon_provider"] = {
+                        "provider_bytes": value,
+                        "observed_at": self.observed_at,
+                    }
+                    tracker._flush_locked()
+                return self._retained_snapshot(stale=False)
         except Exception as exc:
             logger.warning("Neon consumption lookup unavailable (%s)", type(exc).__name__)
-            return self._local_snapshot()
+            with self.lock:
+                self.last_error = "provider_unavailable"
+                return self._retained_snapshot(stale=self.cached is not None,
+                                               error=self.last_error)
+
+    def snapshot(self, refresh=False):
+        if refresh:
+            return self.refresh()
+        with self.lock:
+            try:
+                ttl = max(0.0, float(os.getenv("NEON_QUOTA_REFRESH_SECONDS", "900")))
+            except ValueError:
+                ttl = 900.0
+            stale = self.cached is not None and time.monotonic() - self.cached_at >= ttl
+            return self._retained_snapshot(stale=stale)
 
     @staticmethod
     def _local_snapshot():
@@ -308,6 +342,18 @@ class NeonQuotaMonitor:
 
 
 _neon_monitor = NeonQuotaMonitor()
+
+
+async def neon_quota_refresh_loop():
+    """Refresh provider telemetry independently of request and policy paths."""
+    while True:
+        try:
+            raw_interval = float(os.getenv("NEON_QUOTA_REFRESH_SECONDS", "900"))
+        except (TypeError, ValueError):
+            raw_interval = 900.0
+        interval = min(3600.0, max(1.0, raw_interval))
+        await asyncio.to_thread(_neon_monitor.refresh)
+        await asyncio.sleep(interval)
 
 
 def provider_snapshot():
@@ -333,17 +379,10 @@ def conservation_policy() -> dict[str, Any]:
     # Policy checks run on request/cache paths, so never initiate a synchronous
     # provider HTTP request here. Use a fresh provider reading when one exists;
     # otherwise local usage remains the conservative available estimate.
-    try:
-        provider_ttl = max(0.0, float(os.getenv("NEON_QUOTA_REFRESH_SECONDS", "900")))
-    except ValueError:
-        provider_ttl = 900.0
     with _neon_monitor.lock:
-        provider_bytes = (
-            _neon_monitor.cached
-            if _neon_monitor.cached is not None
-            and time.monotonic() - _neon_monitor.cached_at < provider_ttl
-            else None
-        )
+        # Last-known provider usage remains authoritative for conservative
+        # policy even when its freshness window has elapsed.
+        provider_bytes = _neon_monitor.cached
 
     try:
         monthly_quota = int(monthly_quota_raw) if monthly_quota_raw else 0

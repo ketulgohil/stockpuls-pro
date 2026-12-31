@@ -227,7 +227,9 @@ def _monitor_load(path, default):
 
 
 def _save_json(path, doc):
-    save_state(_alert_db_key(path), doc, cache_path=path)
+    saved = save_state(_alert_db_key(path), doc, cache_path=path)
+    if not saved:
+        return False
     if path == ALERTS_FILE:
         # The file/DB write is authoritative; invalidate derived copies only
         # after it succeeds so failed saves cannot expose an uncommitted state.

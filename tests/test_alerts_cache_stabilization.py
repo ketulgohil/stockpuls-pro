@@ -48,7 +48,7 @@ def _reset_alert_cache():
 def test_successful_alert_document_save_invalidates_rule_cache_and_monitor_copy(monkeypatch):
     _reset_alert_cache()
     saved = []
-    monkeypatch.setattr(alerts, "save_state", lambda *args, **kwargs: saved.append(args))
+    monkeypatch.setattr(alerts, "save_state", lambda *args, **kwargs: saved.append(args) or True)
     monkeypatch.setattr(alerts, "_document_stamp", lambda _path: (1, 2, 3))
     alerts._MONITOR_DOCUMENT_CACHE[alerts.ALERTS_FILE] = ((1, 2, 3), {"rules": ["old"]})
     calls = []
@@ -75,12 +75,23 @@ def test_failed_alert_document_save_does_not_invalidate(monkeypatch):
     assert calls == []
 
 
+def test_false_alert_document_save_does_not_invalidate(monkeypatch):
+    _reset_alert_cache()
+    calls = []
+    monkeypatch.setattr(alerts, "save_state", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
+
+    alerts._save_json(alerts.ALERTS_FILE, {"rules": []})
+
+    assert calls == []
+
+
 def test_local_fallback_is_cleared_after_successful_alert_save(monkeypatch):
     _reset_alert_cache()
     cache = alerts._alert_rules_cache
     cache_key = "_list_alert_rules_cached:():{}"
     cache._memory.set(cache._key(cache_key), {"rules": ["stale"]})
-    monkeypatch.setattr(alerts, "save_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(alerts, "save_state", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
     monkeypatch.setattr(cache, "_sync_redis", lambda **_kwargs: None)
 
@@ -93,7 +104,7 @@ def test_alert_rule_list_refreshes_after_rule_mutations(monkeypatch):
     _reset_alert_cache()
     document = {"rules": []}
     monkeypatch.setattr(alerts, "_load_json", lambda path, default: document if path == alerts.ALERTS_FILE else default)
-    monkeypatch.setattr(alerts, "save_state", lambda _key, value, **_kwargs: document.update(value))
+    monkeypatch.setattr(alerts, "save_state", lambda _key, value, **_kwargs: document.update(value) or True)
     monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
     calls = []
     monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
@@ -107,12 +118,33 @@ def test_alert_rule_list_refreshes_after_rule_mutations(monkeypatch):
     assert calls == ["_list_alert_rules_cached:():{}"] * 3
 
 
+def test_replacing_existing_alert_rule_invalidates_cache(monkeypatch):
+    _reset_alert_cache()
+    document = {"rules": []}
+    monkeypatch.setattr(alerts, "_load_json", lambda path, default: document if path == alerts.ALERTS_FILE else default)
+    monkeypatch.setattr(alerts, "save_state", lambda _key, value, **_kwargs: document.update(value) or True)
+    monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
+    calls = []
+    monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
+
+    original = alerts.add_alert_rule(
+        alerts.AlertRule(symbol="AAPL", type="above", price=100, label="old"), auth=True
+    )
+    replacement = alerts.add_alert_rule(
+        alerts.AlertRule(symbol="AAPL", type="above", price=100, label="new"), auth=True
+    )
+
+    assert replacement["id"] == original["id"]
+    assert alerts.list_alert_rules(auth=True)["rules"][0]["label"] == "new"
+    assert calls == ["_list_alert_rules_cached:():{}"] * 2
+
+
 def test_check_alerts_rule_save_invalidates_cached_rules(monkeypatch):
     _reset_alert_cache()
     document = {"rules": [{"id": "r1", "symbol": "AAPL", "type": "time", "at": "00:00", "rung": False, "rearm": False}]}
     calls = []
     monkeypatch.setattr(alerts, "_monitor_load", lambda path, default: document if path == alerts.ALERTS_FILE else {})
-    monkeypatch.setattr(alerts, "save_state", lambda _key, value, **_kwargs: document.update(value))
+    monkeypatch.setattr(alerts, "save_state", lambda _key, value, **_kwargs: document.update(value) or True)
     monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
     monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
     monkeypatch.setattr(alerts, "get_session_phase", lambda _now: "closed")

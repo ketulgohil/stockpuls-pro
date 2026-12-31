@@ -249,6 +249,89 @@ def test_redis_applied_but_reply_lost_is_not_counted_twice(tmp_path, monkeypatch
     assert redis.evaluations >= 2
 
 
+def test_stale_tracker_cannot_overwrite_newer_provider_checkpoint(tmp_path, monkeypatch):
+    path = tmp_path / "provider-race.json"
+    monkeypatch.setenv("DB_USAGE_PATH", str(path))
+    from core import db_usage
+
+    first = db_usage.UsageTracker(path=str(path))
+    first.data["neon_provider"] = {
+        "provider_bytes": 950,
+        "observed_at": "2026-06-07T12:00:00+00:00",
+    }
+    first.flush()
+
+    stale = db_usage.UsageTracker(path=str(path))
+    current = db_usage.UsageTracker(path=str(path))
+    current.data["neon_provider"] = {
+        "provider_bytes": 975,
+        "observed_at": "2026-06-07T12:01:00+00:00",
+    }
+    current.flush()
+
+    stale.add(queries=1)
+    persisted = json.loads(path.read_text())
+    assert persisted["neon_provider"] == {
+        "provider_bytes": 975,
+        "observed_at": "2026-06-07T12:01:00+00:00",
+    }
+
+
+def test_redis_increment_survives_later_outage_file_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "999")
+    from core import db_usage
+
+    class RedisFake:
+        def __init__(self):
+            self.values = {}
+            self.fail = False
+
+        def eval(self, _script, numkeys, *args):
+            if self.fail:
+                raise ConnectionError("offline")
+            keys = args[:numkeys]
+            checkpoint = args[numkeys:numkeys + 6]
+            delta = args[numkeys + 6:numkeys + 12]
+            result = []
+            for period_index, key in enumerate(keys):
+                values = self.values.setdefault(key, {})
+                entry = {}
+                for field_index, field in enumerate(("queries", "result_bytes", "requests")):
+                    index = period_index * 3 + field_index
+                    values[field] = (
+                        max(int(values.get(field, 0)), int(checkpoint[index]))
+                        + int(delta[index])
+                    )
+                    entry[field] = values[field]
+                result.append(entry)
+            return result
+
+    now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
+    path = str(tmp_path / "redis-fallback.json")
+    redis = RedisFake()
+    tracker = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=redis)
+    tracker.last_flush = db_usage.time.monotonic()
+
+    tracker.add(queries=2, result_bytes=9)
+    assert not (tmp_path / "redis-fallback.json").exists()
+
+    redis.fail = True
+    tracker.add(queries=3, result_bytes=11)
+
+    persisted = json.loads((tmp_path / "redis-fallback.json").read_text())
+    expected = {"queries": 5, "result_bytes": 20, "requests": 0}
+    assert persisted["daily"]["2026-06-07"] == expected
+    assert persisted["monthly"]["2026-06"] == expected
+
+    redis.fail = False
+    tracker.redis_client = redis
+    assert tracker.current_snapshot()["day"] == expected
+    tracker.flush()
+    recovered = json.loads((tmp_path / "redis-fallback.json").read_text())
+    assert recovered["daily"]["2026-06-07"] == expected
+    assert recovered["monthly"]["2026-06"] == expected
+
+
 def test_concurrent_trackers_keep_daily_and_monthly_totals(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
     from core import db_usage

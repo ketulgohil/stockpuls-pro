@@ -199,6 +199,16 @@ return result
                 shared.setdefault("neon_provider", self.data.get("neon_provider", {}))
                 for period, key in periods:
                     entry = self._entry(shared[period], key)
+                    # Redis updates are reflected in this process immediately,
+                    # but may not be in the file until the next checkpoint.
+                    # Preserve those absolute local totals before applying the
+                    # new fallback delta, otherwise an outage can erase them.
+                    local_entry = self.data.get(period, {}).get(key, {})
+                    for field in self._FIELDS:
+                        entry[field] = max(
+                            int(entry.get(field, 0)),
+                            int(local_entry.get(field, 0)),
+                        )
                     for field, amount in delta.items():
                         entry[field] += int(amount)
                 self.data = shared
@@ -271,7 +281,26 @@ return result
                                      for field in self._FIELDS}
                         shared[section][key] = entry
                 if "neon_provider" in self.data:
-                    shared["neon_provider"] = self.data["neon_provider"]
+                    local_provider = self.data["neon_provider"]
+                    shared_provider = shared.get("neon_provider")
+                    if not isinstance(shared_provider, dict):
+                        shared["neon_provider"] = local_provider
+                    elif not isinstance(local_provider, dict):
+                        pass
+                    else:
+                        local_observed = local_provider.get("observed_at")
+                        shared_observed = shared_provider.get("observed_at")
+                        # A tracker may have been loaded before another process
+                        # refreshed Neon. Never let that stale process replace
+                        # the newer durable provider observation.
+                        if (
+                            shared_observed is None
+                            or (
+                                local_observed is not None
+                                and str(local_observed) > str(shared_observed)
+                            )
+                        ):
+                            shared["neon_provider"] = local_provider
                 self.data = shared
             except Exception:
                 file_lock.__exit__(None, None, None)

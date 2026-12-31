@@ -146,28 +146,41 @@ class OutboxDispatcher:
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 if resp.status in (200, 201, 202):
-                    self.repository.mark_dispatched(event_id)
+                    claim_token = event.get("claim_token")
+                    if claim_token is None:
+                        self.repository.mark_dispatched(event_id)
+                    else:
+                        self.repository.mark_dispatched(event_id, claim_token=claim_token)
                     logger.debug("Successfully dispatched outbox event %s (%s)", event_id, event_name)
                     return True
                 error_msg = f"Inngest returned HTTP {resp.status}"
                 logger.warning(error_msg)
-                self.repository.mark_failed(event_id, error_msg, max_retries=self.max_retries)
+                self._mark_failed(event, error_msg, self.max_retries)
                 return False
         except urllib.error.HTTPError as he:
             if 400 <= he.code < 500 and he.code != 429:
                 err = f"HTTP {he.code}: {he.reason}"
                 logger.error("Non-retryable Inngest HTTP error for %s: %s", event_name, err)
-                self.repository.mark_failed(event_id, err, max_retries=0)
+                self._mark_failed(event, err, 0)
             else:
                 err = f"HTTP {he.code}: {he.reason}"
                 logger.warning("Retryable Inngest HTTP error for %s: %s", event_name, err)
-                self.repository.mark_failed(event_id, err, max_retries=self.max_retries)
+                self._mark_failed(event, err, self.max_retries)
             return False
         except Exception as exc:
             err = f"Network or dispatch error: {exc}"
             logger.warning("Inngest dispatch error for %s: %s", event_name, err)
-            self.repository.mark_failed(event_id, err, max_retries=self.max_retries)
+            self._mark_failed(event, err, self.max_retries)
             return False
+
+    def _mark_failed(self, event: dict, error: str, max_retries: int) -> None:
+        claim_token = event.get("claim_token")
+        if claim_token is None:
+            self.repository.mark_failed(event["id"], error, max_retries=max_retries)
+        else:
+            self.repository.mark_failed(
+                event["id"], error, max_retries=max_retries, claim_token=claim_token,
+            )
 
     def dispatch_pending(self, batch_size: Optional[int] = None) -> int:
         """Poll pending outbox rows and dispatch them."""
@@ -175,7 +188,11 @@ class OutboxDispatcher:
             return 0
 
         limit = batch_size or self.batch_size
-        events = self.repository.fetch_pending(limit=limit)
+        claim = getattr(self.repository, "claim", None)
+        if callable(claim):
+            events = claim(limit=limit)
+        else:
+            events = self.repository.fetch_pending(limit=limit)
         if not events:
             return 0
 

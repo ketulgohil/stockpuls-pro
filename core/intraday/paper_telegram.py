@@ -228,23 +228,26 @@ def _release_rows(repo, rows):
     mark_pending = getattr(repo, "mark_pending", None) or getattr(repo, "release", None)
     for row in rows:
         try:
+            token = row.get("claim_token")
             if mark_pending is not None:
-                mark_pending(row["id"])
+                mark_pending(row["id"], claim_token=token)
             else:
-                repo.mark_failed(row["id"], "released", max_retries=None)
+                repo.mark_failed(row["id"], "released", max_retries=None, claim_token=token)
         except Exception:
             pass
 
 
-def _release_one(repo, row_id, error=None):
+def _release_one(repo, row, error=None):
+    row_id = row["id"] if isinstance(row, dict) else row
+    token = row.get("claim_token") if isinstance(row, dict) else None
     try:
         if error is None:
-            _release_rows(repo, [{"id": row_id}])
+            _release_rows(repo, [{"id": row_id, "claim_token": token}])
         else:
-            repo.mark_failed(row_id, str(error), max_retries=None)
+            repo.mark_failed(row_id, str(error), max_retries=None, claim_token=token)
     except Exception:
         try:
-            repo.mark_failed(row_id, "delivery retry", max_retries=10**9)
+            repo.mark_failed(row_id, "delivery retry", max_retries=10**9, claim_token=token)
         except Exception:
             pass
 
@@ -286,7 +289,7 @@ def _drain_durable_outbox(ledger_path, receipts_path, config, since, credentials
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
         row_scope = payload.get("ledger")
         if row_scope is not None and row_scope != scope:
-            _release_one(repo, row["id"])
+            _release_one(repo, row)
             continue
 
         event_id = payload.get("event_id") or row.get("idempotency_key") or row.get("id")
@@ -294,11 +297,11 @@ def _drain_durable_outbox(ledger_path, receipts_path, config, since, credentials
         try:
             if traded_at is not None and traded_at < since:
                 # Outside current opt-in window: close without notifying.
-                repo.mark_dispatched(row["id"])
+                repo.mark_dispatched(row["id"], claim_token=row.get("claim_token"))
                 continue
             if event_id in sent:
                 # Already confirmed by an earlier delivery/receipt; reconcile status.
-                repo.mark_dispatched(row["id"])
+                repo.mark_dispatched(row["id"], claim_token=row.get("claim_token"))
                 continue
 
             text = payload.get("text") if isinstance(payload.get("text"), str) and payload.get("text") else None
@@ -313,12 +316,12 @@ def _drain_durable_outbox(ledger_path, receipts_path, config, since, credentials
         except telegram.TelegramError as error:
             logger.warning("Paper Telegram delivery pending: %s", error)
             _release_rows(repo, rows[index + 1:])
-            _release_one(repo, row["id"], error=str(error))
+            _release_one(repo, row, error=str(error))
             return delivered_count, telegram.retry_after_delay(error)
         except Exception as error:
             # Keep malformed or transiently failing rows pending without blocking peers.
             logger.warning("Paper durable event deferred: %s", type(error).__name__)
-            _release_one(repo, row["id"], error=type(error).__name__)
+            _release_one(repo, row, error=type(error).__name__)
             continue
 
         sent.add(event_id)
@@ -326,11 +329,11 @@ def _drain_durable_outbox(ledger_path, receipts_path, config, since, credentials
         try:
             _save_document(receipts_path, {"since": since.isoformat(), "sent": sorted(sent)})
         except Exception as exc:
-            _release_one(repo, row["id"], error=type(exc).__name__)
+            _release_one(repo, row, error=type(exc).__name__)
             _release_rows(repo, rows[index + 1:])
             return delivered_count, 30
         try:
-            repo.mark_dispatched(row["id"])
+            repo.mark_dispatched(row["id"], claim_token=row.get("claim_token"))
         except Exception as exc:
             # Receipt already prevents a resend; lease expiry also recovers the row.
             logger.warning("Could not mark durable paper event dispatched (%s)", type(exc).__name__)

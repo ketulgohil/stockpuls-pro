@@ -59,12 +59,12 @@ class _InMemoryOutboxRepo:
             self.fetch_calls += 1
             return [dict(ev) for ev in self.events if ev["id"] not in self.dispatched][:limit]
 
-    def mark_dispatched(self, event_id):
+    def mark_dispatched(self, event_id, claim_token=None):
         with self._lock:
             self.dispatched.append(event_id)
         return True
 
-    def mark_failed(self, event_id, error, max_retries=5):
+    def mark_failed(self, event_id, error, max_retries=5, claim_token=None):
         with self._lock:
             self.failed.append((event_id, error, max_retries))
         return True
@@ -305,12 +305,14 @@ def test_postgres_outbox_supports_mark_alias_and_count(pg_outbox_db):
     assert repo.count_pending() == 1
     assert repo.mark_pending is not None
 
+    claimed = repo.claim(limit=1)
     # Non-dead-lettering failure (max_retries=None) leaves the event PENDING for retry.
-    repo.mark_failed(eid, "temporary outage", max_retries=None)
+    repo.mark_failed(eid, "temporary outage", max_retries=None, claim_token=claimed[0]["claim_token"])
     row = repo.get_event(eid)
     assert row["status"] == "PENDING" and row["retry_count"] == 1
 
-    assert (repo.mark_delivered(eid) if hasattr(repo, "mark_delivered") else repo.mark_dispatched(eid)) is True
+    claimed = repo.claim(limit=1)
+    assert (repo.mark_delivered(eid, claim_token=claimed[0]["claim_token"]) if hasattr(repo, "mark_delivered") else repo.mark_dispatched(eid, claim_token=claimed[0]["claim_token"])) is True
     assert repo.count_pending() == 0
     assert repo.get_event(eid)["status"] == "DISPATCHED"
 

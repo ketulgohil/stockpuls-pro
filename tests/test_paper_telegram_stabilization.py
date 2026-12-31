@@ -38,14 +38,16 @@ class FakeOutbox:
             })
 
     def claim(self, **_kwargs):
-        rows = list(self.entries.values())
+        rows = [{**row, "claim_token": "fake-token"} for row in self.entries.values()]
         self.entries.clear()
         return rows
 
-    def mark_dispatched(self, _event_id):
+    def mark_dispatched(self, _event_id, claim_token=None):
+        assert claim_token == "fake-token"
         return True
 
-    def mark_pending(self, _event_id):
+    def mark_pending(self, _event_id, claim_token=None):
+        assert claim_token in ("fake-token", None)
         return True
 
     def mark_failed(self, *_args, **_kwargs):

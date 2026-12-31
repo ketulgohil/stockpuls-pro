@@ -20,7 +20,7 @@ import time
 from typing import Any, Dict, Iterable, List, Optional
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, cast, func, or_, select, update
 
 from db.models import OutboxEvent
 
@@ -142,15 +142,37 @@ def _publish_workflow_wakeup_after_commit(rows: Iterable[Dict[str, Any]]) -> Non
         logger.warning("Workflow outbox wake-up producer failed; fallback polling remains active (%s)", type(exc).__name__)
 
 
-def _claim_token_matches(row: OutboxEvent, claim_token: Optional[str]) -> bool:
-    if claim_token is None:
-        return True
-    payload = row.payload_json if isinstance(row.payload_json, dict) else {}
-    claim = payload.get(_CLAIM_KEY) if isinstance(payload, dict) else None
-    if not isinstance(claim, dict):
-        return False
-    token = claim.get("token")
-    return isinstance(token, str) and token == str(claim_token)
+def _require_claim_token(claim_token: Optional[str]) -> str:
+    if not isinstance(claim_token, str) or not claim_token.strip():
+        raise ValueError("A non-empty outbox claim_token is required")
+    return claim_token
+
+
+def _claim_payload_token():
+    return OutboxEvent.payload_json[_CLAIM_KEY]["token"].as_string()
+
+
+def _clean_payload_expression(session):
+    if _dialect_name(session) == "postgresql":
+        from sqlalchemy.dialects.postgresql import JSONB
+
+        return cast(OutboxEvent.payload_json, JSONB).op("-")(_CLAIM_KEY)
+    return func.json_remove(OutboxEvent.payload_json, f'$."{_CLAIM_KEY}"')
+
+
+def _claimed_update(session, event_id, claim_token, **values) -> bool:
+    token = _require_claim_token(claim_token)
+    stmt = (
+        update(OutboxEvent)
+        .where(
+            OutboxEvent.id == event_id,
+            OutboxEvent.status == STATUS_CLAIMED,
+            _claim_payload_token() == token,
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    return session.execute(stmt).rowcount == 1
 
 
 class PostgresOutboxRepository:
@@ -417,19 +439,14 @@ class PostgresOutboxRepository:
         session=None,
         claim_token: Optional[str] = None,
     ) -> bool:
-        """Mark an event ``DISPATCHED`` and clear any lease metadata."""
+        """Mark the matching claimed event ``DISPATCHED`` and clear its lease."""
         stamp = _parse_dispatched_at(dispatched_at)
         with self._transaction(session) as s:
-            row = s.get(OutboxEvent, event_id)
-            if row is None:
-                return False
-            if not _claim_token_matches(row, claim_token):
-                return False
-            row.status = STATUS_DISPATCHED
-            row.dispatched_at = stamp
-            row.payload_json = _clean_payload(row.payload_json)
-            s.flush()
-            return True
+            return _claimed_update(
+                s, event_id, claim_token,
+                status=STATUS_DISPATCHED, dispatched_at=stamp,
+                payload_json=_clean_payload_expression(s),
+            )
 
     # Semantic aliases used by notification consumers.
     def mark_delivered(self, event_id: str, *, session=None, claim_token: Optional[str] = None) -> bool:
@@ -454,34 +471,27 @@ class PostgresOutboxRepository:
         release back to ``PENDING`` without dead-lettering (e.g. Telegram 429s).
         """
         with self._transaction(session) as s:
-            row = s.get(OutboxEvent, event_id)
-            if row is None:
-                return False
-            if not _claim_token_matches(row, claim_token):
-                return False
-            retries = int(row.retry_count or 0) + 1
-            row.retry_count = retries
-            row.last_error = str(error or "")[:2000]
-            if max_retries is not None and retries >= int(max_retries):
-                row.status = STATUS_FAILED
-            else:
-                row.status = STATUS_PENDING
-            row.payload_json = _clean_payload(row.payload_json)
-            s.flush()
-            return True
+            retries = OutboxEvent.retry_count + 1
+            dead_letter = max_retries is not None
+            status = case(
+                (retries >= int(max_retries), STATUS_FAILED),
+                else_=STATUS_PENDING,
+            ) if dead_letter else STATUS_PENDING
+            return _claimed_update(
+                s, event_id, claim_token,
+                status=status,
+                retry_count=retries,
+                last_error=str(error or "")[:2000],
+                payload_json=_clean_payload_expression(s),
+            )
 
     def mark_pending(self, event_id: str, *, session=None, claim_token: Optional[str] = None) -> bool:
         """Release a claim back to ``PENDING`` without incrementing ``retry_count``."""
         with self._transaction(session) as s:
-            row = s.get(OutboxEvent, event_id)
-            if row is None:
-                return False
-            if not _claim_token_matches(row, claim_token):
-                return False
-            row.status = STATUS_PENDING
-            row.payload_json = _clean_payload(row.payload_json)
-            s.flush()
-            return True
+            return _claimed_update(
+                s, event_id, claim_token,
+                status=STATUS_PENDING, payload_json=_clean_payload_expression(s),
+            )
 
     release = mark_pending
 
@@ -496,23 +506,19 @@ class PostgresOutboxRepository:
         *,
         error: Optional[str] = None,
         session=None,
+        claim_token: Optional[str] = None,
     ) -> bool:
         """Set an explicit outbox ``status`` and clear any lease claim."""
         normalized = str(status).upper()
         if normalized == STATUS_DISPATCHED:
-            return self.mark_dispatched(event_id, session=session)
+            return self.mark_dispatched(event_id, session=session, claim_token=claim_token)
         if normalized == STATUS_PENDING:
-            return self.mark_pending(event_id, session=session)
+            return self.mark_pending(event_id, session=session, claim_token=claim_token)
         if normalized == STATUS_FAILED:
-            with self._transaction(session) as s:
-                row = s.get(OutboxEvent, event_id)
-                if row is None:
-                    return False
-                row.status = STATUS_FAILED
-                row.last_error = str(error or row.last_error or "")[:2000]
-                row.payload_json = _clean_payload(row.payload_json)
-                s.flush()
-                return True
+            return self.mark_failed(
+                event_id, str(error or ""), max_retries=1,
+                session=session, claim_token=claim_token,
+            )
         raise ValueError(f"Unsupported outbox status: {status}")
 
     def count_pending(

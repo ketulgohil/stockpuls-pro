@@ -150,7 +150,7 @@ def test_outbox_claim_only_claims_requested_limit_and_supports_leases(outbox_db)
     # Other topics are untouched and not claimed.
     assert repo.count_pending(event_name="other.topic") == 1
 
-    assert repo.mark_dispatched(claimed[0]["id"]) is True
+    assert repo.mark_dispatched(claimed[0]["id"], claim_token=claimed[0]["claim_token"]) is True
     assert _status_of(outbox_db.sync_factory, claimed[0]["id"]) == "DISPATCHED"
 
     # Expired lease from a crashed worker is reclaimable (restart recovery).
@@ -160,10 +160,11 @@ def test_outbox_claim_only_claims_requested_limit_and_supports_leases(outbox_db)
     assert [row["id"] for row in reclaimed] == [lease_claim[0]["id"]]
 
     # Retry / dead-letter semantics mirror the legacy repository.
-    repo.mark_failed(reclaimed[0]["id"], "boom", max_retries=2)
+    repo.mark_failed(reclaimed[0]["id"], "boom", max_retries=2, claim_token=reclaimed[0]["claim_token"])
     row = repo.get_event(reclaimed[0]["id"])
     assert row["status"] == "PENDING" and row["retry_count"] == 1
-    repo.mark_failed(reclaimed[0]["id"], "boom again", max_retries=2)
+    reclaimed = repo.claim(limit=1, event_name="workflow.test")
+    repo.mark_failed(reclaimed[0]["id"], "boom again", max_retries=2, claim_token=reclaimed[0]["claim_token"])
     row = repo.get_event(reclaimed[0]["id"])
     assert row["status"] == "FAILED" and row["retry_count"] == 2
 

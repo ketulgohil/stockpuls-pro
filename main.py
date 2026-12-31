@@ -62,7 +62,10 @@ from starlette.requests import Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import event
 from core.cache import metrics_snapshot, record_db_query, record_db_result_bytes
-from core.db_usage import end_request, flush_usage, provider_snapshot, request_metrics_snapshot, start_request, usage_snapshot
+from core.db_usage import (
+    conservation_policy, end_request, flush_usage, provider_snapshot,
+    request_metrics_snapshot, start_request, usage_snapshot,
+)
 from db.database import async_engine, sync_engine
 from db.models import AppStateRecord
 
@@ -186,6 +189,7 @@ async def metrics():
     request_db = request_metrics_snapshot()
     usage = usage_snapshot()
     provider = provider_snapshot()
+    policy = conservation_policy()
     lines.extend([
         "# TYPE http_request_db_queries_sum counter",
         f"http_request_db_queries_sum {request_db['queries_sum']}",
@@ -211,6 +215,11 @@ async def metrics():
         f"db_usage_month_result_bytes {usage['month'].get('result_bytes', 0)}",
         "# TYPE db_usage_month_requests gauge",
         f"db_usage_month_requests {usage['month'].get('requests', 0)}",
+        '# TYPE db_conservation_level gauge',
+        *(f'db_conservation_level{{level="{name}"}} {1 if policy["level"] == name else 0}'
+          for name in ("normal", "warning", "conservation", "aggressive", "suspend_optional")),
+        "# TYPE db_usage_ratio gauge",
+        f"db_usage_ratio {policy['ratio']:.6f}",
     ])
     if provider is not None:
         if provider.get("provider_bytes") is not None:

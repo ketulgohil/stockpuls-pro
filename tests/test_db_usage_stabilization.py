@@ -136,6 +136,8 @@ async def test_metrics_endpoint_exposes_request_and_durable_usage(tmp_path, monk
     assert response.status_code == 200
     assert "http_request_db_queries_sum" in response.text
     assert "db_usage_day_queries" in response.text
+    assert "db_conservation_level{level=" in response.text
+    assert "db_usage_ratio" in response.text
     from starlette.requests import Request
     from starlette.responses import Response
     from core.cache import record_db_query
@@ -189,3 +191,96 @@ def test_sync_fastapi_route_records_request_usage_in_threadpool(tmp_path, monkey
     after = request_metrics_snapshot()
     assert response.json()["usage"] == {"queries": 1, "result_bytes": 0}
     assert after["requests"] == before["requests"] + 1
+
+
+@pytest.mark.parametrize(
+    ("ratio", "level"),
+    [(0.59, "normal"), (0.60, "warning"), (0.80, "conservation"),
+     (0.90, "aggressive"), (0.95, "suspend_optional")],
+)
+def test_conservation_policy_thresholds_and_warning_once_per_level_day(
+    tmp_path, monkeypatch, caplog, ratio, level
+):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    monkeypatch.delenv("NEON_API_KEY", raising=False)
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    db_usage.record_query(int(ratio * 1000))
+    policy = db_usage.conservation_policy()
+    assert policy["level"] == level
+    assert policy["ratio"] == pytest.approx(ratio)
+    if ratio >= 0.60:
+        db_usage.conservation_policy()
+        warnings = [record for record in caplog.records
+                    if "Database usage conservation threshold" in record.message]
+        assert len(warnings) == 1
+
+
+def test_daily_quota_uses_conservative_max_ratio(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("DB_DAILY_RESULT_BYTES_QUOTA", "100")
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "10000")
+    monkeypatch.delenv("NEON_API_KEY", raising=False)
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    db_usage.record_query(800)
+    policy = db_usage.conservation_policy()
+    assert policy["ratio"] == pytest.approx(8.0)
+    assert policy["level"] == "suspend_optional"
+
+
+def test_conservation_policy_prefers_fresh_provider_transfer_usage(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    monkeypatch.delenv("NEON_API_KEY", raising=False)
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    db_usage.record_query(950)
+    with db_usage._neon_monitor.lock:
+        db_usage._neon_monitor.cached = 100
+        db_usage._neon_monitor.cached_at = db_usage.time.monotonic()
+    assert db_usage.conservation_policy() == {"level": "normal", "ratio": 0.1}
+
+
+def test_automatic_cache_conservation_and_namespace_clamp(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    monkeypatch.delenv("NEON_API_KEY", raising=False)
+    monkeypatch.delenv("CACHE_CONSERVATION_MODE", raising=False)
+    from core import db_usage
+    from core.cache import Cache
+
+    db_usage.reset_for_tests()
+    cache = Cache(ttl_seconds=100, namespace="indicator", max_ttl_seconds=500)
+    db_usage.record_query(800)
+    assert cache._effective_ttl() == 400
+    db_usage.record_query(100)
+    assert cache._effective_ttl() == 500
+    monkeypatch.setenv("CACHE_CONSERVATION_MODE", "true")
+    assert cache._effective_ttl() == 400
+
+
+def test_optional_background_policy_reduces_and_suspends_then_recovers(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    monkeypatch.delenv("NEON_API_KEY", raising=False)
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    assert db_usage.optional_background_interval(10) == 10
+    db_usage.record_query(900)
+    assert db_usage.optional_background_interval(10) >= 80
+    assert db_usage.should_run_optional_background()
+    db_usage.record_query(50)
+    assert not db_usage.should_run_optional_background()
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "recovered-usage.json"))
+    db_usage.reset_for_tests()
+    assert db_usage.should_run_optional_background()

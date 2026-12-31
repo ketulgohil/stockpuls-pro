@@ -666,7 +666,10 @@ async def alert_monitor_loop(interval_seconds: int = 15):
     import asyncio
     while True:
         try:
-            await asyncio.to_thread(check_alerts, True)
+            from core.db_usage import should_run_optional_background
+            if should_run_optional_background():
+                await asyncio.to_thread(check_alerts, True)
         except Exception:
             logger.exception("Alert monitor check failed")
-        await asyncio.sleep(interval_seconds)
+        from core.db_usage import optional_background_interval
+        await asyncio.sleep(optional_background_interval(interval_seconds))

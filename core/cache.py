@@ -47,10 +47,16 @@ def _get_result_bytes_warning_threshold() -> int:
 
 
 def _conservation_mode_enabled() -> bool:
-    return os.getenv("CACHE_CONSERVATION_MODE", "false").strip().lower() in {"1", "true", "yes", "on"}
+    if os.getenv("CACHE_CONSERVATION_MODE", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    from core.db_usage import conservation_policy
+    return conservation_policy()["level"] in {"conservation", "aggressive", "suspend_optional"}
 
 
 def _conservation_ttl_multiplier() -> float:
+    if os.getenv("CACHE_CONSERVATION_MODE", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        from core.db_usage import conservation_ttl_multiplier
+        return conservation_ttl_multiplier()
     try:
         value = float(os.getenv("CACHE_CONSERVATION_TTL_MULTIPLIER", "4"))
         return value if 1.0 <= value <= 100.0 else 4.0

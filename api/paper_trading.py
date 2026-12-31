@@ -1194,10 +1194,13 @@ async def paper_discovery_loop():
     logger = logging.getLogger(__name__)
     while True:
         try:
-            await asyncio.to_thread(trial_desk.run_discovery, datetime.now(IST))
+            from core.db_usage import should_run_optional_background
+            if should_run_optional_background():
+                await asyncio.to_thread(trial_desk.run_discovery, datetime.now(IST))
         except Exception:
             logger.exception("Daily setup discovery failed")
-        await asyncio.sleep(60)
+        from core.db_usage import optional_background_interval
+        await asyncio.sleep(optional_background_interval(60))
 
 
 async def paper_trial_loop():

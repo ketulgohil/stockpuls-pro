@@ -358,6 +358,10 @@ async def daily_portfolio_recommendation_loop() -> None:
     global _last_eval_monotonic
     while True:
         try:
+            from core.db_usage import optional_background_interval, should_run_optional_background
+            if not should_run_optional_background():
+                await asyncio.sleep(optional_background_interval(60))
+                continue
             now = datetime.now(IST)
             store = get_store()
             trade_date = now.date().isoformat()
@@ -385,4 +389,5 @@ async def daily_portfolio_recommendation_loop() -> None:
             await asyncio.sleep(min(_seconds_until_next_scan(now), 300))
         except Exception:
             logger.exception("Recommendation scheduler loop error")
-            await asyncio.sleep(60)
+            from core.db_usage import optional_background_interval
+            await asyncio.sleep(optional_background_interval(60))

@@ -195,6 +195,11 @@ def reset_for_tests():
     with _request_metrics_lock:
         for key in _request_metrics:
             _request_metrics[key] = 0
+    with _policy_warning_lock:
+        _policy_warning_days.clear()
+    with _neon_monitor.lock:
+        _neon_monitor.cached = None
+        _neon_monitor.cached_at = 0.0
 
 
 def set_usage_clock_for_tests(value: datetime | None):
@@ -307,3 +312,106 @@ _neon_monitor = NeonQuotaMonitor()
 
 def provider_snapshot():
     return _neon_monitor.snapshot()
+
+
+_policy_warning_days: set[tuple[str, str]] = set()
+_policy_warning_lock = threading.Lock()
+_POLICY_LEVELS = (
+    (0.95, "suspend_optional"),
+    (0.90, "aggressive"),
+    (0.80, "conservation"),
+    (0.60, "warning"),
+)
+
+
+def conservation_policy() -> dict[str, Any]:
+    """Return the most conservative configured daily/monthly usage level."""
+    usage = usage_snapshot()
+    ratios: list[float] = []
+    monthly_quota_raw = os.getenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES")
+    daily_quota_raw = os.getenv("DB_DAILY_RESULT_BYTES_QUOTA")
+    # Policy checks run on request/cache paths, so never initiate a synchronous
+    # provider HTTP request here. Use a fresh provider reading when one exists;
+    # otherwise local usage remains the conservative available estimate.
+    try:
+        provider_ttl = max(0.0, float(os.getenv("NEON_QUOTA_REFRESH_SECONDS", "900")))
+    except ValueError:
+        provider_ttl = 900.0
+    with _neon_monitor.lock:
+        provider_bytes = (
+            _neon_monitor.cached
+            if _neon_monitor.cached is not None
+            and time.monotonic() - _neon_monitor.cached_at < provider_ttl
+            else None
+        )
+
+    try:
+        monthly_quota = int(monthly_quota_raw) if monthly_quota_raw else 0
+    except (TypeError, ValueError):
+        monthly_quota = 0
+    if monthly_quota > 0:
+        monthly_used = usage["month"].get("result_bytes", 0)
+        if provider_bytes is not None:
+            monthly_used = provider_bytes
+        ratios.append(max(0.0, monthly_used / monthly_quota))
+
+    try:
+        daily_quota = int(daily_quota_raw) if daily_quota_raw else 0
+    except (TypeError, ValueError):
+        daily_quota = 0
+    if daily_quota > 0:
+        ratios.append(max(0.0, usage["day"].get("result_bytes", 0) / daily_quota))
+
+    ratio = max(ratios, default=0.0)
+    level = "normal"
+    threshold = None
+    for candidate_threshold, candidate_level in _POLICY_LEVELS:
+        if ratio >= candidate_threshold:
+            level, threshold = candidate_level, candidate_threshold
+            break
+    if threshold is not None:
+        day, _ = _get_tracker()._period()
+        key = (day, level)
+        with _policy_warning_lock:
+            if key not in _policy_warning_days:
+                _policy_warning_days.add(key)
+                logger.warning(
+                    "Database usage conservation threshold reached: level=%s ratio=%.3f threshold=%.2f",
+                    level, ratio, threshold,
+                )
+    return {"level": level, "ratio": ratio}
+
+
+def conservation_ttl_multiplier() -> float:
+    """Multiplier for automatically extended cache entries."""
+    level = conservation_policy()["level"]
+    default = 8.0 if level in {"aggressive", "suspend_optional"} else 4.0
+    name = "CACHE_AGGRESSIVE_TTL_MULTIPLIER" if default == 8.0 else "CACHE_CONSERVATION_TTL_MULTIPLIER"
+    try:
+        value = float(os.getenv(name, str(default)))
+        return value if 1.0 <= value <= 100.0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def should_run_optional_background() -> bool:
+    """Whether optional background database work is currently permitted."""
+    return conservation_policy()["level"] != "suspend_optional"
+
+
+def optional_background_interval(base_seconds: float) -> float:
+    """Lengthen optional loop polling under aggressive usage; suspend at 95%."""
+    policy = conservation_policy()
+    if policy["level"] == "suspend_optional":
+        try:
+            return max(float(base_seconds), float(os.getenv("DB_OPTIONAL_SUSPEND_INTERVAL_SECONDS", "300")))
+        except (TypeError, ValueError):
+            return max(float(base_seconds), 300.0)
+    if policy["level"] == "aggressive":
+        try:
+            factor = float(os.getenv("DB_OPTIONAL_AGGRESSIVE_INTERVAL_MULTIPLIER", "8"))
+            factor = factor if factor >= 1 else 8.0
+        except (TypeError, ValueError):
+            factor = 8.0
+        return float(base_seconds) * factor
+    return float(base_seconds)

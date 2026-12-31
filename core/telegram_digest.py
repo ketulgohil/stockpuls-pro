@@ -194,9 +194,12 @@ async def telegram_digest_loop() -> None:
     logger.info("Starting StockPulse Telegram digest loop")
     while True:
         try:
-            await asyncio.to_thread(run_digest_tick)
+            from core.db_usage import should_run_optional_background
+            if should_run_optional_background():
+                await asyncio.to_thread(run_digest_tick)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Telegram digest loop error")
-        await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+        from core.db_usage import optional_background_interval
+        await asyncio.sleep(optional_background_interval(CHECK_INTERVAL_SECONDS))

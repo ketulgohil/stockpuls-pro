@@ -542,7 +542,7 @@ async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
     async def execute(**order):
         payload = {
             **order,
-            "idempotency_key": order.get("idempotency_key") or f"auto-trade:{uuid.uuid4().hex}",
+            "idempotency_key": order["idempotency_key"],
         }
         await execute_paper_order(PaperOrderRequest(**payload), auth)
 

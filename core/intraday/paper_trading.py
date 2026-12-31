@@ -1,5 +1,6 @@
 import os
 import json
+import hashlib
 import math
 import uuid
 import logging
@@ -30,6 +31,18 @@ DEFAULT_AUTO_TRADE_CONFIG = {
 }
 
 logger = logging.getLogger("paper_trading")
+
+
+def auto_trade_idempotency_key(scan_id: str, symbol: str, side: str, signal: dict) -> str:
+    """Build a stable key for one automated order within a scan."""
+    identity = {
+        "scan_id": str(scan_id),
+        "symbol": str(symbol).strip().upper().removesuffix(".NS").removesuffix(".BO"),
+        "side": str(side).strip().upper(),
+        "signal": signal,
+    }
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str)
+    return f"auto-trade:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
 
 
 def paper_money(value) -> Decimal:
@@ -692,7 +705,7 @@ class PaperTradingDesk:
             ],
         }
 
-    async def auto_trade_scan(self, engine, execute=None) -> List[Dict]:
+    async def auto_trade_scan(self, engine, execute=None, scan_id=None) -> List[Dict]:
         """Scan signals and auto-execute paper trades based on config."""
         executed = []
         if not self.auto_trade_enabled:
@@ -702,6 +715,13 @@ class PaperTradingDesk:
 
         config = self.auto_trade_config
         quotes = engine.get_latest_quotes()
+        if scan_id is None:
+            engine_time = getattr(engine, "now", None)
+            if engine_time is not None:
+                scan_id = engine_time.isoformat() if hasattr(engine_time, "isoformat") else str(engine_time)
+            else:
+                metadata = engine.metadata() if callable(getattr(engine, "metadata", None)) else {}
+                scan_id = metadata.get("session_date") or datetime.now(timezone.utc).date().isoformat()
 
         # Check current open positions count
         open_positions = [p for p in self.positions if p["status"] == "OPEN"]
@@ -718,7 +738,9 @@ class PaperTradingDesk:
                 if len([p for p in self.positions if p["status"] == "OPEN"]) >= config["max_positions"]:
                     break
                 if b.get("direction") == "UP" or b.get("status") == "BULLISH_ORB_BREAKOUT":
-                    result = await self._execute_auto_buy(b["symbol"], b, config, quotes, engine, execute)
+                    result = await self._execute_auto_buy(
+                        b["symbol"], b, config, quotes, engine, execute, scan_id=scan_id,
+                    )
                     if result:
                         executed.append(result)
 
@@ -730,13 +752,17 @@ class PaperTradingDesk:
                 if len([p for p in self.positions if p["status"] == "OPEN"]) >= config["max_positions"]:
                     break
                 if s["confluence_score"] >= config["min_confluence_score"]:
-                    result = await self._execute_auto_buy(s["symbol"], s, config, quotes, engine, execute)
+                    result = await self._execute_auto_buy(
+                        s["symbol"], s, config, quotes, engine, execute, scan_id=scan_id,
+                    )
                     if result:
                         executed.append(result)
 
         return executed
 
-    async def _execute_auto_buy(self, symbol, signal, config, quotes, engine=None, execute=None) -> Optional[Dict]:
+    async def _execute_auto_buy(
+        self, symbol, signal, config, quotes, engine=None, execute=None, *, scan_id=None,
+    ) -> Optional[Dict]:
         try:
             if engine is not None:
                 quote = self._validated_engine_quote(symbol, engine)
@@ -778,6 +804,9 @@ class PaperTradingDesk:
             if execute is None:
                 self.execute_buy(**request, engine=engine)
             else:
+                request["idempotency_key"] = auto_trade_idempotency_key(
+                    scan_id or datetime.now(timezone.utc).date().isoformat(), symbol, "BUY", signal,
+                )
                 await execute(**request)
             return {"symbol": symbol, "qty": qty, "sl": sl, "target": target, "entry": ltp}
         except ValueError as e:

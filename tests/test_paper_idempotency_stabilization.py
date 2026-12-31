@@ -59,7 +59,10 @@ async def test_auto_trade_scan_supplies_required_idempotency_key(monkeypatch):
         return {"auto_trade_enabled": True, "auto_trade_config": {}}
 
     async def scan(_engine, execute):
-        await execute(symbol="TEST", quantity=1, stop_loss=90, target=110)
+        await execute(
+            symbol="TEST", quantity=1, stop_loss=90, target=110,
+            idempotency_key="auto-trade:test-scan-order",
+        )
         return 1
 
     async def execute_order(request, auth):
@@ -216,3 +219,84 @@ def test_concurrent_trial_orders_with_same_key_cannot_duplicate(trial, monkeypat
     assert {result["position"]["id"] for result in results} == {results[0]["position"]["id"]}
     assert trial.cash == trial.initial_capital - 200
     assert len(trial.positions) == 1
+
+
+def test_auto_trade_key_is_stable_and_scoped_to_scan_and_order():
+    from core.intraday.paper_trading import auto_trade_idempotency_key
+
+    signal = {"type": "ORB", "direction": "UP", "stop_loss": 98, "target": 104}
+    key = auto_trade_idempotency_key("2026-12-31T09:20:00+00:00", "TCS", "BUY", signal)
+
+    assert key == auto_trade_idempotency_key(
+        "2026-12-31T09:20:00+00:00", "tcs", "buy", dict(signal),
+    )
+    assert key != auto_trade_idempotency_key(
+        "2026-12-31T09:25:00+00:00", "TCS", "BUY", signal,
+    )
+    assert key != auto_trade_idempotency_key(
+        "2026-12-31T09:20:00+00:00", "INFY", "BUY", signal,
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_buy_passes_same_key_across_desk_instances(tmp_path):
+    from core.intraday.paper_trading import PaperTradingDesk
+
+    signal = {"type": "ORB", "direction": "UP", "stop_loss": 98, "target": 104}
+    keys = []
+
+    async def execute(**order):
+        keys.append(order["idempotency_key"])
+
+    for _ in range(2):
+        desk = PaperTradingDesk(initial_capital=1000, storage_file=str(tmp_path / "desk.json"))
+        desk.cash = 1000
+        await desk._execute_auto_buy(
+            "TCS", signal, {"position_size_pct": 0.15},
+            {"TCS": {"last_price": 100}}, execute=execute,
+            scan_id="2026-12-31T09:20:00+00:00",
+        )
+
+    assert len(keys) == 2
+    assert keys[0] == keys[1]
+
+
+@pytest.mark.asyncio
+async def test_scan_endpoint_replay_creates_one_paper_position(manual_desk, monkeypatch):
+    from api import paper_trading as paper_api
+
+    api, desk, _ = manual_desk
+    submitted_keys = []
+    responses = []
+    execute_paper_order = paper_api.execute_paper_order
+
+    async def load_account(for_execution=False):
+        return {"auto_trade_enabled": True, "auto_trade_config": {}}
+
+    async def record_order(request, auth=True):
+        submitted_keys.append(request.idempotency_key)
+        response = await execute_paper_order(request, auth)
+        responses.append(response)
+        return response
+
+    async def two_attempts(engine, execute):
+        order = {
+            "symbol": "TCS", "quantity": 2, "stop_loss": 90, "target": 120,
+            "notes": "AUTO: ORB score=N/A", "entry_price": 100,
+            "idempotency_key": "auto-trade:stable-scan-order",
+        }
+        await execute(**order)
+        await execute(**order)
+        return []
+
+    monkeypatch.setattr(paper_api.repo, "load_manual_account", load_account)
+    monkeypatch.setattr(paper_api.paper_desk, "project_account", lambda _account: None)
+    monkeypatch.setattr(paper_api.paper_desk, "auto_trade_scan", two_attempts)
+    monkeypatch.setattr(paper_api, "execute_paper_order", record_order)
+
+    await paper_api.auto_trade_scan_now(auth=True)
+
+    assert submitted_keys == ["auto-trade:stable-scan-order"] * 2
+    assert [response["duplicate"] for response in responses] == [False, True]
+    assert len(desk.positions) == 1
+    assert len(await api.paper_repo.get_orders()) == 1

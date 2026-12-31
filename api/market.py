@@ -98,10 +98,10 @@ def _market_overview_cached():
 
 @router.get("")
 def market_overview():
-    # In conservation mode, skip cache for fresher data (non-authoritative, so safe)
+    # In conservation mode, USE cache for fewer reads (non-authoritative, safe to cache)
     if _CONSERVATION_MODE:
-        return _market_overview_cached.__wrapped__()  # type: ignore[attr-defined]
-    return _market_overview_cached()
+        return _market_overview_cached()
+    return _market_overview_cached.__wrapped__()  # type: ignore[attr-defined]
 
 
 @router.options("")
@@ -140,8 +140,8 @@ def _top_movers_cached(limit: int):
 def top_movers(limit: int = Query(10, ge=1, le=50)):
     """Combined endpoint for top gainers and losers - single quote fetch."""
     if _CONSERVATION_MODE:
-        return _top_movers_cached.__wrapped__(limit)  # type: ignore[attr-defined]
-    return _top_movers_cached(limit)
+        return _top_movers_cached(limit)
+    return _top_movers_cached.__wrapped__(limit)  # type: ignore[attr-defined]
 
 
 @router.get("/top-gainers")
@@ -219,8 +219,8 @@ def _market_pulse_cached():
 @router.get("/pulse")
 def market_pulse():
     if _CONSERVATION_MODE:
-        return _market_pulse_cached.__wrapped__()  # type: ignore[attr-defined]
-    return _market_pulse_cached()
+        return _market_pulse_cached()
+    return _market_pulse_cached.__wrapped__()  # type: ignore[attr-defined]
 
 
 @cached(_breadth_cache)
@@ -261,5 +261,5 @@ def _market_breadth_cached():
 @router.get("/breadth")
 def market_breadth():
     if _CONSERVATION_MODE:
-        return _market_breadth_cached.__wrapped__()  # type: ignore[attr-defined]
-    return _market_breadth_cached()
+        return _market_breadth_cached()
+    return _market_breadth_cached.__wrapped__()  # type: ignore[attr-defined]

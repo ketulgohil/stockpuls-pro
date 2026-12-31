@@ -290,8 +290,8 @@ def _alert_clock_cached():
 @router.get("/clock")
 def alert_clock():
     if _CONSERVATION_MODE:
-        return _alert_clock_cached.__wrapped__()  # type: ignore[attr-defined]
-    return _alert_clock_cached()
+        return _alert_clock_cached()
+    return _alert_clock_cached.__wrapped__()  # type: ignore[attr-defined]
 
 
 @router.post("/quote/{symbol}")
@@ -409,8 +409,8 @@ def _list_alert_rules_cached():
 def list_alert_rules(auth: bool = Depends(verify_api_key)):
     """List all alert rules."""
     if _CONSERVATION_MODE:
-        return _list_alert_rules_cached.__wrapped__()  # type: ignore[attr-defined]
-    return _list_alert_rules_cached()
+        return _list_alert_rules_cached()
+    return _list_alert_rules_cached.__wrapped__()  # type: ignore[attr-defined]
 
 
 @router.get("/rules/audit")

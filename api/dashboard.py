@@ -151,8 +151,8 @@ def dashboard_macro():
     """Market overview with indices, breadth, and session status."""
     try:
         if _CONSERVATION_MODE:
-            return _dashboard_macro_cached.__wrapped__()  # type: ignore[attr-defined]
-        return _dashboard_macro_cached()
+            return _dashboard_macro_cached()
+        return _dashboard_macro_cached.__wrapped__()  # type: ignore[attr-defined]
     except StockPulseError:
         raise
     except Exception as e:
@@ -178,8 +178,8 @@ def dashboard_signals():
     """Confluence signals for all watchlist symbols."""
     try:
         if _CONSERVATION_MODE:
-            return _dashboard_signals_cached.__wrapped__()  # type: ignore[attr-defined]
-        return _dashboard_signals_cached()
+            return _dashboard_signals_cached()
+        return _dashboard_signals_cached.__wrapped__()  # type: ignore[attr-defined]
     except StockPulseError:
         raise
     except Exception as e:
@@ -209,8 +209,8 @@ def dashboard_stock(symbol: str):
     """Deep-dive stock detail with technicals, fundamentals, and candles."""
     try:
         if _CONSERVATION_MODE:
-            return _dashboard_stock_cached.__wrapped__(symbol)  # type: ignore[attr-defined]
-        return _dashboard_stock_cached(symbol)
+            return _dashboard_stock_cached(symbol)
+        return _dashboard_stock_cached.__wrapped__(symbol)  # type: ignore[attr-defined]
     except StockPulseError:
         raise
     except Exception as e:

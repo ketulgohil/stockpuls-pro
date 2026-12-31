@@ -33,6 +33,18 @@ cache_metrics = {"hits": 0, "misses": 0, "fallbacks": 0, "redis_errors": 0, "red
 db_metrics = {"queries": 0, "result_bytes": 0}
 _metrics_lock = threading.Lock()
 
+# Warning thresholds (configurable via env vars, read dynamically)
+_warning_logged_queries = set()
+_warning_logged_bytes = set()
+
+
+def _get_query_warning_threshold() -> int:
+    return int(os.getenv("CACHE_QUERY_WARNING_THRESHOLD", "50"))
+
+
+def _get_result_bytes_warning_threshold() -> int:
+    return int(os.getenv("CACHE_RESULT_BYTES_WARNING_THRESHOLD", "524288"))  # 512KB
+
 
 def _record_cache_metric(name: str) -> None:
     with _metrics_lock:
@@ -41,17 +53,67 @@ def _record_cache_metric(name: str) -> None:
             cache_metrics["hits"] += 1
 
 
+def _check_query_warning(operation: str) -> None:
+    """Log warning if query count exceeds threshold for this operation."""
+    query_count = db_metrics["queries"]
+    if query_count >= _QUERY_WARNING_THRESHOLD and operation not in _warning_logged_queries:
+        _warning_logged_queries.add(operation)
+        logger.warning(
+            "Query count threshold exceeded: operation=%s queries=%d threshold=%d",
+            operation, query_count, _QUERY_WARNING_THRESHOLD
+        )
+
+
+def _check_result_bytes_warning(operation: str, result_bytes: int) -> None:
+    """Log warning if result bytes exceed threshold for this operation."""
+    total_bytes = db_metrics["result_bytes"]
+    if total_bytes >= _RESULT_BYTES_WARNING_THRESHOLD and operation not in _warning_logged_bytes:
+        _warning_logged_bytes.add(operation)
+        logger.warning(
+            "Result bytes threshold exceeded: operation=%s total_bytes=%d threshold=%d",
+            operation, total_bytes, _RESULT_BYTES_WARNING_THRESHOLD
+        )
+
+
 def record_db_query(_operation: str, result_bytes: int = 0) -> None:
     """Count a query not already observed by an engine listener."""
     with _metrics_lock:
         db_metrics["queries"] += 1
         db_metrics["result_bytes"] += max(0, result_bytes)
+        query_count = db_metrics["queries"]
+        total_bytes = db_metrics["result_bytes"]
+    
+    # Log warnings outside the lock
+    query_threshold = _get_query_warning_threshold()
+    bytes_threshold = _get_result_bytes_warning_threshold()
+    
+    if query_count >= query_threshold and _operation not in _warning_logged_queries:
+        _warning_logged_queries.add(_operation)
+        logger.warning(
+            "Query count threshold exceeded: operation=%s queries=%d threshold=%d",
+            _operation, query_count, query_threshold
+        )
+    if total_bytes >= bytes_threshold and _operation not in _warning_logged_bytes:
+        _warning_logged_bytes.add(_operation)
+        logger.warning(
+            "Result bytes threshold exceeded: operation=%s total_bytes=%d threshold=%d",
+            _operation, total_bytes, bytes_threshold
+        )
 
 
-def record_db_result_bytes(result_bytes: int) -> None:
+def record_db_result_bytes(result_bytes: int, operation: str = "unknown") -> None:
     """Report an estimate for a materialized result without recounting its query."""
     with _metrics_lock:
         db_metrics["result_bytes"] += max(0, result_bytes)
+        total_bytes = db_metrics["result_bytes"]
+    
+    bytes_threshold = _get_result_bytes_warning_threshold()
+    if total_bytes >= bytes_threshold and operation not in _warning_logged_bytes:
+        _warning_logged_bytes.add(operation)
+        logger.warning(
+            "Result bytes threshold exceeded: operation=%s total_bytes=%d threshold=%d",
+            operation, total_bytes, bytes_threshold
+        )
 
 
 def metrics_snapshot() -> tuple[dict[str, int], dict[str, int]]:

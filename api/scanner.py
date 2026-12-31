@@ -131,8 +131,8 @@ def scanner_universe(full: bool = False, auth: bool = Depends(verify_api_key)):
     NSE equity instrument Upstox provides (slower scans, use with care).
     """
     if _CONSERVATION_MODE:
-        return _scanner_universe_cached.__wrapped__(full)  # type: ignore[attr-defined]
-    return _scanner_universe_cached(full)
+        return _scanner_universe_cached(full)
+    return _scanner_universe_cached.__wrapped__(full)  # type: ignore[attr-defined]
 
 
 def _daily_scan_key(req: DailyScanRequest) -> str:
@@ -231,8 +231,8 @@ def scanner_daily(req: DailyScanRequest, auth: bool = Depends(verify_api_key)):
     """Pre-market daily setups scan across Nifty 50 (daily closes)."""
     try:
         if _CONSERVATION_MODE:
-            return _scanner_daily_cached.__wrapped__(req)  # type: ignore[attr-defined]
-        return _scanner_daily_cached(req)
+            return _scanner_daily_cached(req)
+        return _scanner_daily_cached.__wrapped__(req)  # type: ignore[attr-defined]
     except ScannerError as se:
         raise HTTPException(status_code=400, detail=str(se))
 
@@ -416,7 +416,7 @@ def scanner_orb(req: OrbScanRequest, auth: bool = Depends(verify_api_key)):
     """Intraday opening-range breakout (ORB) scan across Nifty 50."""
     try:
         if _CONSERVATION_MODE:
-            return _scanner_orb_cached.__wrapped__(req)  # type: ignore[attr-defined]
-        return _scanner_orb_cached(req)
+            return _scanner_orb_cached(req)
+        return _scanner_orb_cached.__wrapped__(req)  # type: ignore[attr-defined]
     except ScannerError as se:
         raise HTTPException(status_code=400, detail=str(se))

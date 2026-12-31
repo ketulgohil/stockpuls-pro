@@ -74,5 +74,5 @@ def _run_backtest_cached(request: BacktestRequest):
 @router.post("")
 def run_backtest(request: BacktestRequest):
     if _CONSERVATION_MODE:
-        return _run_backtest_cached.__wrapped__(request)  # type: ignore[attr-defined]
-    return _run_backtest_cached(request)
+        return _run_backtest_cached(request)
+    return _run_backtest_cached.__wrapped__(request)  # type: ignore[attr-defined]

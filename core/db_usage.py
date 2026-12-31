@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
@@ -130,7 +130,7 @@ return result
         self.last_flush = 0.0
         self._dirty_periods: set[tuple[str, str]] = set()
         self._pending_local: dict[tuple[str, str], dict[str, int]] = {}
-        self._pending_baselines: dict[tuple[str, str], dict[str, int]] = {}
+        self._inflight: list[tuple[str, tuple[tuple[str, str], ...], dict[str, int]]] = []
         self.data: dict[str, Any] = {"daily": {}, "monthly": {}}
         try:
             self.data = json.loads(self.path.read_text())
@@ -141,6 +141,7 @@ return result
             self.data.setdefault("monthly", {})
         except (OSError, ValueError, TypeError):
             pass
+        self._visible_data = json.loads(json.dumps(self.data))
 
     @contextmanager
     def _file_lock(self):
@@ -204,6 +205,63 @@ return result
         for (period, key), entry in zip(periods, totals):
             self.data[period][key] = {field: int(entry[field]) for field in self._FIELDS}
 
+    def _replay_file_operations(self, client, *, file_locked=False):
+        """Replay file-only deltas before applying any absolute checkpoint to Redis."""
+        with (nullcontext() if file_locked else self._file_lock()):
+            try:
+                shared = json.loads(self.path.read_text())
+            except (OSError, ValueError, TypeError):
+                return
+            operations = shared.get("_usage_operations", {})
+            for operation in operations.values():
+                if not isinstance(operation, dict) or not {"periods", "delta"} <= operation.keys():
+                    raise ValueError("Legacy usage operation has no replayable delta")
+            baseline = {
+                period: {
+                    key: {field: int(entry.get(field, 0)) for field in self._FIELDS}
+                    for key, entry in shared.get(period, {}).items()
+                }
+                for period in ("daily", "monthly")
+            }
+            for operation in operations.values():
+                for period, key in operation["periods"]:
+                    entry = baseline.get(period, {}).get(key)
+                    if entry is not None:
+                        for field, amount in operation["delta"].items():
+                            entry[field] -= int(amount)
+            current_day, _ = self._period()
+            days = {current_day}
+            days.update(
+                key for period, key in self._dirty_periods if period == "daily"
+            )
+            for operation in operations.values():
+                days.update(
+                    key for period, key in operation["periods"]
+                    if period == "daily"
+                )
+            for day in sorted(days & baseline["daily"].keys()):
+                daily = baseline["daily"][day]
+                month = day[:7]
+                monthly = baseline["monthly"].get(month, {})
+                checkpoints = [
+                    *(daily.get(field, 0) for field in self._FIELDS),
+                    *(monthly.get(field, 0) for field in self._FIELDS),
+                ]
+                if any(value < 0 for value in checkpoints):
+                    raise ValueError("Usage journal exceeds durable checkpoint")
+                self._redis_apply(
+                    client, (("daily", day), ("monthly", month)), {},
+                    checkpoints=checkpoints,
+                )
+            for operation_id, operation in operations.items():
+                periods = tuple(tuple(period) for period in operation["periods"])
+                self._redis_apply(
+                    client, periods, operation["delta"], operation_id,
+                    checkpoints=[0] * (len(periods) * len(self._FIELDS)),
+                )
+            # Keep the journal until the next durable checkpoint contains the
+            # replayed totals; Redis operation IDs make replay harmless.
+
     def _apply_deltas(
         self, periods, delta, *, operation_id=None, checkpoints=None,
         local_includes_delta=False,
@@ -219,14 +277,15 @@ return result
         client = self._redis()
         if client is not None:
             try:
+                self._replay_file_operations(client)
                 self._redis_apply(
                     client, normalized_periods, delta, operation_id, checkpoints,
                 )
-                return
+                return True
             except Exception:
                 self.redis_client = None
                 logger.warning("Database usage Redis atomic update failed; using file checkpoint")
-        self._file_apply(
+        return self._file_apply(
             normalized_periods, delta, operation_id,
             merge_local=not local_includes_delta,
         )
@@ -244,7 +303,7 @@ return result
                 operations = shared.setdefault("_usage_operations", {})
                 if operation_id in operations:
                     self.data = shared
-                    return
+                    return True
                 for period, key in periods:
                     entry = self._entry(shared[period], key)
                     if merge_local:
@@ -256,18 +315,19 @@ return result
                             )
                     for field, amount in delta.items():
                         entry[field] += int(amount)
-                operations[operation_id] = True
-                if len(operations) > 4096:
-                    for stale in list(operations)[:len(operations) - 4096]:
-                        operations.pop(stale, None)
+                operations[operation_id] = {
+                    "periods": [list(period) for period in periods],
+                    "delta": dict(delta),
+                }
                 shared.setdefault("neon_provider", self.data.get("neon_provider", {}))
+                previous_data = self.data
                 self.data = shared
-                self._flush_locked(file_locked=True)
+                if self._flush_locked(file_locked=True):
+                    return True
+                self.data = previous_data
+                return False
         except OSError:
-            for period, key in periods:
-                entry = self._entry(self.data[period], key)
-                for field, amount in delta.items():
-                    entry[field] += int(amount)
+            return False
 
     def _period(self):
         current = self.clock().astimezone(timezone.utc)
@@ -281,12 +341,14 @@ return result
             day, month = self._period()
             self._apply_deltas((("daily", day), ("monthly", month)),
                                {"queries": queries, "result_bytes": result_bytes})
+            self._publish_visible()
             self._flush_if_due()
 
     def add_request(self, usage):
         with self.lock:
             day, month = self._period()
             self._apply_deltas((("daily", day), ("monthly", month)), {"requests": 1})
+            self._publish_visible()
             self._flush_if_due()
 
     def record_local(self, queries=0, result_bytes=0, requests=0):
@@ -299,19 +361,15 @@ return result
                 "requests": int(requests or 0),
             }
             for period, key in (("daily", day), ("monthly", month)):
-                entry = self._entry(self.data[period], key)
                 self._dirty_periods.add((period, key))
                 pending_key = (period, key)
                 if pending_key not in self._pending_local:
                     self._pending_local[pending_key] = {
                         field: 0 for field in self._FIELDS
                     }
-                    self._pending_baselines[pending_key] = {
-                        field: int(entry.get(field, 0)) for field in self._FIELDS
-                    }
                 for field, amount in delta.items():
-                    entry[field] += amount
                     self._pending_local[pending_key][field] += amount
+            self._publish_visible()
 
     def _flush_if_due(self):
         try:
@@ -322,19 +380,6 @@ return result
             self.flush()
 
     def _flush_locked(self, file_locked=False):
-        client = self._redis()
-        redis_reconciled = False
-        if client is not None:
-            try:
-                current_day, current_month = self._period()
-                periods = set(self._dirty_periods)
-                periods.update((("daily", current_day), ("monthly", current_month)))
-                self._redis_apply(client, tuple(periods), {})
-                redis_reconciled = True
-            except Exception:
-                logger.warning("Database usage Redis checkpoint read failed; preserving local checkpoint")
-                self.redis_client = None
-                client = None
         file_lock = None
         if not file_locked:
             try:
@@ -342,6 +387,25 @@ return result
                 file_lock.__enter__()
             except OSError:
                 file_lock = None
+        client = None if file_locked else self._redis()
+        redis_reconciled = False
+        if client is not None and file_lock is not None:
+            try:
+                self._replay_file_operations(client, file_locked=True)
+                current_day, current_month = self._period()
+                self._redis_apply(
+                    client, (("daily", current_day), ("monthly", current_month)), {},
+                )
+                for period, key in sorted(self._dirty_periods):
+                    if period == "daily" and key != current_day:
+                        self._redis_apply(
+                            client, (("daily", key), ("monthly", key[:7])), {},
+                        )
+                redis_reconciled = True
+            except Exception:
+                logger.warning("Database usage Redis checkpoint read failed; preserving local checkpoint")
+                self.redis_client = None
+                client = None
         if file_lock is not None:
             try:
                 try:
@@ -352,12 +416,11 @@ return result
                     shared.setdefault(section, {})
                     for key, entry in self.data[section].items():
                         prior = shared[section].get(key, {})
-                        if client is None:
-                            # Redis counters are absolute; fallback mutations already
-                            # merged into shared while holding this lock.
-                            entry = {field: max(int(entry.get(field, 0)), int(prior.get(field, 0)))
-                                     for field in self._FIELDS}
+                        entry = {field: max(int(entry.get(field, 0)), int(prior.get(field, 0)))
+                                 for field in self._FIELDS}
                         shared[section][key] = entry
+                if redis_reconciled:
+                    shared.pop("_usage_operations", None)
                 if "neon_provider" in self.data:
                     local_provider = self.data["neon_provider"]
                     shared_provider = shared.get("neon_provider")
@@ -401,6 +464,8 @@ return result
             self.last_flush = time.monotonic()
             if redis_reconciled:
                 self._dirty_periods.clear()
+            if not self._inflight and not self._pending_local:
+                self._publish_visible()
             return True
         except OSError:
             if temp_path:
@@ -425,37 +490,41 @@ return result
                     delta = dict(zip(self._FIELDS, delta_key))
                     for offset in range(0, len(periods), 2):
                         period_batch = periods[offset:offset + 2]
-                        checkpoints = [
-                            self._pending_baselines[period].get(field, 0)
-                            for period in period_batch
-                            for field in self._FIELDS
-                        ]
-                        self._apply_deltas(
-                            tuple(period_batch), delta,
-                            operation_id=uuid.uuid4().hex,
-                            checkpoints=checkpoints,
-                            local_includes_delta=True,
+                        self._inflight.append(
+                            (uuid.uuid4().hex, tuple(period_batch), delta)
                         )
                 self._pending_local.clear()
-                self._pending_baselines.clear()
+            for operation in list(self._inflight):
+                operation_id, periods, delta = operation
+                if self._apply_deltas(periods, delta, operation_id=operation_id):
+                    self._inflight.remove(operation)
+                else:
+                    break
             self._flush_locked()
+            self._publish_visible()
+
+    def _publish_visible(self):
+        data = json.loads(json.dumps(self.data))
+        inflight = [
+            (period, delta)
+            for _, periods, delta in self._inflight for period in periods
+        ]
+        for pending in (self._pending_local.items(), inflight):
+            for (period, key), delta in pending:
+                entry = self._entry(data[period], key)
+                for field, amount in delta.items():
+                    entry[field] += int(amount)
+        self._visible_data = data
 
     def snapshot(self):
         with self.lock:
-            return json.loads(json.dumps(self.data))
+            return json.loads(json.dumps(self._visible_data))
 
     def current_snapshot(self):
-        with self.lock:
-            day, month = self._period()
-            client = self._redis()
-            if client is not None:
-                try:
-                    self._redis_apply(client, (("daily", day), ("monthly", month)), {})
-                except Exception:
-                    logger.warning("Database usage Redis snapshot failed; using checkpoint")
-                    self.redis_client = None
-            return {"day": dict(self.data["daily"].get(day, {})),
-                    "month": dict(self.data["monthly"].get(month, {}))}
+        day, month = self._period()
+        data = self._visible_data
+        return {"day": dict(data["daily"].get(day, {})),
+                "month": dict(data["monthly"].get(month, {}))}
 
 
 _tracker_lock = threading.Lock()

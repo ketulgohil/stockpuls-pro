@@ -78,6 +78,24 @@ def test_durable_usage_updates_are_thread_safe(tmp_path, monkeypatch):
     assert db_usage.usage_snapshot()["day"]["queries"] == 200
 
 
+def test_tracker_directory_creation_failure_does_not_break_recording(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    from core import db_usage
+    from core.cache import record_db_query, record_db_result_bytes
+
+    db_usage.reset_for_tests()
+    tracker = db_usage._get_tracker()
+    from pathlib import Path
+    monkeypatch.setattr(Path, "mkdir", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("denied")))
+    token = db_usage.start_request()
+    record_db_query("sync", result_bytes=4)
+    record_db_result_bytes(5)
+    result = db_usage.end_request(token)
+
+    assert result == {"queries": 1, "result_bytes": 9}
+    assert db_usage.request_metrics_snapshot()["queries_sum"] == 1
+
+
 def test_neon_provider_parsing_and_safe_fallbacks(monkeypatch):
     from core.db_usage import NeonQuotaMonitor
 
@@ -94,6 +112,13 @@ def test_neon_provider_parsing_and_safe_fallbacks(monkeypatch):
     ]}]})
     assert nested == 43
     assert NeonQuotaMonitor(fetcher=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("secret-value"))).snapshot(refresh=True) is None
+    class FailedResponse:
+        status_code = 503
+
+        def json(self):
+            return {"public_network_transfer_bytes": 123}
+
+    assert NeonQuotaMonitor(fetcher=lambda **kwargs: FailedResponse()).snapshot(refresh=True) is None
     monkeypatch.delenv("NEON_API_KEY")
     monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "999")
     assert NeonQuotaMonitor().snapshot(refresh=True)["quota_bytes"] == 999
@@ -130,3 +155,37 @@ async def test_metrics_endpoint_exposes_request_and_durable_usage(tmp_path, monk
     assert after["queries_sum"] == before["queries_sum"] + 1
     assert after["queries_count"] == before["queries_count"] + 1
     assert f"http_request_db_queries_sum {after['queries_sum']}\n" in updated
+
+
+def test_sync_fastapi_route_records_request_usage_in_threadpool(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    import core.auth as auth
+    monkeypatch.setattr(auth, "_API_KEY", "test-key")
+    from fastapi.testclient import TestClient
+    import main
+    from core.db_usage import request_metrics_snapshot
+    from core.cache import record_db_query
+
+    def sync_route():
+        from core.db_usage import _request_usage
+        usage = _request_usage.get()
+        assert usage is not None
+        record_db_query("sync-route")
+        return {"usage": usage.snapshot()}
+
+    main.app.add_api_route("/_test_db_usage_sync_route", sync_route)
+    test_route = main.app.router.routes.pop()
+    main.app.router.routes.insert(0, test_route)
+    before = request_metrics_snapshot()
+    try:
+        response = TestClient(main.app).get("/_test_db_usage_sync_route")
+    finally:
+        main.app.router.routes[:] = [
+            route for route in main.app.router.routes
+            if getattr(route, "path", None) != "/_test_db_usage_sync_route"
+        ]
+
+    assert response.status_code == 200
+    after = request_metrics_snapshot()
+    assert response.json()["usage"] == {"queries": 1, "result_bytes": 0}
+    assert after["requests"] == before["requests"] + 1

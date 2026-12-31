@@ -27,3 +27,10 @@ Existing test/dependency deprecation warnings remain; no test failures.
 - Neon lookup is best-effort and logs only the exception class on failure, never the response/error text or credentials.
 - If Neon credentials are unavailable or lookup fails, local quota metrics are emitted only when `NEON_MONTHLY_TRANSFER_QUOTA_BYTES` is configured. Local result-byte estimates are clearly labeled separately from Neon provider transfer bytes.
 - No production configuration, database, Redis, deployment, or paid provisioning changes were made.
+
+## Round 1 review fixes
+
+- Moved usage tracker parent-directory creation inside the guarded flush error path. Added a regression test monkeypatching `Path.mkdir` to raise `OSError`; query and result-byte recording still return and request counters remain available. Confirmed RED before the fix.
+- Injected Neon fetcher responses now check HTTP status before calling `.json()`/parsing. Added a non-2xx response regression case; confirmed RED before the fix.
+- Added a real `TestClient` request to a temporary synchronous FastAPI route. The route runs in FastAPI's threadpool, records a query, and returns its request-scoped counters; the middleware records the completed request. Confirmed the route test passes.
+- Verification: `TESTING=1 REDIS_URL= DB_USAGE_PATH=<temporary path> venv/bin/python -m pytest -q tests/test_db_usage_stabilization.py tests/test_cache_task4.py tests/test_cache_phase2.py tests/test_cache_stabilization.py` — **50 passed**. Existing dependency/deprecation warnings remain.

@@ -133,9 +133,9 @@ class UsageTracker:
         for section, keep in (("daily", 35), ("monthly", 13)):
             keys = sorted(self.data[section])
             self.data[section] = {key: self.data[section][key] for key in keys[-keep:]}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = None
         try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
                                              prefix=f".{self.path.name}.", delete=False) as temp:
                 temp_path = temp.name
@@ -223,6 +223,10 @@ class NeonQuotaMonitor:
         if self.fetcher:
             response = self.fetcher(url="https://console.neon.tech/api/v2/consumption_history/v2/projects",
                                     params=params, headers={"Authorization": f"Bearer {key}"}, timeout=3)
+            if hasattr(response, "raise_for_status"):
+                response.raise_for_status()
+            elif getattr(response, "status_code", 200) >= 400:
+                raise RuntimeError("Neon consumption request failed")
         else:
             import requests
             response = requests.get("https://console.neon.tech/api/v2/consumption_history/v2/projects",

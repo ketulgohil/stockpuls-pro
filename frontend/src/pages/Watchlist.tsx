@@ -99,7 +99,7 @@ export function Watchlist() {
     retry: false,
   });
 
-  const savedRows = saved.data?.watchlist ?? [];
+  const savedRows = useMemo(() => saved.data?.watchlist ?? [], [saved.data]);
   const chartGroups = useMemo<ChartWatchlistGroup[]>(
     () => (Array.isArray(chartWorkspace.data?.workspace?.groups) ? chartWorkspace.data!.workspace!.groups! : []),
     [chartWorkspace.data],

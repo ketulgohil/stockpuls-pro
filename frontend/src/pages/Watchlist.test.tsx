@@ -31,9 +31,9 @@ describe('saved watchlist', () => {
     });
 
     openWatchlist();
-    await screen.findByText('Your watchlist is empty.');
+    await screen.findByText('No stocks in this watchlist yet');
     fireEvent.change(screen.getByLabelText('Find a stock to add'), { target: { value: 'sbin' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Add SBIN' }));
 
     await screen.findByRole('cell', { name: /State Bank of India/ });
@@ -53,11 +53,11 @@ describe('saved watchlist', () => {
     });
 
     openWatchlist();
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove SBIN' }));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Remove SBIN' }))[0]);
     expect(remove).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Confirm' })[0]);
 
-    await screen.findByText('Your watchlist is empty.');
+    await screen.findByText('No stocks in this watchlist yet');
     expect(remove).toHaveBeenCalledWith('/watchlist/SBIN.NS');
   });
 });

@@ -7,9 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip } from '@/components/ui/tooltip';
 import { cn } from '@/components/ui/cn';
-
-const AUTH_CHANGED_EVENT = 'stockpulse-auth-changed';
-const OPEN_MODAL_EVENT = 'stockpulse-open-api-key-modal';
+import { AUTH_CHANGED_EVENT, OPEN_MODAL_EVENT, notifyAuthTokenChanged } from './authEvents';
 
 function hasStoredKey(): boolean {
   try {
@@ -17,14 +15,6 @@ function hasStoredKey(): boolean {
   } catch {
     return false;
   }
-}
-
-export function openGlobalApiKeyModal() {
-  window.dispatchEvent(new Event(OPEN_MODAL_EVENT));
-}
-
-export function notifyAuthTokenChanged() {
-  window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
 }
 
 export function GlobalApiKeyButton() {

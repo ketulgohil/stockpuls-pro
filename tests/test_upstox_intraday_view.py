@@ -15,7 +15,10 @@ def test_scan_view_reuses_recovered_opening_range_and_excludes_unfinished_candle
     engine = SimpleNamespace(
         started_at=start + timedelta(minutes=12),
         get_latest_quotes=lambda: {
-            "TEST": {"last_trade_time": now.isoformat(), "last_price": 103, "volume": 1000},
+            "TEST": {
+                "last_trade_time": now.isoformat(), "last_price": 103,
+                "bid": 102.5, "ask": 103.5, "volume": 1000,
+            },
         },
         get_5m_candles=lambda symbol: [bar(15, 105), bar(20, 200)],
         get_recovered_bars=lambda symbol: [bar(-1440, 900), bar(0, 101), bar(5, 102), bar(10, 104)],

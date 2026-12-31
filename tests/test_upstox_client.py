@@ -2,6 +2,14 @@ import os
 import httpx
 import pytest
 from core.upstox.client import UpstoxClient
+from core.upstox.client import reset_quote_cache
+
+
+@pytest.fixture(autouse=True)
+def isolated_quote_cache():
+    reset_quote_cache()
+    yield
+    reset_quote_cache()
 
 
 def test_instrument_resolution():

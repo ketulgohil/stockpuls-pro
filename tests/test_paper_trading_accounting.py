@@ -272,6 +272,10 @@ def test_withdraw_replay_checked_before_balance_validation(monkeypatch):
     existing = _order("CASH", "WITHDRAWAL", 60_000.0, 1.0, date(2026, 12, 20), order_id="w-replay-1")
     monkeypatch.setattr(paper_trading.paper_desk, "cash", 40_000.0)
     monkeypatch.setattr(paper_trading.repo, "get_order", AsyncMock(return_value=existing))
+    monkeypatch.setattr(
+        paper_trading.repo, "get_authoritative_account_state",
+        AsyncMock(return_value={"cash": 40_000.0}),
+    )
 
     req = paper_trading.CapitalRequest(amount=60_000.0, idempotency_key="w-replay-1")
     res = asyncio.run(paper_trading.withdraw_capital(req, auth=True))

@@ -1,5 +1,7 @@
 # Inbox Prototype
 
+Historical mock only. The Phase 1 inbox stores references and permitted video evidence. Extraction, remote downloads, shared `.jobs` directories and automatic archiving in this sketch are outside the current implementation.
+
 Mock of the inbox page showing job list, per-job details, evidence summary, and failure reason if FAILED.
 
 ## Job List

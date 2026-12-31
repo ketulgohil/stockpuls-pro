@@ -51,6 +51,8 @@ An **Indian Stock Market Analytics & Automated Paper Trading Platform** built wi
 
 ## 🚀 Quick Start
 
+Optional Redis cache configuration, Upstash TLS setup, key TTLs and rollback: [Redis operations](docs/redis-operations.md).
+
 ### Backend (FastAPI)
 
 ```bash

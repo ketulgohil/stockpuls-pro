@@ -5,7 +5,7 @@ import { api, ApiError } from '@/api/client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
-import { openGlobalApiKeyModal } from '@/components/layout/GlobalApiKeyButton';
+import { openGlobalApiKeyModal } from '@/components/layout/authEvents';
 
 export interface PortfolioRiskSummary {
   account_id: string;

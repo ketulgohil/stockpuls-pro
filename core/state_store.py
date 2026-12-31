@@ -114,26 +114,35 @@ def save_state(
 
     wrapped = _wrap_payload(payload)
     try:
+        from sqlalchemy import update
+        from sqlalchemy.exc import IntegrityError
         from db.database import sync_session_factory
         from db.models import AppStateRecord
 
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        where = (AppStateRecord.namespace == namespace, AppStateRecord.key == db_key)
         with sync_session_factory() as session:
-            record = session.query(AppStateRecord).filter(
-                AppStateRecord.namespace == namespace,
-                AppStateRecord.key == db_key,
-            ).one_or_none()
-            if record is None:
+            result = session.execute(
+                update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
+            )
+            if result.rowcount == 0:
                 session.add(
                     AppStateRecord(
                         namespace=namespace,
                         key=db_key,
                         payload_json=wrapped,
+                        updated_at=now,
                     )
                 )
-            else:
-                record.payload_json = wrapped
-                record.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            session.commit()
+            try:
+                session.commit()
+            except IntegrityError:
+                # Another writer inserted the row first; update it without reloading JSON.
+                session.rollback()
+                session.execute(
+                    update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
+                )
+                session.commit()
         return True
     except Exception as exc:
         logger.warning("Failed to persist state '%s:%s' to PostgreSQL: %s", namespace, db_key, exc)
@@ -190,30 +199,35 @@ async def async_save_state(
 
     wrapped = _wrap_payload(payload)
     try:
-        from sqlalchemy import select
+        from sqlalchemy import update
+        from sqlalchemy.exc import IntegrityError
         from db.database import async_session_factory
         from db.models import AppStateRecord
 
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        where = (AppStateRecord.namespace == namespace, AppStateRecord.key == db_key)
         async with async_session_factory() as session:
             result = await session.execute(
-                select(AppStateRecord).where(
-                    AppStateRecord.namespace == namespace,
-                    AppStateRecord.key == db_key,
-                )
+                update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
             )
-            record = result.scalar_one_or_none()
-            if record is None:
+            if result.rowcount == 0:
                 session.add(
                     AppStateRecord(
                         namespace=namespace,
                         key=db_key,
                         payload_json=wrapped,
+                        updated_at=now,
                     )
                 )
-            else:
-                record.payload_json = wrapped
-                record.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError:
+                # Another writer inserted the row first; update it without reloading JSON.
+                await session.rollback()
+                await session.execute(
+                    update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
+                )
+                await session.commit()
         return True
     except Exception as exc:
         logger.warning("Failed to async-persist state '%s:%s' to PostgreSQL: %s", namespace, db_key, exc)

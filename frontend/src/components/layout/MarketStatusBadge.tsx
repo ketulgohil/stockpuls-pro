@@ -54,7 +54,7 @@ const STATUS_STYLES: Record<
   },
 };
 
-export function useMarketStatus() {
+function useMarketStatus() {
   return useQuery<MarketStatusResponse>({
     queryKey: ['market-status'],
     queryFn: () => api.get<MarketStatusResponse>('/more/market-status'),

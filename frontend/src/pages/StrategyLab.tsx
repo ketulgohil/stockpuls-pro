@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlaskConical, Inbox, Link2, RefreshCw, Upload } from 'lucide-react';
 import { api, ApiError, request, setSessionToken } from '@/api/client';
-import { notifyAuthTokenChanged } from '@/components/layout/GlobalApiKeyButton';
+import { notifyAuthTokenChanged } from '@/components/layout/authEvents';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -179,12 +179,12 @@ export default function StrategyLab() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  function config() {
+  const config = useCallback(() => {
     const signal = lifetime.current?.signal;
     return key.current
       ? { signal, skipAuth: true, headers: { Authorization: `Bearer ${key.current}` } }
       : { signal };
-  }
+  }, []);
 
   function handleError(reason: unknown, connecting = false) {
     if (reason instanceof ApiError && reason.status === 401) {
@@ -293,18 +293,19 @@ export default function StrategyLab() {
     });
   }
 
-  async function loadExtraction(id: string) {
+  const loadExtraction = useCallback(async (id: string) => {
     const data = await api.get<ExtractionStatus>(`${sources}/${id}/extraction`, config());
     setExtractions(current => ({ ...current, [id]: data }));
-  }
+  }, [config]);
 
+  const extractionStatus = selected ? extractions[selected]?.status : undefined;
   useEffect(() => {
-    if (!selected || extractions[selected]?.status !== 'running') return;
+    if (!selected || extractionStatus !== 'running') return;
     const timer = window.setInterval(() => {
       void loadExtraction(selected).catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [selected, extractions[selected]?.status]);
+  }, [selected, extractionStatus, loadExtraction]);
 
   function startExtraction(id: string) {
     void run('Starting extraction…', async () => {

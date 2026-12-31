@@ -70,6 +70,15 @@ export default defineConfig(({ mode }) => {
   // Load environment variables
   const env = loadEnv(mode, process.cwd(), 'VITE_');
 
+  // Proxy targets: fall back to the local backend when the env uses
+  // same-origin relative URLs (e.g. VITE_API_URL=/api behind nginx).
+  const apiProxyTarget = env.VITE_API_URL?.startsWith('http')
+    ? env.VITE_API_URL.replace(/\/api$/, '')
+    : 'http://localhost:8000';
+  const wsProxyTarget = /^wss?:\/\//.test(env.VITE_WS_URL || '')
+    ? env.VITE_WS_URL.replace(/^ws/, 'http').replace(/\/ws$/, '')
+    : 'http://localhost:8000';
+
   return {
     plugins: [
       tailwindcss(),
@@ -107,19 +116,19 @@ export default defineConfig(({ mode }) => {
       // No custom `hmr` object: a clientPort equal to the server port is redundant
       // and defining hmr as an object disables Vite's automatic direct-connection
       // fallback when the HMR websocket fails (e.g. after a dev-server restart).
-      proxy: env.VITE_API_URL ? {
+      proxy: {
         '/api': {
-          target: env.VITE_API_URL.replace(/\/api$/, ''),
+          target: apiProxyTarget,
           changeOrigin: true,
           secure: false,
         },
         '/ws': {
-          target: env.VITE_WS_URL.replace(/^ws/, 'http').replace(/\/ws$/, ''),
+          target: wsProxyTarget,
           changeOrigin: true,
           ws: true,
           secure: false,
         },
-      } : undefined,
+      },
     },
     build: {
       target: 'es2022',

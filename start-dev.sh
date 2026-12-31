@@ -4,7 +4,7 @@
 
 set -e
 
-PROJECT_ROOT="/var/www/html/stockpuls-pro"
+PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$PROJECT_ROOT"
 FRONTEND_DIR="$PROJECT_ROOT/frontend"
 
@@ -49,7 +49,11 @@ log "Starting StockPulse Pro development environment..."
 # Check if virtual environment exists
 if [ ! -d "$PROJECT_ROOT/venv" ]; then
     warn "Virtual environment not found. Creating one..."
-    python3 -m venv "$PROJECT_ROOT/venv"
+    if command -v python3.12 >/dev/null 2>&1; then
+        python3.12 -m venv "$PROJECT_ROOT/venv"
+    else
+        python3 -m venv "$PROJECT_ROOT/venv"
+    fi
 fi
 
 # Activate virtual environment
@@ -66,29 +70,8 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
 fi
 
 # Kill any existing processes on our ports
-lsof -ti:8000 | xargs kill -9 2>/dev/null || true
 lsof -ti:5173 | xargs kill -9 2>/dev/null || true
 sleep 1
-
-# Start backend
-log "Starting backend server on http://localhost:8000..."
-cd "$BACKEND_DIR"
-python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload &
-BACKEND_PID=$!
-
-# Wait for backend to be ready
-log "Waiting for backend to be ready..."
-for i in {1..30}; do
-    if curl -s http://localhost:8000/api/market > /dev/null 2>&1; then
-        success "Backend is ready!"
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        error "Backend failed to start in time"
-        exit 1
-    fi
-    sleep 1
-done
 
 # Start frontend
 log "Starting frontend server on http://localhost:5173..."
@@ -111,12 +94,10 @@ for i in {1..30}; do
 done
 
 echo ""
-success "🚀 StockPulse Pro is running!"
+success "🚀 StockPulse Pro frontend is running!"
 echo -e "   ${BLUE}Frontend:${NC} http://localhost:5173"
-echo -e "   ${BLUE}Backend API:${NC} http://localhost:8000"
-echo -e "   ${BLUE}API Docs:${NC} http://localhost:8000/docs"
 echo ""
-log "Press Ctrl+C to stop all servers"
+log "Press Ctrl+C to stop the server"
 
 # Wait for processes
-wait $BACKEND_PID $FRONTEND_PID
+wait $FRONTEND_PID

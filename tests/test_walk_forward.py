@@ -66,6 +66,8 @@ def test_daily_rsi_backtest_fills_on_next_bar_open_with_fees(monkeypatch):
     monkeypatch.setattr(backtest, "last_completed_session", lambda when: days[-1].date())
     monkeypatch.setattr(backtest, "get_stock_data", lambda *args, **kwargs: frame)
     monkeypatch.setattr(backtest, "rsi", fake_rsi)
+    monkeypatch.setattr(backtest, "FEE_BPS", 5.0)
+    monkeypatch.setattr(backtest, "SLIPPAGE_BPS", 5.0)
 
     res = backtest.backtest_rsi("TEST", period="3mo", initial_capital=10_000.0)
     assert len(res["trades"]) == 1

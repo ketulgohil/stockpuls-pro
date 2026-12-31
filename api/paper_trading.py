@@ -455,10 +455,12 @@ async def export_trades(format: str = Query("csv", pattern="^(csv|json)$"), auth
 
 @router.get("/equity-curve")
 async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Depends(verify_api_key)):
-    orders = await repo.get_orders(limit=None)
+    trades = await repo.get_closed_trades()
+    cash_flows = await repo.get_cash_flows()
     summary = paper_desk.get_summary()
-    equity = PaperTradingRepo.compute_equity_curve(
-        orders,
+    equity = PaperTradingRepo.compute_equity_curve_from_events(
+        trades,
+        cash_flows,
         summary["initial_capital"],
         summary["total_portfolio_value"],
         days=days,

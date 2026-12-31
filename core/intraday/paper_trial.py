@@ -1,8 +1,10 @@
 """Isolated, long-only intraday paper trial driven by the existing signal engines."""
 
+import hashlib
 import json
 import logging
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -77,7 +79,18 @@ DEFAULT_STRATEGY_MODES = {
 }
 STRATEGY_MODES = ("shadow", "live")
 MAX_DECISION_LOG = 200
+PAPER_TRIAL_SNAPSHOT_INTERVAL_SECONDS = 300
+_VOLATILE_STATE_KEYS = {
+    "last_scan", "status", "candidates", "decision_log",
+    "market_regimes", "cooldowns", "correlation_returns",
+}
+_MARK_TO_MARKET_POSITION_FIELDS = ("current_price", "unrealized_pnl")
 logger = logging.getLogger("paper_trial")
+
+
+def _state_fingerprint(value):
+    serialized = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def _load_video_watchlist():
@@ -294,6 +307,8 @@ class PaperTrialDesk(PaperTradingDesk):
         self.market_regimes = {}
         self.cooldowns = {}
         self.correlation_returns = None
+        self._persisted_critical_fingerprint = None
+        self._last_persist_at = None
         self.discovery = DailyDiscovery(
             Path(storage_file).with_name("paper_trial_discovery.json"),
             db_key="paper_trial_discovery" if db_key else None,
@@ -365,6 +380,21 @@ class PaperTrialDesk(PaperTradingDesk):
         if isinstance(data.get("correlation_returns"), dict):
             self.correlation_returns = data["correlation_returns"]
 
+    def _critical_state(self, payload):
+        positions = [
+            {
+                key: value for key, value in position.items()
+                if key not in _MARK_TO_MARKET_POSITION_FIELDS
+            } if isinstance(position, dict) else position
+            for position in payload.get("positions", [])
+        ]
+        critical = {
+            key: value for key, value in payload.items()
+            if key not in _VOLATILE_STATE_KEYS and key != "positions"
+        }
+        critical["positions"] = positions
+        return critical
+
     def _save_state(self):
         payload = {
             "initial_capital": self.initial_capital, "cash": self.cash, "positions": self.positions,
@@ -391,9 +421,27 @@ class PaperTrialDesk(PaperTradingDesk):
             "cooldowns": self.cooldowns,
             "correlation_returns": self.correlation_returns,
         }
+        critical_fingerprint = _state_fingerprint(self._critical_state(payload))
+        now = time.monotonic()
+        unchanged = critical_fingerprint == self._persisted_critical_fingerprint
+        if (
+            unchanged
+            and self._last_persist_at is not None
+            and now - self._last_persist_at < PAPER_TRIAL_SNAPSHOT_INTERVAL_SECONDS
+        ):
+            return
         from core.state_store import save_state
-        save_state(self._db_key, payload, cache_path=self.storage_file)
+        persisted = save_state(self._db_key, payload, cache_path=self.storage_file)
+        if self._db_key and not persisted:
+            raise RuntimeError("Paper trial authoritative state persistence failed; execution must stop")
         self.equity_high_water_mark_persisted = True
+        self._persisted_critical_fingerprint = critical_fingerprint
+        self._last_persist_at = now
+        try:
+            from core.intraday.paper_telegram import publish_paper_telegram_outbox
+            publish_paper_telegram_outbox(self.storage_file, self.positions)
+        except Exception:
+            logger.warning("Failed to publish Paper Telegram outbox", exc_info=True)
 
     def register_validation_artifact(
         self,
@@ -500,7 +548,33 @@ class PaperTrialDesk(PaperTradingDesk):
         return self.risk_config
 
     def _effective_mode_for(self, strategy_id: str, requested_mode: str) -> str:
-        return "live" if requested_mode == "live" else "shadow"
+        if requested_mode != "live":
+            return "shadow"
+        cfg = self.strategy_configs.get(strategy_id)
+        approval = self.strategy_approvals.get(strategy_id)
+        if not isinstance(cfg, dict) or not isinstance(approval, dict):
+            return "shadow"
+        artifact = self.validation_artifacts.get(approval.get("artifact_id"))
+        if (
+            not isinstance(artifact, dict)
+            or artifact.get("artifact_hash") != approval.get("artifact_hash")
+            or artifact.get("strategy_id") != strategy_id
+            or artifact.get("version") != cfg.get("version")
+            or artifact.get("config_hash") != approval.get("config_hash")
+            or artifact.get("status") != "verified"
+            or artifact.get("eligible") is not True
+        ):
+            return "shadow"
+        eligibility = evaluate_trial_strategy_eligibility(
+            strategy_id,
+            requested_mode="live",
+            config=self._config_hash_payload(cfg),
+            approved_config_hash=approval.get("config_hash"),
+            verified=approval.get("verified") is True,
+            approved=approval.get("status") == "approved" and cfg.get("status") == "approved",
+            deprecated=approval.get("deprecated") is True,
+        )
+        return eligibility["effective_mode"]
 
     def _config_hash_payload(self, cfg: dict) -> dict:
         return {
@@ -731,6 +805,9 @@ class PaperTrialDesk(PaperTradingDesk):
         if invalid:
             raise ValueError("mode must be one of %s, not %s" % (
                 ", ".join(STRATEGY_MODES), ", ".join(invalid)))
+        for key, mode in modes.items():
+            if mode == "live" and self._effective_mode_for(key, mode) != "live":
+                raise ValueError(f"strategy '{key}' is not eligible for live mode")
         self.strategy_modes.update(modes)
         for key, mode in modes.items():
             if key in self.strategy_configs:
@@ -781,7 +858,10 @@ class PaperTrialDesk(PaperTradingDesk):
                     continue
                 self.close_position(
                     position["id"], reason="SESSION_EXIT_LAST_MARK",
-                    engine=tape, exit_time=now.isoformat(),
+                    exit_price=calculate_fill_price(
+                        quote["last_price"], "SELL", self._execution_config()["slippage_bps"]
+                    ),
+                    exit_time=now.isoformat(),
                 )
         if session is None:
             self.status = "market_closed" if self.auto_trade_enabled else "paused"

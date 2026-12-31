@@ -2,7 +2,7 @@
 prevention, cost model, HOLD band, corporate-action flagging, pending states
 and performance aggregation. All storage is sandboxed to tmp paths."""
 
-from datetime import date
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 import pandas as pd
@@ -149,11 +149,13 @@ def test_suspected_corporate_action_flagged():
 # Pending / unavailable data
 # ---------------------------------------------------------------------------
 def test_pending_when_horizon_end_candle_missing():
-    # Use a horizon near the real current date so the data grace period
-    # has not elapsed (e.g. Friday ref -> Monday end, candle not yet present).
-    candles = _candles({"2026-11-13": 100.0})
-    row = dict(BASE, reference_date="2026-11-13", end_date="2026-11-16")
-    fields = evaluate_row(row, candles, candles, "2026-11-16")
+    from core.trader_core import IST
+
+    end = datetime.now(IST).date()
+    reference = end - timedelta(days=1)
+    candles = _candles({reference.isoformat(): 100.0})
+    row = dict(BASE, reference_date=reference.isoformat(), end_date=end.isoformat())
+    fields = evaluate_row(row, candles, candles, end.isoformat())
     assert fields["status"] == "PENDING"
 
 

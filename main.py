@@ -120,9 +120,13 @@ from core.exceptions import (
 from fastapi.responses import JSONResponse
 from fastapi import Request
 
-@app.get("/metrics")
+@app.get("/metrics", dependencies=[Depends(verify_api_key)])
 async def metrics():
     """Prometheus metrics endpoint."""
+    from core.cache import cache_metrics
+
+    hits = cache_metrics["hits"]
+    misses = cache_metrics["misses"]
     lines = [
         "# HELP http_requests_total Total HTTP requests processed",
         "# TYPE http_requests_total counter",
@@ -136,6 +140,16 @@ async def metrics():
         "# HELP websocket_connections_active Active WebSocket connections",
         "# TYPE websocket_connections_active gauge",
         f"websocket_connections_active {_metrics_data['websocket_connections_active']}",
+        "# TYPE cache_hits_total counter",
+        f"cache_hits_total {hits}",
+        "# TYPE cache_misses_total counter",
+        f"cache_misses_total {misses}",
+        "# TYPE cache_fallbacks_total counter",
+        f"cache_fallbacks_total {cache_metrics['fallbacks']}",
+        "# TYPE cache_redis_errors_total counter",
+        f"cache_redis_errors_total {cache_metrics['redis_errors']}",
+        "# TYPE cache_hit_ratio gauge",
+        f"cache_hit_ratio {hits / (hits + misses) if hits + misses else 0:.4f}",
     ]
     return PlainTextResponse("\n".join(lines))
 

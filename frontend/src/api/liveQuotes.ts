@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, getEnv } from './client';
+import { api } from './client';
+import { resolveWsUrl } from '@/lib/wsUrl';
 
 export const MARKET_INDEX_LABELS: Record<string, string> = {
   '^NSEI': 'NIFTY 50', '^BSESN': 'SENSEX', '^NSEBANK': 'NIFTY BANK',
@@ -54,7 +55,7 @@ export function useLiveQuotes(symbols: readonly string[], streaming = false) {
       if (closed) return;
       received = Date.now();
       try {
-        socket = new WebSocket(getEnv().VITE_WS_URL.replace(/\/$/, '') + '/live-prices');
+        socket = new WebSocket(resolveWsUrl('/live-prices'));
       } catch {
         retry = window.setTimeout(connect, 10000);
         return;

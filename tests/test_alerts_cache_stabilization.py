@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+import threading
+
+import pytest
+
+from api import alerts
+
+
+class SharedSyncRedis:
+    """Small shared Redis fake for namespaced cache invalidation tests."""
+
+    def __init__(self):
+        self.values = {}
+        self.published = []
+        self.lock = threading.Lock()
+
+    def eval(self, script, numkeys, *args):
+        with self.lock:
+            if numkeys == 1:
+                epoch_key, token, _ttl = args
+                return self.values.setdefault(epoch_key, token)
+            key, epoch_key, *write = args
+            if not write:
+                self.values.pop(epoch_key, None)
+                return int(self.values.pop(key, None) is not None)
+            epoch, encoded, _ttl = write
+            if self.values.get(epoch_key) != epoch:
+                return 0
+            self.values[key] = encoded
+            return 1
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def publish(self, channel, message):
+        self.published.append((channel, message))
+        return 1
+
+
+def _reset_alert_cache():
+    alerts._alert_rules_cache._memory.clear()
+    alerts._alert_rules_cache._pending.clear()
+    alerts._MONITOR_DOCUMENT_CACHE.clear()
+
+
+def test_successful_alert_document_save_invalidates_rule_cache_and_monitor_copy(monkeypatch):
+    _reset_alert_cache()
+    saved = []
+    monkeypatch.setattr(alerts, "save_state", lambda *args, **kwargs: saved.append(args))
+    monkeypatch.setattr(alerts, "_document_stamp", lambda _path: (1, 2, 3))
+    alerts._MONITOR_DOCUMENT_CACHE[alerts.ALERTS_FILE] = ((1, 2, 3), {"rules": ["old"]})
+    calls = []
+    cache_key = "_list_alert_rules_cached:():{}"
+    alerts._alert_rules_cache._memory.set(alerts._alert_rules_cache._key(cache_key), {"rules": ["stale"]})
+    monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
+
+    alerts._save_json(alerts.ALERTS_FILE, {"rules": ["new"]})
+
+    assert saved
+    assert calls == [cache_key]
+    assert alerts._MONITOR_DOCUMENT_CACHE[alerts.ALERTS_FILE][1] == {"rules": ["new"]}
+
+
+def test_failed_alert_document_save_does_not_invalidate(monkeypatch):
+    _reset_alert_cache()
+    calls = []
+    monkeypatch.setattr(alerts, "save_state", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk")))
+    monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
+
+    with pytest.raises(OSError):
+        alerts._save_json(alerts.ALERTS_FILE, {"rules": []})
+
+    assert calls == []
+
+
+def test_local_fallback_is_cleared_after_successful_alert_save(monkeypatch):
+    _reset_alert_cache()
+    cache = alerts._alert_rules_cache
+    cache_key = "_list_alert_rules_cached:():{}"
+    cache._memory.set(cache._key(cache_key), {"rules": ["stale"]})
+    monkeypatch.setattr(alerts, "save_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
+    monkeypatch.setattr(cache, "_sync_redis", lambda **_kwargs: None)
+
+    alerts._save_json(alerts.ALERTS_FILE, {"rules": ["fresh"]})
+
+    assert cache._memory.get(cache._key(cache_key)) is None
+
+
+def test_alert_rule_list_refreshes_after_rule_mutations(monkeypatch):
+    _reset_alert_cache()
+    document = {"rules": []}
+    monkeypatch.setattr(alerts, "_load_json", lambda path, default: document if path == alerts.ALERTS_FILE else default)
+    monkeypatch.setattr(alerts, "save_state", lambda _key, value, **_kwargs: document.update(value))
+    monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
+    calls = []
+    monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
+
+    first = alerts.add_alert_rule(alerts.AlertRule(symbol="AAPL", type="above", price=100), auth=True)
+    assert alerts.list_alert_rules(auth=True)["rules"][0]["id"] == first["id"]
+    alerts.set_alert_rule_state(first["id"], alerts.AlertRuleState(paused=True), auth=True)
+    assert alerts.list_alert_rules(auth=True)["rules"][0]["paused"] is True
+    alerts.remove_alert_rule(first["id"], auth=True)
+    assert alerts.list_alert_rules(auth=True)["rules"] == []
+    assert calls == ["_list_alert_rules_cached:():{}"] * 3
+
+
+def test_check_alerts_rule_save_invalidates_cached_rules(monkeypatch):
+    _reset_alert_cache()
+    document = {"rules": [{"id": "r1", "symbol": "AAPL", "type": "time", "at": "00:00", "rung": False, "rearm": False}]}
+    calls = []
+    monkeypatch.setattr(alerts, "_monitor_load", lambda path, default: document if path == alerts.ALERTS_FILE else {})
+    monkeypatch.setattr(alerts, "save_state", lambda _key, value, **_kwargs: document.update(value))
+    monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
+    monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
+    monkeypatch.setattr(alerts, "get_session_phase", lambda _now: "closed")
+
+    alerts.check_alerts(auth=True)
+
+    assert calls == ["_list_alert_rules_cached:():{}"]
+
+
+def test_shared_cache_instance_observes_mutation_invalidation(monkeypatch):
+    from core.cache import Cache
+
+    backend = SharedSyncRedis()
+    monkeypatch.setenv("REDIS_ENABLED", "true")
+    monkeypatch.setattr("core.cache.REDIS_URL", "redis://fake")
+    first = Cache(namespace="alert-rules")
+    second = Cache(namespace="alert-rules")
+    first._sync_client = second._sync_client = backend
+    first._sync_next_connect_at = second._sync_next_connect_at = 0
+    key = "_list_alert_rules_cached:():{}"
+    second.set(key, {"rules": ["stale"]})
+    assert second.get(key) == {"rules": ["stale"]}
+
+    first.invalidate_sync(key)
+
+    assert first._key(key) not in backend.values
+    assert second.get(key) is None
+    assert backend.published
+    assert backend.published[-1][0].startswith(first._key("") + ":")

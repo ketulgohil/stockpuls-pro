@@ -228,6 +228,11 @@ def _monitor_load(path, default):
 
 def _save_json(path, doc):
     save_state(_alert_db_key(path), doc, cache_path=path)
+    if path == ALERTS_FILE:
+        # The file/DB write is authoritative; invalidate derived copies only
+        # after it succeeds so failed saves cannot expose an uncommitted state.
+        _alert_rules_cache.invalidate_sync("_list_alert_rules_cached:():{}")
+        _MONITOR_DOCUMENT_CACHE.pop(path, None)
     stamp = _document_stamp(path)
     if stamp is not None and _load_json is _DEFAULT_LOAD_JSON:
         _MONITOR_DOCUMENT_CACHE[path] = (stamp, doc)

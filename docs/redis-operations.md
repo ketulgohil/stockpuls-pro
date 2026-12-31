@@ -266,21 +266,18 @@ authoritative; Redis is optional and is not a source of truth.
 - **Focused regressions:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local disposable
   PostgreSQL> venv/bin/python -m pytest -q
   tests/test_db_usage_stabilization.py tests/test_alerts_cache_stabilization.py
-  tests/test_paper_idempotency_stabilization.py` — **61 passed, 120
+  tests/test_paper_idempotency_stabilization.py` — **63 passed, 118
   warnings**. The disposable PostgreSQL fixture was available and the scan
   replay regression executed.
 - **Full backend suite:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local
-  disposable PostgreSQL> venv/bin/python -m pytest -q` — **940 passed, 15
-  failed, 651 warnings**. Exact failures:
+  disposable PostgreSQL> venv/bin/python -m pytest -q` — **945 passed, 12
+  failed, 631 warnings**. The latest run's exact failures:
   `tests/test_paper_trading_accounting.py::test_apply_capital_movement_authoritative_db_and_reconcile`,
   `::test_apply_capital_movement_uses_authoritative_db_account_state`,
   `::test_concurrent_competing_withdrawals_prevent_overspending`,
   `::test_derived_snapshot_failure_does_not_abort_committed_movement`,
   `::test_trade_cash_movements_preserve_authoritative_balance`,
   `::test_reset_replaces_authoritative_balance_not_stale_desk_balance`;
-  `tests/test_paper_trading_phase2.py::test_trade_idempotency_replay_does_not_mutate_desk`,
-  `::test_close_replay_cannot_credit_cash_twice`,
-  `::test_ledger_and_desk_charge_identical_fees`; and
   `tests/test_upstox_api.py::test_paper_portfolio_endpoint`,
   `::test_paper_trading_order_flow`,
   `::test_paper_order_rejects_missing_quote_without_committing_cash`,
@@ -292,7 +289,7 @@ authoritative; Redis is optional and is not a source of truth.
   suspension state existed before these tests or when/how it arose; root cause
   is not independently established. These failures are not characterized as
   environmental and the backend suite is not green. No state was cleared to
-  force a pass.
+  force a pass; the latest full-suite result remains non-green.
 - **Frontend:** `npm --prefix frontend test -- --run` — **244 passed (50
   files)**; `npm run typecheck` — passed; `npm run lint` — passed with zero
   ESLint warnings. Vitest emitted existing test stderr about table markup and
@@ -302,4 +299,5 @@ authoritative; Redis is optional and is not a source of truth.
   was contacted, and no Redis keys were read or deleted.
 - **Safety boundary:** no production Redis/database connection, paid
   provisioning, production environment change, Redis flush, deployment, merge,
-  or paper-execution/approval bypass was performed. No code was changed.
+  or paper-execution/approval bypass was performed. No state was cleared to
+  force a pass.

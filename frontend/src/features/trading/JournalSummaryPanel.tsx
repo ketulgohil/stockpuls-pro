@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { openGlobalApiKeyModal } from '@/components/layout/GlobalApiKeyButton';
+import { openGlobalApiKeyModal } from '@/components/layout/authEvents';
 
 export interface JournalDaySummary {
   account_id: string;

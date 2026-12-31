@@ -103,7 +103,10 @@ class Quotes:
         return self.quotes
 
     def quote(self, symbol, now, price, volume=1_000):
-        self.quotes[symbol] = {"last_price": price, "volume": volume, "last_trade_time": now.isoformat()}
+        self.quotes[symbol] = {
+            "last_price": price, "bid": price - 0.5, "ask": price + 0.5,
+            "volume": volume, "last_trade_time": now.isoformat(),
+        }
 
 
 def discovery_record(tags, **levels):
@@ -113,7 +116,7 @@ def discovery_record(tags, **levels):
     }
 
 
-def test_trial_fills_a_daily_setup_only_after_intraday_confirmation(tmp_path, monkeypatch):
+def test_trial_fills_a_daily_setup_only_after_intraday_confirmation(tmp_path, monkeypatch, approve_trial):
     monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: None)
     monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
 
@@ -123,6 +126,7 @@ def test_trial_fills_a_daily_setup_only_after_intraday_confirmation(tmp_path, mo
         "candidates": {"TEST": discovery_record(["breakout_20d"], high20=100.0)},
     }}
     desk.set_enabled(True)
+    approve_trial(desk, "breakout_20d")
     desk.set_strategy_modes({"breakout_20d": "live"})
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
     end = start + timedelta(hours=6, minutes=15)
@@ -157,7 +161,7 @@ def test_trial_fills_a_daily_setup_only_after_intraday_confirmation(tmp_path, mo
     assert len([c for c in desk.candidates if c["source"] == "20-session breakout"]) == 0
 
 
-def test_overlapping_tags_fill_once_and_record_the_overlap(tmp_path, monkeypatch):
+def test_overlapping_tags_fill_once_and_record_the_overlap(tmp_path, monkeypatch, approve_trial):
     monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: None)
     monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
 
@@ -169,6 +173,8 @@ def test_overlapping_tags_fill_once_and_record_the_overlap(tmp_path, monkeypatch
         )},
     }}
     desk.set_enabled(True)
+    approve_trial(desk, "breakout_20d")
+    approve_trial(desk, "reclaim_ma20")
     desk.set_strategy_modes({"breakout_20d": "live", "reclaim_ma20": "live"})
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
     end = start + timedelta(hours=6, minutes=15)
@@ -189,7 +195,7 @@ def test_overlapping_tags_fill_once_and_record_the_overlap(tmp_path, monkeypatch
                for candidate in desk.candidates)
 
 
-def test_restart_does_not_duplicate_a_confirmed_fill(tmp_path, monkeypatch):
+def test_restart_does_not_duplicate_a_confirmed_fill(tmp_path, monkeypatch, approve_trial):
     monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: None)
     monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
 
@@ -201,6 +207,7 @@ def test_restart_does_not_duplicate_a_confirmed_fill(tmp_path, monkeypatch):
     }}
     desk.discovery._save()
     desk.set_enabled(True)
+    approve_trial(desk, "breakout_20d")
     desk.set_strategy_modes({"breakout_20d": "live"})
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
     end = start + timedelta(hours=6, minutes=15)
@@ -288,13 +295,14 @@ def test_shadow_confirmation_is_recorded_without_filling(tmp_path, monkeypatch):
     assert candidate["target"] == 104.1
 
 
-def test_shadow_candidate_does_not_block_a_live_strategy(tmp_path, monkeypatch):
+def test_shadow_candidate_does_not_block_a_live_strategy(tmp_path, monkeypatch, approve_trial):
     monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: None)
     monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
 
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     _seed_breakout(desk, tags=("breakout_20d", "reclaim_ma20"), high20=100.0, ma20=99.5)
     desk.set_enabled(True)
+    approve_trial(desk, "reclaim_ma20")
     desk.set_strategy_modes({"breakout_20d": "shadow", "reclaim_ma20": "live"})
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
     end = start + timedelta(hours=6, minutes=15)
@@ -311,13 +319,14 @@ def test_shadow_candidate_does_not_block_a_live_strategy(tmp_path, monkeypatch):
     assert rows["reclaim_ma20"]["approved_quantity"] == 73
 
 
-def test_stale_discovery_run_cannot_generate_a_paper_entry(tmp_path, monkeypatch):
+def test_stale_discovery_run_cannot_generate_a_paper_entry(tmp_path, monkeypatch, approve_trial):
     monkeypatch.setattr(paper_trial, "preceding_session", lambda day: day - timedelta(days=3))
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     stale = discovery_record(["breakout_20d"], high20=100.0)
     stale["session_date"] = "2026-12-03"
     desk.discovery.state["runs"] = {"2026-12-03": {"candidates": {"TEST": stale}}}
     desk.set_enabled(True)
+    approve_trial(desk, "breakout_20d")
     desk.set_strategy_modes({"breakout_20d": "live"})
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
 

@@ -2,7 +2,9 @@ from fastapi import APIRouter, HTTPException, Query, Path, WebSocket, WebSocketD
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime, time, timedelta
+from types import SimpleNamespace
 
+from core.execution_policy import calculate_fill_price
 from core.upstox.client import UpstoxClient
 from core.upstox.stream import upstox_engine, quote_trade_time
 from core.intraday.orb import ORBScanner
@@ -177,13 +179,13 @@ def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
 )
 async def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verify_api_key)):
     try:
-        price = req.entry_price
-        if price is None:
-            quotes = upstox_engine.get_latest_quotes()
-            quote = quotes.get(req.symbol.upper().replace(".NS", "").replace(".BO", "").strip(), {})
-            price = quote.get("last_price") or quote.get("ltp") or quote.get("price")
-        if price is None:
-            raise ValueError("Valid entry price required")
+        quote = paper_desk._validated_engine_quote(req.symbol, upstox_engine)
+        if req.entry_price is not None and float(req.entry_price) != quote["last_price"]:
+            raise ValueError("client price disagrees with validated engine quote")
+        price = calculate_fill_price(
+            quote["last_price"], "BUY", paper_desk._execution_config()["slippage_bps"]
+        )
+        quoted_engine = SimpleNamespace(get_latest_quotes=lambda: {req.symbol: quote})
         order_id = f"BUY_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}_{req.symbol}"
         _order, _created, new_cash = await paper_repo.apply_trade_cash_movement(
             order_id=order_id,
@@ -204,8 +206,8 @@ async def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verif
             stop_loss=req.stop_loss,
             target=req.target,
             notes=req.notes or "",
-            entry_price=price,
-            engine=upstox_engine
+            entry_price=quote["last_price"],
+            engine=quoted_engine,
         )
         return {"status": "success", "position": position}
     except Exception as e:
@@ -229,7 +231,13 @@ async def close_paper_position(
         )
         if target is None:
             raise ValueError(f"Open position with ID {position_id} not found")
-        price = req.exit_price if req and req.exit_price is not None else target["current_price"]
+        quote = paper_desk._validated_engine_quote(target["symbol"], upstox_engine)
+        if req and req.exit_price is not None and float(req.exit_price) != quote["last_price"]:
+            raise ValueError("client price disagrees with validated engine quote")
+        price = calculate_fill_price(
+            quote["last_price"], "SELL", paper_desk._execution_config()["slippage_bps"]
+        )
+        quoted_engine = SimpleNamespace(get_latest_quotes=lambda: {target["symbol"]: quote})
         order_id = f"SELL_{position_id}_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}"
         proceeds = float(target["quantity"]) * float(price)
         _order, _created, new_cash = await paper_repo.apply_trade_cash_movement(
@@ -244,9 +252,9 @@ async def close_paper_position(
         paper_desk.cash = new_cash - proceeds
         closed = paper_desk.close_position(
             position_id=position_id,
-            exit_price=req.exit_price if req else None,
+            exit_price=price,
             reason=req.reason if req else "MANUAL",
-            engine=upstox_engine
+            engine=quoted_engine,
         )
         return {"status": "success", "position": closed}
     except Exception as e:

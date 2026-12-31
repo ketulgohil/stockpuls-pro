@@ -70,29 +70,8 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
 fi
 
 # Kill any existing processes on our ports
-lsof -ti:8000 | xargs kill -9 2>/dev/null || true
 lsof -ti:5173 | xargs kill -9 2>/dev/null || true
 sleep 1
-
-# Start backend
-log "Starting backend server on http://localhost:8000..."
-cd "$BACKEND_DIR"
-python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload &
-BACKEND_PID=$!
-
-# Wait for backend to be ready
-log "Waiting for backend to be ready..."
-for i in {1..30}; do
-    if curl -s http://localhost:8000/api/market > /dev/null 2>&1; then
-        success "Backend is ready!"
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        error "Backend failed to start in time"
-        exit 1
-    fi
-    sleep 1
-done
 
 # Start frontend
 log "Starting frontend server on http://localhost:5173..."
@@ -115,12 +94,10 @@ for i in {1..30}; do
 done
 
 echo ""
-success "🚀 StockPulse Pro is running!"
+success "🚀 StockPulse Pro frontend is running!"
 echo -e "   ${BLUE}Frontend:${NC} http://localhost:5173"
-echo -e "   ${BLUE}Backend API:${NC} http://localhost:8000"
-echo -e "   ${BLUE}API Docs:${NC} http://localhost:8000/docs"
 echo ""
-log "Press Ctrl+C to stop all servers"
+log "Press Ctrl+C to stop the server"
 
 # Wait for processes
-wait $BACKEND_PID $FRONTEND_PID
+wait $FRONTEND_PID

@@ -25,7 +25,33 @@ class Quotes:
         }
 
 
-def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch):
+def test_scan_throttles_volatile_snapshot_writes_but_persists_trade_changes(tmp_path, monkeypatch):
+    from core import state_store
+
+    writes = []
+    original_save = state_store.save_state
+    monkeypatch.setattr(
+        state_store,
+        "save_state",
+        lambda key, payload, **kwargs: (writes.append(key), original_save(key, payload, **kwargs))[1],
+    )
+    desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
+    initial_writes = len(writes)
+
+    start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
+    end = start + timedelta(hours=6, minutes=15)
+    broker = Quotes()
+    for index in range(4):
+        when = start + timedelta(minutes=index)
+        broker.quote("TEST", when, 100 + index)
+        desk.scan(broker, when, [(start, end)])
+    assert len(writes) == initial_writes
+
+    desk.execute_buy("TEST", 1, 90.0, 120.0, entry_price=100.0)
+    assert len(writes) == initial_writes + 1
+
+
+def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch, approve_trial):
     monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: {
         "stop_loss": 95, "target_1": 110,
     })
@@ -33,6 +59,8 @@ def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch)
     path = tmp_path / "trial.json"
     desk = paper_trial.PaperTrialDesk(path)
     assert desk.cash == 50_000
+    approve_trial(desk, "orb")
+    desk.set_strategy_modes({"orb": "live"})
     desk.set_enabled(True)
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
     end = start + timedelta(hours=6, minutes=15)
@@ -47,7 +75,8 @@ def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch)
     position = desk.positions[0]
     assert position["symbol"] == "TEST"
     assert position["quantity"] == 75
-    assert desk.cash == 42_500
+    # Automated buys include the configured 5 bps adverse fill (100 -> 100.05).
+    assert desk.cash == pytest.approx(50_000 - 75 * 100.05)
     assert any(candidate["result"] == "Above available position budget" for candidate in desk.candidates)
     assert any(candidate["rejection_reason"] == "budget" for candidate in desk.candidates)
     assert any(candidate["proposed_quantity"] == 0 for candidate in desk.candidates
@@ -62,10 +91,11 @@ def test_trial_observes_budget_and_exits_even_when_paused(tmp_path, monkeypatch)
     broker.quote("TEST.NS", when, 102)
     desk.scan(broker, when, [(start, end)])
     assert position["exit_reason"] == "SESSION_EXIT"
-    assert desk.cash == 50_150
+    # The session exit also applies 5 bps adverse slippage (102 -> 101.949).
+    assert desk.cash == pytest.approx(50_000 - 75 * 100.05 + 75 * 101.949)
     restored = paper_trial.PaperTrialDesk(path)
     assert not restored.auto_trade_enabled
-    assert restored.review()["realized_pnl"] == 150
+    assert restored.review()["realized_pnl"] == pytest.approx(75 * (101.949 - 100.05))
 
 
 def test_manual_and_automated_trial_high_water_marks_are_isolated(tmp_path):
@@ -347,17 +377,19 @@ def test_new_rules_default_to_shadow_and_baselines_are_live(tmp_path):
     desk = paper_trial.PaperTrialDesk(tmp_path / "trial.json")
     modes = {row["key"]: row["mode"] for row in desk.review()["strategies"]}
 
-    assert modes["orb"] == "live"
-    assert modes["confluence"] == "live"
+    assert modes["orb"] == "shadow"
+    assert modes["confluence"] == "shadow"
     assert modes["breakout_20d"] == "shadow"
     assert modes["reclaim_ma20"] == "shadow"
     assert modes["bull_flag"] == "shadow"
     assert modes["oversold_bounce"] == "shadow"
 
 
-def test_strategy_modes_persist_and_reject_bad_values(tmp_path):
+def test_strategy_modes_persist_and_reject_bad_values(tmp_path, approve_trial):
     path = tmp_path / "trial.json"
     desk = paper_trial.PaperTrialDesk(path)
+    approve_trial(desk, "breakout_20d")
+    approve_trial(desk, "bull_flag")
     desk.set_strategy_modes({"breakout_20d": "live", "bull_flag": "live"})
 
     restored = paper_trial.PaperTrialDesk(path)
@@ -415,6 +447,7 @@ def test_missed_close_reconciles_from_last_mark_after_restart(tmp_path):
     desk.scan(broker, end, [(start, end)])
     desk.scan(broker, end + timedelta(minutes=1), [(start, end)])
     assert desk.positions[0]["exit_reason"] == "SESSION_EXIT_LAST_MARK"
-    assert desk.positions[0]["exit_price"] == 102
-    assert desk.cash == 50_010
+    # The fresh, validated 102 quote is used after restart, with 5 bps sell slippage.
+    assert desk.positions[0]["exit_price"] == pytest.approx(101.949)
+    assert desk.cash == pytest.approx(50_000 - 5 * 100 + 5 * 101.949)
     assert desk.review_history.review("2026-12-07")["totals"]["exits"] == 1

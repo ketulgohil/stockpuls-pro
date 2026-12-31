@@ -172,7 +172,7 @@ def test_api_auth_and_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_API_KEY", "test-secret-key")
     from core import auth
     monkeypatch.setattr(auth, "CONFIG_FILE", tmp_path / "no_auth_config.json")
-    monkeypatch.setattr(auth, "_api_key", None, raising=False)
+    monkeypatch.setattr(auth, "_API_KEY", None)
     monkeypatch.setattr(auth, "_runtime_key", None, raising=False)
 
     from api import strategy_lab_reports

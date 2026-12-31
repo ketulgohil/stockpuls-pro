@@ -195,8 +195,37 @@ def _load_json(path, default):
     )
 
 
+_DEFAULT_LOAD_JSON = _load_json
+_MONITOR_DOCUMENT_CACHE = {}
+
+
+def _document_stamp(path):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _monitor_load(path, default):
+    if _load_json is not _DEFAULT_LOAD_JSON:
+        return _load_json(path, default)
+    stamp = _document_stamp(path)
+    cached = _MONITOR_DOCUMENT_CACHE.get(path)
+    if cached is not None and stamp is not None and cached[0] == stamp:
+        return cached[1]
+    doc = _load_json(path, default)
+    after = _document_stamp(path)
+    if after is not None:
+        _MONITOR_DOCUMENT_CACHE[path] = (after, doc)
+    return doc
+
+
 def _save_json(path, doc):
     save_state(_alert_db_key(path), doc, cache_path=path)
+    stamp = _document_stamp(path)
+    if stamp is not None and _load_json is _DEFAULT_LOAD_JSON:
+        _MONITOR_DOCUMENT_CACHE[path] = (stamp, doc)
 
 
 def _serialize_alert_changes(handler):
@@ -403,8 +432,10 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
     """Check which alerts have fired since last check. Each rings once."""
     try:
         now = datetime.datetime.now(IST)
-        rules = _load_json(ALERTS_FILE, {"rules": []})
-        state = _load_json(ALERT_STATE_FILE, {})
+        rules = _monitor_load(ALERTS_FILE, {"rules": []})
+        state = _monitor_load(ALERT_STATE_FILE, {})
+        rules_dirty = False
+        state_dirty = False
         rang = []
         checked_at = now.isoformat()
 
@@ -473,7 +504,9 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                     continue
                 sample_key = f"sample|{r['id']}"
                 previous = state.get(sample_key)
-                state[sample_key] = sample
+                if previous != sample:
+                    state[sample_key] = sample
+                    state_dirty = True
                 threshold = 0 if atype.startswith("ma_") else r["price"]
                 if transition(atype, previous, sample, threshold, r.get("upper")):
                     fired = True
@@ -544,6 +577,7 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 r["telegram_attempts"] = 0
                 r["telegram_error"] = None
                 _record_alert_change(rules, "trigger", r.get("id"), sym)
+                rules_dirty = True
                 rang.append({
                     "id": r.get("id"),
                     "symbol": sym,
@@ -554,6 +588,7 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 })
                 if key is not None:
                     state[key] = True
+                    state_dirty = True
 
         # Deliver fired alerts (and retry any failed deliveries) via Telegram when opted in
         for rule in rules.get("rules", []):
@@ -574,6 +609,7 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 rung_ts = str(rung_at_raw)
             message = format_alert_telegram(rule, body, rung_ts)
             rule["telegram_attempts"] = attempts + 1
+            rules_dirty = True
             result = send_telegram_message(message, parse_mode="HTML", channel="alerts")
             if isinstance(result, dict) and result.get("ok"):
                 rule["telegram_sent"] = True
@@ -591,9 +627,11 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                     error_text,
                 )
 
-        # Persist updated rules (rung flags) and state
-        _save_json(ALERTS_FILE, rules)
-        _save_json(ALERT_STATE_FILE, state)
+        # Persist only documents that actually changed.
+        if rules_dirty:
+            _save_json(ALERTS_FILE, rules)
+        if state_dirty:
+            _save_json(ALERT_STATE_FILE, state)
 
         return {"rang": rang, "checked_at": checked_at}
     except Exception as e:

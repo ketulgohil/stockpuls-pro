@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, ApiError, setSessionToken } from '@/api/client';
-import { notifyAuthTokenChanged } from '@/components/layout/GlobalApiKeyButton';
+import { notifyAuthTokenChanged } from '@/components/layout/authEvents';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 

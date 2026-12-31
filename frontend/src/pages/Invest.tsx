@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, RefreshCw, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, setSessionToken } from '@/api/client';
-import { notifyAuthTokenChanged } from '@/components/layout/GlobalApiKeyButton';
+import { notifyAuthTokenChanged } from '@/components/layout/authEvents';
 import { livePortfolioOptions, useLivePortfolio } from '@/api/livePortfolio';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

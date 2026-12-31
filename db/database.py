@@ -9,6 +9,7 @@ from typing import Any, AsyncGenerator, Dict, Tuple
 from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -96,8 +97,7 @@ async_engine = create_async_engine(
     ASYNC_DATABASE_URL,
     echo=False,
     pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20,
+    **({"poolclass": NullPool} if os.getenv("TESTING") == "1" else {"pool_size": 10, "max_overflow": 20}),
     connect_args=ASYNC_CONNECT_ARGS,
 )
 

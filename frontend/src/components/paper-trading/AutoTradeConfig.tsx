@@ -3,7 +3,7 @@ import { Activity, Bell, ChevronRight, ShieldAlert, Settings2, Zap, FileText } f
 import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions, TRIAL_KEY, TRIAL_PATH, type Trial } from '@/features/trading/paperAutoTrial';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, setSessionToken } from '@/api/client';
-import { notifyAuthTokenChanged } from '@/components/layout/GlobalApiKeyButton';
+import { notifyAuthTokenChanged } from '@/components/layout/authEvents';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatQuotePrice } from '@/api/liveQuotes';

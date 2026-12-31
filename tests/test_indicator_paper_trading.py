@@ -247,6 +247,7 @@ def test_agp123r_shadow_only_and_immutable_approved_versions(tmp_path):
         tampered.approve_trial_strategy("agp123r", approved_by="ops", verified=False)
 
     # Approving with authenticated_identity replaces caller-supplied approved_by
+    tampered.update_strategy_config("agp123r", {})
     agp_cfg = tampered.strategy_configs["agp123r"]
     agp_artifact = tampered.register_validation_artifact(
         strategy_id="agp123r",

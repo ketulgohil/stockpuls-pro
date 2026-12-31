@@ -4,7 +4,7 @@ import { cn } from './cn';
 
 type FlashDirection = 'up' | 'down' | null;
 
-export function usePriceFlash(value: number | null | undefined): {
+function usePriceFlash(value: number | null | undefined): {
   direction: FlashDirection;
   tick: number;
 } {

@@ -107,10 +107,13 @@ class Quotes:
         return self.quotes
 
     def quote(self, symbol, now, price, volume=1_000):
-        self.quotes[symbol] = {"last_price": price, "volume": volume, "last_trade_time": now.isoformat()}
+        self.quotes[symbol] = {
+            "last_price": price, "bid": price - 0.5, "ask": price + 0.5,
+            "volume": volume, "last_trade_time": now.isoformat(),
+        }
 
 
-def test_trial_persists_candidate_fill_and_exit_review(tmp_path, monkeypatch):
+def test_trial_persists_candidate_fill_and_exit_review(tmp_path, monkeypatch, approve_trial):
     monkeypatch.setattr(paper_trial.ORBScanner, "scan", lambda self, symbol, engine: None)
     monkeypatch.setattr(paper_trial.ConfluenceSignalEngine, "evaluate", lambda *args, **kwargs: None)
 
@@ -126,7 +129,7 @@ def test_trial_persists_candidate_fill_and_exit_review(tmp_path, monkeypatch):
         }},
     }}
     desk.set_enabled(True)
-    desk.approve_trial_strategy("breakout_20d", approved_by="ops", verified=True)
+    approve_trial(desk, "breakout_20d")
     desk.set_strategy_modes({"breakout_20d": "live"})
     start = datetime(2026, 12, 7, 9, 15, tzinfo=IST)
     end = start + timedelta(hours=6, minutes=15)

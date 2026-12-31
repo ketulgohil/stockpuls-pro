@@ -5,7 +5,7 @@ import math
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, List, Optional, Dict, Tuple
 from datetime import datetime, date, timedelta, timezone
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func, delete, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,6 +73,105 @@ def _order_matches(
         and math.isclose(float(existing.quantity), float(qty), rel_tol=0.0, abs_tol=1e-9)
         and math.isclose(float(existing.price), float(price), rel_tol=0.0, abs_tol=1e-9)
     )
+
+
+_CLOSED_TRADES_SQL = """
+WITH RECURSIVE ranked AS (
+    SELECT id, symbol, UPPER(side) AS side, quantity, price,
+           COALESCE(fees, 0.0) AS fees, CAST(filled_at AS TEXT) AS filled_at,
+           CAST(ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY filled_at, id) AS INTEGER) AS rn
+    FROM paper_orders
+    WHERE UPPER(side) IN ('BUY', 'SELL')
+),
+sim AS (
+    SELECT
+        symbol, rn, side, quantity, price, fees, filled_at,
+        CAST(0.0 AS DOUBLE PRECISION) AS prev_qty,
+        CAST(0.0 AS DOUBLE PRECISION) AS prev_avg_price,
+        CAST(0.0 AS DOUBLE PRECISION) AS prev_fee_pool,
+        CAST(NULL AS TEXT) AS prev_buy_at,
+        CAST(CASE WHEN side = 'BUY' THEN quantity ELSE 0.0 END AS DOUBLE PRECISION) AS hold_qty,
+        CAST(CASE WHEN side = 'BUY' THEN price ELSE 0.0 END AS DOUBLE PRECISION) AS avg_price,
+        CAST(CASE WHEN side = 'BUY' THEN fees ELSE 0.0 END AS DOUBLE PRECISION) AS fee_pool,
+        CAST(CASE WHEN side = 'BUY' THEN filled_at ELSE NULL END AS TEXT) AS buy_at
+    FROM ranked
+    WHERE rn = 1
+    UNION ALL
+    SELECT
+        r.symbol, r.rn, r.side, r.quantity, r.price, r.fees, r.filled_at,
+        s.hold_qty, s.avg_price, s.fee_pool, s.buy_at,
+        CAST(
+            CASE
+                WHEN r.side = 'BUY' THEN s.hold_qty + r.quantity
+                WHEN r.side = 'SELL' AND r.quantity + 1e-9 < s.hold_qty THEN s.hold_qty - r.quantity
+                ELSE 0.0
+            END AS DOUBLE PRECISION
+        ) AS hold_qty,
+        CAST(
+            CASE
+                WHEN r.side = 'BUY' AND s.hold_qty <= 1e-9 THEN r.price
+                WHEN r.side = 'BUY' THEN
+                    (s.avg_price * s.hold_qty + r.price * r.quantity) / (s.hold_qty + r.quantity)
+                WHEN r.side = 'SELL' AND r.quantity + 1e-9 < s.hold_qty THEN s.avg_price
+                WHEN r.side = 'SELL' AND s.hold_qty > 1e-9 THEN 0.0
+                ELSE s.avg_price
+            END AS DOUBLE PRECISION
+        ) AS avg_price,
+        CAST(
+            CASE
+                WHEN r.side = 'BUY' THEN s.fee_pool + r.fees
+                WHEN r.side = 'SELL' AND s.hold_qty > 1e-9 AND r.quantity + 1e-9 < s.hold_qty
+                    THEN s.fee_pool - s.fee_pool * r.quantity / s.hold_qty
+                WHEN r.side = 'SELL' AND s.hold_qty > 1e-9 THEN 0.0
+                ELSE s.fee_pool
+            END AS DOUBLE PRECISION
+        ) AS fee_pool,
+        CAST(
+            CASE
+                WHEN r.side = 'BUY' AND s.hold_qty <= 1e-9 THEN r.filled_at
+                WHEN r.side = 'BUY' THEN s.buy_at
+                WHEN r.side = 'SELL' AND r.quantity + 1e-9 < s.hold_qty THEN s.buy_at
+                ELSE NULL
+            END AS TEXT
+        ) AS buy_at
+    FROM sim s
+    JOIN ranked r ON r.symbol = s.symbol AND r.rn = s.rn + 1
+)
+SELECT
+    symbol,
+    CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END AS trade_qty,
+    prev_avg_price AS entry_price,
+    price AS exit_price,
+    (price - prev_avg_price) * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) AS gross_pnl,
+    prev_fee_pool * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / prev_qty
+        + CASE WHEN quantity > 0
+            THEN fees * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / quantity
+            ELSE 0.0 END AS total_fees,
+    (price - prev_avg_price) * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END)
+        - (prev_fee_pool * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / prev_qty
+           + CASE WHEN quantity > 0
+               THEN fees * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / quantity
+               ELSE 0.0 END) AS realized_pnl,
+    prev_buy_at AS entry_at,
+    filled_at AS exit_at
+FROM sim
+WHERE side = 'SELL' AND prev_qty > 1e-9
+ORDER BY exit_at, symbol
+"""
+
+
+def _coerce_db_datetime(value) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    text_value = str(value).strip().replace("T", " ")
+    if "+" in text_value:
+        text_value = text_value.split("+", 1)[0].strip()
+    if text_value.endswith("Z"):
+        text_value = text_value[:-1]
+    if "." in text_value:
+        head, tail = text_value.split(".", 1)
+        text_value = f"{head}.{tail[:6]}"
+    return datetime.fromisoformat(text_value)
 
 
 class PaperTradingRepo:
@@ -656,18 +755,18 @@ class PaperTradingRepo:
         return trades
 
     @staticmethod
-    def compute_equity_curve(
-        orders: List,
+    def compute_equity_curve_from_events(
+        trades: List[Dict],
+        cash_flows: List,
         initial_capital: float,
         total_portfolio_value: float,
         *,
         days: int = 30,
         today: Optional[date] = None,
     ) -> List[Dict]:
-        """Build equity curve over actual event dates separating cash flows from trading PnL."""
+        """Build equity curve from pre-aggregated trade and cash-flow events."""
         end_day = today or datetime.utcnow().date()
         cutoff = end_day - timedelta(days=max(1, int(days)) - 1)
-        trades = PaperTradingRepo.reconstruct_closed_trades(orders)
 
         pnl_by_day: Dict[str, float] = {}
         flows_by_day: Dict[str, float] = {}
@@ -675,13 +774,21 @@ class PaperTradingRepo:
             d = t.get("exit_date")
             if d:
                 pnl_by_day[d] = pnl_by_day.get(d, 0.0) + float(t.get("realized_pnl", 0.0))
-        for o in orders:
-            side = str(o.side).upper()
-            d = o.filled_at.date().isoformat()
+        for flow in cash_flows:
+            if isinstance(flow, dict):
+                side, quantity, price, filled_at = (
+                    flow.get("side"), flow.get("quantity"), flow.get("price"), flow.get("filled_at")
+                )
+            elif hasattr(flow, "side"):
+                side, quantity, price, filled_at = flow.side, flow.quantity, flow.price, flow.filled_at
+            else:
+                side, quantity, price, filled_at = flow[0], flow[1], flow[2], flow[3]
+            side = str(side).upper()
+            d = _coerce_db_datetime(filled_at).date().isoformat()
             if side == "DEPOSIT":
-                flows_by_day[d] = flows_by_day.get(d, 0.0) + float(o.quantity) * float(o.price)
+                flows_by_day[d] = flows_by_day.get(d, 0.0) + float(quantity) * float(price)
             elif side == "WITHDRAWAL":
-                flows_by_day[d] = flows_by_day.get(d, 0.0) - float(o.quantity) * float(o.price)
+                flows_by_day[d] = flows_by_day.get(d, 0.0) - float(quantity) * float(price)
 
         all_event_days = sorted(set(pnl_by_day) | set(flows_by_day))
         total_net_flows = sum(flows_by_day.values())
@@ -711,10 +818,75 @@ class PaperTradingRepo:
             points[-1]["value"] = round(float(total_portfolio_value), 2)
         return points
 
+    @staticmethod
+    def compute_equity_curve(
+        orders: List,
+        initial_capital: float,
+        total_portfolio_value: float,
+        *,
+        days: int = 30,
+        today: Optional[date] = None,
+    ) -> List[Dict]:
+        """Build equity curve over actual event dates separating cash flows from trading PnL."""
+        trades = PaperTradingRepo.reconstruct_closed_trades(orders)
+        cash_flows = [
+            o for o in orders if str(getattr(o, "side", "")).upper() in ("DEPOSIT", "WITHDRAWAL")
+        ]
+        return PaperTradingRepo.compute_equity_curve_from_events(
+            trades,
+            cash_flows,
+            initial_capital,
+            total_portfolio_value,
+            days=days,
+            today=today,
+        )
+
     async def get_closed_trades(self) -> List[Dict]:
-        """Return all closed trades with entry/exit and pro-rated fees for analytics."""
-        orders = await self.get_orders(limit=None)
-        return self.reconstruct_closed_trades(orders)
+        """Return closed trades computed in SQL without loading full order history."""
+        rows = None
+        async with await self.get_session() as s:
+            result = await s.execute(text(_CLOSED_TRADES_SQL))
+            candidate = result.all() if hasattr(result, "all") else None
+            if isinstance(candidate, list):
+                rows = candidate
+        if rows is None:
+            orders = await self.get_orders(limit=None)
+            return self.reconstruct_closed_trades(orders)
+
+        trades: List[Dict] = []
+        for row in rows:
+            symbol, qty, entry_price, exit_price, gross_pnl, fees, realized_pnl, entry_at, exit_at = tuple(row)
+            entry_dt = _coerce_db_datetime(entry_at)
+            exit_dt = _coerce_db_datetime(exit_at)
+            trades.append({
+                "symbol": symbol,
+                "quantity": float(qty),
+                "entry_price": float(entry_price),
+                "exit_price": float(exit_price),
+                "gross_pnl": round(float(gross_pnl), 4),
+                "fees": round(float(fees), 4),
+                "realized_pnl": round(float(realized_pnl), 4),
+                "entry_date": entry_dt.date().isoformat(),
+                "exit_date": exit_dt.date().isoformat(),
+                "holding_days": (exit_dt.date() - entry_dt.date()).days,
+            })
+        return trades
+
+    async def get_cash_flows(self) -> List[tuple]:
+        """Return only deposit/withdrawal orders needed for the equity curve."""
+        async with await self.get_session() as s:
+            result = await s.execute(
+                select(
+                    PaperOrder.side,
+                    PaperOrder.quantity,
+                    PaperOrder.price,
+                    PaperOrder.filled_at,
+                )
+                .where(func.upper(PaperOrder.side).in_(("DEPOSIT", "WITHDRAWAL")))
+                .order_by(PaperOrder.filled_at.asc())
+            )
+            rows = result.all() if hasattr(result, "all") else []
+            return rows if isinstance(rows, list) else []
 
     # --- Equity Snapshots (daily at 15:30 IST) ---
     async def save_equity_snapshot(self, total_value: float, cash: float, date: date = None):

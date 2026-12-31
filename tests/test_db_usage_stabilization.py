@@ -78,6 +78,64 @@ def test_durable_usage_updates_are_thread_safe(tmp_path, monkeypatch):
     assert db_usage.usage_snapshot()["day"]["queries"] == 200
 
 
+def test_usage_counters_coordinate_trackers_and_restore_checkpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    from core import db_usage
+
+    class SharedRedis:
+        def __init__(self):
+            self.values = {}
+
+        def hsetnx(self, key, field, value):
+            self.values.setdefault(key, {}).setdefault(field, int(value))
+
+        def hincrby(self, key, field, value):
+            values = self.values.setdefault(key, {})
+            values[field] = values.get(field, 0) + int(value)
+            return values[field]
+
+        def hgetall(self, key):
+            return dict(self.values.get(key, {}))
+
+    redis = SharedRedis()
+    now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
+    first = db_usage.UsageTracker(path=str(tmp_path / "usage.json"), clock=lambda: now,
+                                  redis_client=redis)
+    second = db_usage.UsageTracker(path=str(tmp_path / "usage.json"), clock=lambda: now,
+                                   redis_client=redis)
+    first.add(queries=2, result_bytes=7)
+    second.add(queries=3, result_bytes=11)
+    first.add_request({})
+    second.add_request({})
+    assert first.current_snapshot()["day"] == {
+        "queries": 5, "result_bytes": 18, "requests": 2,
+    }
+    first.flush()
+    reloaded = db_usage.UsageTracker(path=str(tmp_path / "usage.json"), clock=lambda: now,
+                                     redis_client=redis)
+    assert reloaded.current_snapshot()["day"] == {
+        "queries": 5, "result_bytes": 18, "requests": 2,
+    }
+
+
+def test_usage_counter_file_fallback_coordinates_trackers(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    from core import db_usage
+
+    path = str(tmp_path / "fallback.json")
+    now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
+    first = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=None)
+    second = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=None)
+    first.add(queries=2, result_bytes=7)
+    second.add(queries=3, result_bytes=11)
+    first.add_request({})
+    second.add_request({})
+    assert db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=None).current_snapshot()["day"] == {
+        "queries": 5, "result_bytes": 18, "requests": 2,
+    }
+
+
 def test_tracker_directory_creation_failure_does_not_break_recording(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
     from core import db_usage

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
@@ -86,9 +87,13 @@ def _now() -> datetime:
 
 
 class UsageTracker:
-    def __init__(self, path: str | None = None, clock: Callable[[], datetime] | None = None):
+    _FIELDS = ("queries", "result_bytes", "requests")
+
+    def __init__(self, path: str | None = None, clock: Callable[[], datetime] | None = None,
+                 redis_client=None):
         self.path = Path(path or os.getenv("DB_USAGE_PATH", "data/db_usage.json"))
         self.clock = clock or _now
+        self.redis_client = redis_client
         self.lock = threading.RLock()
         self.last_flush = 0.0
         self.data: dict[str, Any] = {"daily": {}, "monthly": {}}
@@ -98,6 +103,91 @@ class UsageTracker:
             self.data.setdefault("monthly", {})
         except (OSError, ValueError, TypeError):
             pass
+
+    @contextmanager
+    def _file_lock(self):
+        """Serialize fallback/checkpoint read-modify-write across processes."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.with_name(f".{self.path.name}.lock")
+        with lock_path.open("a") as lock_file:
+            try:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _redis(self):
+        if self.redis_client is not None:
+            return self.redis_client
+        try:
+            from core import cache
+            if not cache.REDIS_URL or os.getenv("REDIS_ENABLED", "true").lower() != "true":
+                return None
+            if cache.redis_sync is None:
+                return None
+            self.redis_client = cache.redis_sync.Redis.from_url(
+                cache.REDIS_URL, decode_responses=True, socket_connect_timeout=1,
+                socket_timeout=1,
+            )
+            return self.redis_client
+        except Exception:
+            return None
+
+    @staticmethod
+    def _redis_key(period, key):
+        return f"stockpulse:db-usage:v1:{period}:{key}"
+
+    def _seed_redis(self, client, period, key):
+        entry = self.data[period].get(key, {})
+        redis_key = self._redis_key(period, key)
+        for field in self._FIELDS:
+            client.hsetnx(redis_key, field, int(entry.get(field, 0)))
+        return redis_key
+
+    def _read_redis(self, client, period, key):
+        redis_key = self._seed_redis(client, period, key)
+        raw = client.hgetall(redis_key) or {}
+        return {field: int(raw.get(field, raw.get(field.encode(), 0))) for field in self._FIELDS}
+
+    def _apply_delta(self, period, key, delta):
+        client = self._redis()
+        if client is not None:
+            try:
+                redis_key = self._seed_redis(client, period, key)
+                for field, amount in delta.items():
+                    if amount:
+                        client.hincrby(redis_key, field, int(amount))
+                self.data[period][key] = self._read_redis(client, period, key)
+                return
+            except Exception:
+                # Redis may have accepted an increment before a later operation
+                # failed. Keep the accepted absolute total as fallback baseline.
+                try:
+                    self.data[period][key] = self._read_redis(client, period, key)
+                except Exception:
+                    pass
+                self.redis_client = None
+                logger.warning("Database usage Redis increment failed; using file checkpoint")
+        # Fallback is file-authoritative and protected across worker processes.
+        try:
+            with self._file_lock():
+                try:
+                    shared = json.loads(self.path.read_text())
+                except (OSError, ValueError, TypeError):
+                    shared = {}
+                for section in ("daily", "monthly"):
+                    shared.setdefault(section, {})
+                shared.setdefault("neon_provider", self.data.get("neon_provider", {}))
+                entry = self._entry(shared[period], key)
+                for field, amount in delta.items():
+                    entry[field] += int(amount)
+                self.data = shared
+                self._flush_locked(file_locked=True)
+        except OSError:
+            entry = self._entry(self.data[period], key)
+            for field, amount in delta.items():
+                entry[field] += int(amount)
 
     def _period(self):
         current = self.clock().astimezone(timezone.utc)
@@ -109,17 +199,16 @@ class UsageTracker:
     def add(self, queries=0, result_bytes=0):
         with self.lock:
             day, month = self._period()
-            for bucket, key in ((self.data["daily"], day), (self.data["monthly"], month)):
-                entry = self._entry(bucket, key)
-                entry["queries"] += queries
-                entry["result_bytes"] += result_bytes
+            delta = {"queries": queries, "result_bytes": result_bytes}
+            for period, key in (("daily", day), ("monthly", month)):
+                self._apply_delta(period, key, delta)
             self._flush_if_due()
 
     def add_request(self, usage):
         with self.lock:
             day, month = self._period()
-            for bucket, key in ((self.data["daily"], day), (self.data["monthly"], month)):
-                self._entry(bucket, key)["requests"] += 1
+            for period, key in (("daily", day), ("monthly", month)):
+                self._apply_delta(period, key, {"requests": 1})
             self._flush_if_due()
 
     def _flush_if_due(self):
@@ -130,17 +219,57 @@ class UsageTracker:
         if time.monotonic() - self.last_flush >= interval:
             self._flush_locked()
 
-    def _flush_locked(self):
+    def _flush_locked(self, file_locked=False):
+        client = self._redis()
+        if client is not None:
+            try:
+                for period in ("daily", "monthly"):
+                    for key in list(self.data[period]):
+                        self.data[period][key] = self._read_redis(client, period, key)
+            except Exception:
+                logger.warning("Database usage Redis checkpoint read failed; preserving local checkpoint")
+                client = None
+        file_lock = None
+        if not file_locked:
+            try:
+                file_lock = self._file_lock()
+                file_lock.__enter__()
+            except OSError:
+                file_lock = None
+        if file_lock is not None:
+            try:
+                try:
+                    shared = json.loads(self.path.read_text())
+                except (OSError, ValueError, TypeError):
+                    shared = {}
+                for section in ("daily", "monthly"):
+                    shared.setdefault(section, {})
+                    for key, entry in self.data[section].items():
+                        prior = shared[section].get(key, {})
+                        if client is None:
+                            # Redis counters are absolute; fallback mutations already
+                            # merged into shared while holding this lock.
+                            entry = {field: max(int(entry.get(field, 0)), int(prior.get(field, 0)))
+                                     for field in self._FIELDS}
+                        shared[section][key] = entry
+                if "neon_provider" in self.data:
+                    shared["neon_provider"] = self.data["neon_provider"]
+                self.data = shared
+            except Exception:
+                file_lock.__exit__(None, None, None)
+                raise
         for section, keep in (("daily", 35), ("monthly", 13)):
             keys = sorted(self.data[section])
             self.data[section] = {key: self.data[section][key] for key in keys[-keep:]}
         temp_path = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            checkpoint = dict(self.data)
+            checkpoint["_checkpoint_version"] = 1
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
                                              prefix=f".{self.path.name}.", delete=False) as temp:
                 temp_path = temp.name
-                json.dump(self.data, temp, sort_keys=True)
+                json.dump(checkpoint, temp, sort_keys=True)
                 temp.flush()
                 os.fsync(temp.fileno())
             os.replace(temp_path, self.path)
@@ -154,6 +283,9 @@ class UsageTracker:
                     pass
             logger.warning("Database usage tracker flush failed")
             return False
+        finally:
+            if file_lock is not None:
+                file_lock.__exit__(None, None, None)
 
     def flush(self):
         with self.lock:
@@ -166,6 +298,13 @@ class UsageTracker:
     def current_snapshot(self):
         with self.lock:
             day, month = self._period()
+            client = self._redis()
+            if client is not None:
+                try:
+                    self.data["daily"][day] = self._read_redis(client, "daily", day)
+                    self.data["monthly"][month] = self._read_redis(client, "monthly", month)
+                except Exception:
+                    logger.warning("Database usage Redis snapshot failed; using checkpoint")
             return {"day": dict(self.data["daily"].get(day, {})),
                     "month": dict(self.data["monthly"].get(month, {}))}
 

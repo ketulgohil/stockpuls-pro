@@ -56,7 +56,7 @@ def test_successful_alert_document_save_invalidates_rule_cache_and_monitor_copy(
     alerts._alert_rules_cache._memory.set(alerts._alert_rules_cache._key(cache_key), {"rules": ["stale"]})
     monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
 
-    alerts._save_json(alerts.ALERTS_FILE, {"rules": ["new"]})
+    alerts._save_json(alerts.ALERTS_FILE, {"rules": ["new"]}, authoritative=True)
 
     assert saved
     assert calls == [cache_key]
@@ -70,7 +70,7 @@ def test_failed_alert_document_save_does_not_invalidate(monkeypatch):
     monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
 
     with pytest.raises(OSError):
-        alerts._save_json(alerts.ALERTS_FILE, {"rules": []})
+        alerts._save_json(alerts.ALERTS_FILE, {"rules": []}, authoritative=True)
 
     assert calls == []
 
@@ -82,7 +82,7 @@ def test_false_alert_document_save_does_not_invalidate(monkeypatch):
     monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
 
     with pytest.raises(alerts.AlertError):
-        alerts._save_json(alerts.ALERTS_FILE, {"rules": []})
+        alerts._save_json(alerts.ALERTS_FILE, {"rules": []}, authoritative=True)
 
     assert calls == []
 
@@ -267,6 +267,45 @@ def test_real_authoritative_rule_save_failure_does_not_write_local_snapshot(monk
     assert invalidations == []
 
 
+def test_quote_snapshot_keeps_non_authoritative_local_fallback(monkeypatch, tmp_path):
+    from db import database
+
+    _reset_alert_cache()
+    rules_path = tmp_path / "alerts.json"
+    prices_path = tmp_path / "prices.json"
+    monkeypatch.setattr(alerts, "ALERTS_FILE", str(rules_path))
+    monkeypatch.setattr(alerts, "_alert_db_key", lambda _path: "prices")
+    monkeypatch.setattr(
+        alerts, "latest_quote",
+        lambda _symbol: {"price": 123.4, "change": 1.2, "changePercent": 0.98},
+        raising=False,
+    )
+
+    class FailingCommitSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, _statement):
+            return type("Result", (), {"rowcount": 1})()
+
+        def commit(self):
+            raise OSError("database commit failed")
+
+        def rollback(self):
+            pass
+
+    monkeypatch.setattr(database, "sync_session_factory", lambda: FailingCommitSession())
+
+    result = alerts.alert_quote("AAPL", alerts.QuoteRequest(symbol="AAPL"), auth=True)
+
+    assert result["symbol"] == "AAPL"
+    assert result["price"] == 123.4
+    assert __import__("json").loads(prices_path.read_text())["price"] == 123.4
+
+
 def test_local_fallback_is_cleared_after_successful_alert_save(monkeypatch):
     _reset_alert_cache()
     cache = alerts._alert_rules_cache
@@ -276,7 +315,7 @@ def test_local_fallback_is_cleared_after_successful_alert_save(monkeypatch):
     monkeypatch.setattr(alerts, "_document_stamp", lambda _path: None)
     monkeypatch.setattr(cache, "_sync_redis", lambda **_kwargs: None)
 
-    alerts._save_json(alerts.ALERTS_FILE, {"rules": ["fresh"]})
+    alerts._save_json(alerts.ALERTS_FILE, {"rules": ["fresh"]}, authoritative=True)
 
     assert cache._memory.get(cache._key(cache_key)) is None
 

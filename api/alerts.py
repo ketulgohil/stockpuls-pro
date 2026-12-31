@@ -226,10 +226,14 @@ def _monitor_load(path, default):
     return doc
 
 
-def _save_json(path, doc):
-    saved = save_state(_alert_db_key(path), doc, cache_path=path, authoritative=True)
-    if not saved:
+def _save_json(path, doc, *, authoritative=False):
+    saved = save_state(
+        _alert_db_key(path), doc, cache_path=path, authoritative=authoritative
+    )
+    if not saved and authoritative:
         raise AlertError(f"Failed to persist alert document: {path}")
+    if not saved:
+        return False
     if path == ALERTS_FILE:
         # The file/DB write is authoritative; invalidate derived copies only
         # after it succeeds so failed saves cannot expose an uncommitted state.
@@ -392,8 +396,8 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
         if rule.type in CHART_RULE_TYPES:
             state = _load_json(ALERT_STATE_FILE, {})
             if state.pop(f"sample|{aid}", None) is not None:
-                _save_json(ALERT_STATE_FILE, state)
-        _save_json(ALERTS_FILE, rules)
+                _save_json(ALERT_STATE_FILE, state, authoritative=True)
+        _save_json(ALERTS_FILE, rules, authoritative=True)
         return {"id": aid, "message": "alert rule added", "rule": entry}
     except HTTPException:
         raise
@@ -428,7 +432,7 @@ def set_alert_rule_state(alert_id: str, change: AlertRuleState, auth: bool = Dep
             raise HTTPException(404, "Alert not found")
         rule["paused"] = change.paused
         _record_alert_change(doc, "pause" if change.paused else "resume", alert_id, rule["symbol"])
-        _save_json(ALERTS_FILE, doc)
+        _save_json(ALERTS_FILE, doc, authoritative=True)
         return {"rule": rule}
     except HTTPException:
         raise
@@ -450,8 +454,8 @@ def remove_alert_rule(alert_id: str, auth: bool = Depends(verify_api_key)):
         _record_alert_change(rules, "delete", alert_id, deleted.get("symbol") if deleted else None)
         state = _load_json(ALERT_STATE_FILE, {})
         if state.pop(f"sample|{alert_id}", None) is not None:
-            _save_json(ALERT_STATE_FILE, state)
-        _save_json(ALERTS_FILE, rules)
+            _save_json(ALERT_STATE_FILE, state, authoritative=True)
+        _save_json(ALERTS_FILE, rules, authoritative=True)
         return {"id": alert_id, "message": "alert rule removed"}
     except HTTPException:
         raise
@@ -662,9 +666,9 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
 
         # Persist only documents that actually changed.
         if rules_dirty:
-            _save_json(ALERTS_FILE, rules)
+            _save_json(ALERTS_FILE, rules, authoritative=True)
         if state_dirty:
-            _save_json(ALERT_STATE_FILE, state)
+            _save_json(ALERT_STATE_FILE, state, authoritative=True)
 
         return {"rang": rang, "checked_at": checked_at}
     except Exception as e:

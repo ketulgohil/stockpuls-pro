@@ -15,6 +15,7 @@ Endpoints:
 from __future__ import annotations
 
 import datetime
+from copy import deepcopy
 import hashlib
 import html
 import json
@@ -29,6 +30,7 @@ from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 
 from core import upstox_data
+from core.cache import Cache, cached
 from core.chart_alert_rules import CHART_RULE_TYPES, INDICATOR_TRANSITIONS, indicator_sample, transition
 from core.trader_core import (
     IST,
@@ -41,6 +43,10 @@ from api.advanced import send_telegram_message
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 logger = logging.getLogger(__name__)
+
+# Cache instances
+_alert_rules_cache = Cache(ttl_seconds=30, namespace="alert-rules")  # Per-user, short TTL
+_alert_clock_cache = Cache(ttl_seconds=10, namespace="alert-clock")  # Very short for clock
 
 PRICE_RULE_TYPES = {
     "above",
@@ -197,6 +203,7 @@ def _load_json(path, default):
 
 _DEFAULT_LOAD_JSON = _load_json
 _MONITOR_DOCUMENT_CACHE = {}
+_MONITOR_PERSISTENCE_UNCERTAIN = False
 
 
 def _document_stamp(path):
@@ -221,8 +228,19 @@ def _monitor_load(path, default):
     return doc
 
 
-def _save_json(path, doc):
-    save_state(_alert_db_key(path), doc, cache_path=path)
+def _save_json(path, doc, *, authoritative=False):
+    saved = save_state(
+        _alert_db_key(path), doc, cache_path=path, authoritative=authoritative
+    )
+    if not saved and authoritative:
+        raise AlertError(f"Failed to persist alert document: {path}")
+    if not saved:
+        return False
+    if path == ALERTS_FILE:
+        # The file/DB write is authoritative; invalidate derived copies only
+        # after it succeeds so failed saves cannot expose an uncommitted state.
+        _alert_rules_cache.invalidate_sync("_list_alert_rules_cached:():{}")
+        _MONITOR_DOCUMENT_CACHE.pop(path, None)
     stamp = _document_stamp(path)
     if stamp is not None and _load_json is _DEFAULT_LOAD_JSON:
         _MONITOR_DOCUMENT_CACHE[path] = (stamp, doc)
@@ -234,6 +252,39 @@ def _serialize_alert_changes(handler):
         with _ALERT_LOCK:
             return handler(*args, **kwargs)
     return wrapped
+
+
+def _restore_monitor_document(target, original):
+    target.clear()
+    target.update(deepcopy(original))
+
+
+def _rollback_monitor_persistence(
+    original_rules, original_state, rules_attempted, state_attempted
+):
+    """Restore monitor memory and compensate any document saved before failure."""
+    compensation_failed = False
+    if rules_attempted:
+        try:
+            _save_json(ALERTS_FILE, original_rules, authoritative=True)
+        except Exception:
+            compensation_failed = True
+            logger.exception("Could not compensate alert-rule monitor save")
+    if state_attempted:
+        try:
+            _save_json(ALERT_STATE_FILE, original_state, authoritative=True)
+        except Exception:
+            compensation_failed = True
+            logger.exception("Could not compensate alert-state monitor save")
+    _MONITOR_DOCUMENT_CACHE.pop(ALERTS_FILE, None)
+    _MONITOR_DOCUMENT_CACHE.pop(ALERT_STATE_FILE, None)
+    return not compensation_failed
+
+
+def reset_alert_monitor_persistence():
+    """Clear the fail-closed latch after an operator repairs durable state."""
+    global _MONITOR_PERSISTENCE_UNCERTAIN
+    _MONITOR_PERSISTENCE_UNCERTAIN = False
 
 
 def _record_alert_change(doc, event, alert_id, symbol):
@@ -248,8 +299,8 @@ def _alert_id(symbol, atype, price, at):
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
 
-@router.get("/clock")
-def alert_clock():
+@cached(_alert_clock_cache)
+def _alert_clock_cached():
     """NSE market clock: open/closed, session phase, IST time."""
     now = datetime.datetime.now(IST)
     cal = get_default_calendar()
@@ -277,6 +328,11 @@ def alert_clock():
         "mis_square_off": MIS_SQUARE_OFF + " IST",
         "next_open": next_open,
     }
+
+
+@router.get("/clock")
+def alert_clock():
+    return _alert_clock_cached()
 
 
 @router.post("/quote/{symbol}")
@@ -375,8 +431,8 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
         if rule.type in CHART_RULE_TYPES:
             state = _load_json(ALERT_STATE_FILE, {})
             if state.pop(f"sample|{aid}", None) is not None:
-                _save_json(ALERT_STATE_FILE, state)
-        _save_json(ALERTS_FILE, rules)
+                _save_json(ALERT_STATE_FILE, state, authoritative=True)
+        _save_json(ALERTS_FILE, rules, authoritative=True)
         return {"id": aid, "message": "alert rule added", "rule": entry}
     except HTTPException:
         raise
@@ -384,10 +440,16 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@cached(_alert_rules_cache)
+def _list_alert_rules_cached():
+    """List all alert rules."""
+    return _load_json(ALERTS_FILE, {"rules": []})
+
+
 @router.get("/rules")
 def list_alert_rules(auth: bool = Depends(verify_api_key)):
     """List all alert rules."""
-    return _load_json(ALERTS_FILE, {"rules": []})
+    return _list_alert_rules_cached()
 
 
 @router.get("/rules/audit")
@@ -398,44 +460,64 @@ def alert_audit(auth: bool = Depends(verify_api_key)):
 @router.patch("/rules/{alert_id}")
 @_serialize_alert_changes
 def set_alert_rule_state(alert_id: str, change: AlertRuleState, auth: bool = Depends(verify_api_key)):
-    doc = _load_json(ALERTS_FILE, {"rules": []})
-    rule = next((item for item in doc["rules"] if item.get("id") == alert_id), None)
-    if rule is None:
-        raise HTTPException(404, "Alert not found")
-    rule["paused"] = change.paused
-    _record_alert_change(doc, "pause" if change.paused else "resume", alert_id, rule["symbol"])
-    _save_json(ALERTS_FILE, doc)
-    return {"rule": rule}
+    try:
+        doc = _load_json(ALERTS_FILE, {"rules": []})
+        rule = next((item for item in doc["rules"] if item.get("id") == alert_id), None)
+        if rule is None:
+            raise HTTPException(404, "Alert not found")
+        rule["paused"] = change.paused
+        _record_alert_change(doc, "pause" if change.paused else "resume", alert_id, rule["symbol"])
+        _save_json(ALERTS_FILE, doc, authoritative=True)
+        return {"rule": rule}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.delete("/rules/{alert_id}")
 @_serialize_alert_changes
 def remove_alert_rule(alert_id: str, auth: bool = Depends(verify_api_key)):
     """Remove an alert rule by ID."""
-    rules = _load_json(ALERTS_FILE, {"rules": []})
-    deleted = next((item for item in rules["rules"] if item.get("id") == alert_id), None)
-    before = len(rules["rules"])
-    rules["rules"] = [r for r in rules["rules"] if r.get("id") != alert_id]
-    if len(rules["rules"]) == before:
-        raise HTTPException(status_code=404, detail="alert rule %s not found" % alert_id)
-    _record_alert_change(rules, "delete", alert_id, deleted.get("symbol") if deleted else None)
-    state = _load_json(ALERT_STATE_FILE, {})
-    if state.pop(f"sample|{alert_id}", None) is not None:
-        _save_json(ALERT_STATE_FILE, state)
-    _save_json(ALERTS_FILE, rules)
-    return {"id": alert_id, "message": "alert rule removed"}
+    try:
+        rules = _load_json(ALERTS_FILE, {"rules": []})
+        deleted = next((item for item in rules["rules"] if item.get("id") == alert_id), None)
+        before = len(rules["rules"])
+        rules["rules"] = [r for r in rules["rules"] if r.get("id") != alert_id]
+        if len(rules["rules"]) == before:
+            raise HTTPException(status_code=404, detail="alert rule %s not found" % alert_id)
+        _record_alert_change(rules, "delete", alert_id, deleted.get("symbol") if deleted else None)
+        state = _load_json(ALERT_STATE_FILE, {})
+        if state.pop(f"sample|{alert_id}", None) is not None:
+            _save_json(ALERT_STATE_FILE, state, authoritative=True)
+        _save_json(ALERTS_FILE, rules, authoritative=True)
+        return {"id": alert_id, "message": "alert rule removed"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/check", response_model=AlertCheckResponse)
 @_serialize_alert_changes
 def check_alerts(auth: bool = Depends(verify_api_key)):
     """Check which alerts have fired since last check. Each rings once."""
+    global _MONITOR_PERSISTENCE_UNCERTAIN
+    if _MONITOR_PERSISTENCE_UNCERTAIN:
+        raise HTTPException(
+            status_code=503,
+            detail="Alert monitor persistence requires operator recovery",
+        )
     try:
         now = datetime.datetime.now(IST)
         rules = _monitor_load(ALERTS_FILE, {"rules": []})
         state = _monitor_load(ALERT_STATE_FILE, {})
+        original_rules = deepcopy(rules)
+        original_state = deepcopy(state)
         rules_dirty = False
         state_dirty = False
+        rules_attempted = False
+        state_attempted = False
         rang = []
         checked_at = now.isoformat()
 
@@ -628,13 +710,33 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 )
 
         # Persist only documents that actually changed.
-        if rules_dirty:
-            _save_json(ALERTS_FILE, rules)
-        if state_dirty:
-            _save_json(ALERT_STATE_FILE, state)
+        try:
+            if rules_dirty:
+                rules_attempted = True
+                _save_json(ALERTS_FILE, rules, authoritative=True)
+            if state_dirty:
+                state_attempted = True
+                _save_json(ALERT_STATE_FILE, state, authoritative=True)
+        except Exception:
+            compensated = _rollback_monitor_persistence(
+                original_rules, original_state, rules_attempted, state_attempted,
+            )
+            _restore_monitor_document(rules, original_rules)
+            _restore_monitor_document(state, original_state)
+            if not compensated:
+                _MONITOR_PERSISTENCE_UNCERTAIN = True
+                logger.critical(
+                    "Alert monitor persistence could not be fully compensated; "
+                    "monitor remains fail-closed until durable state is repaired"
+                )
+            raise
 
         return {"rang": rang, "checked_at": checked_at}
     except Exception as e:
+        if "rules" in locals() and "original_rules" in locals():
+            _restore_monitor_document(rules, original_rules)
+        if "state" in locals() and "original_state" in locals():
+            _restore_monitor_document(state, original_state)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -643,7 +745,13 @@ async def alert_monitor_loop(interval_seconds: int = 15):
     import asyncio
     while True:
         try:
-            await asyncio.to_thread(check_alerts, True)
+            if _MONITOR_PERSISTENCE_UNCERTAIN:
+                await asyncio.sleep(interval_seconds)
+                continue
+            from core.db_usage import should_run_optional_background
+            if should_run_optional_background():
+                await asyncio.to_thread(check_alerts, True)
         except Exception:
             logger.exception("Alert monitor check failed")
-        await asyncio.sleep(interval_seconds)
+        from core.db_usage import optional_background_interval
+        await asyncio.sleep(optional_background_interval(interval_seconds))

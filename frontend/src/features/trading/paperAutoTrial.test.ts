@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatPaperModeLabel, summarizeTrialModes, type Trial } from './paperAutoTrial';
+import { formatPaperModeLabel, paperAutoTrialOptions, summarizeTrialModes, type Trial } from './paperAutoTrial';
+
+describe('paperAutoTrialOptions', () => {
+  it('reduces redundant fetches while keeping paper trading state fresh and non-retrying', () => {
+    expect(paperAutoTrialOptions.staleTime).toBe(10_000);
+    expect(paperAutoTrialOptions.retry).toBe(false);
+  });
+});
 
 describe('formatPaperModeLabel', () => {
   it('labels internal live mode as Paper active to avoid misleading live badges', () => {

@@ -38,8 +38,8 @@ export function chartHistoryOptions(
       if (!signal.aborted) completeSessionRefresh?.();
       return { exchange: data.exchange, candles };
     },
-    staleTime: 30000,
-    refetchInterval: 60000,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
   });
 }
 

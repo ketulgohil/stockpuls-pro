@@ -3,6 +3,7 @@ import numpy as np
 from typing import Optional
 
 
+
 def sma(series: pd.Series, length: int) -> pd.Series:
     return series.rolling(window=length).mean()
 

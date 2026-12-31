@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LogicalRange, UTCTimestamp } from 'lightweight-charts';
-import { reconcileVisibleRange } from './history';
+import { chartHistoryOptions, reconcileVisibleRange } from './history';
 import type { ChartBar } from './workspace';
 
 function bars(...timestamps: number[]): ChartBar[] {
@@ -10,6 +10,15 @@ function bars(...timestamps: number[]): ChartBar[] {
 }
 
 const visible = { from: 0.25, to: 2.75 } as LogicalRange;
+
+describe('chartHistoryOptions polling', () => {
+  it('uses a longer stale window and refresh cadence while keeping history visibly fresh', () => {
+    const options = chartHistoryOptions('RELIANCE.NS', '5m');
+    expect(options.staleTime).toBe(60_000);
+    expect(options.refetchInterval).toBe(120_000);
+    expect(options.refetchInterval).toBeGreaterThanOrEqual(options.staleTime as number);
+  });
+});
 
 describe('reconcileVisibleRange', () => {
   it('keeps the visible candle anchored when reconnect fills an earlier gap', () => {

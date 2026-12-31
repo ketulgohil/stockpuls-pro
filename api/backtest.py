@@ -1,8 +1,13 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+
 from core.backtest import backtest_rsi, backtest_macd, backtest_sma_crossover
+from core.cache import Cache, cached
 
 router = APIRouter(prefix="/api/backtest", tags=["backtest"])
+
+# Cache instances - backtest results can be cached longer since they're based on historical data
+_backtest_cache = Cache(ttl_seconds=3600, namespace="backtest-results")  # 1 hour
 
 
 class BacktestRequest(BaseModel):
@@ -16,8 +21,8 @@ class BacktestRequest(BaseModel):
     initial_capital: float = Field(100000, gt=0, allow_inf_nan=False)
 
 
-@router.post("")
-def run_backtest(request: BacktestRequest):
+@cached(_backtest_cache)
+def _run_backtest_cached(request: BacktestRequest):
     if request.strategy == "rsi" and not 0 <= request.rsi_buy < request.rsi_sell <= 100:
         raise HTTPException(400, "RSI thresholds must be ordered between 0 and 100")
     if request.strategy == "sma" and not 1 <= request.fast_period < request.slow_period:
@@ -45,6 +50,11 @@ def run_backtest(request: BacktestRequest):
             request.initial_capital
         )
     else:
-        return {"error": "Unknown strategy. Use: rsi, macd, or sma"}
+        result = {"error": "Unknown strategy. Use: rsi, macd, or sma"}
     
     return result
+
+
+@router.post("")
+def run_backtest(request: BacktestRequest):
+    return _run_backtest_cached(request)

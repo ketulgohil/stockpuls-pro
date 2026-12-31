@@ -1,9 +1,15 @@
 import os
 import json
+import hashlib
 import math
 import uuid
 import logging
+from contextlib import nullcontext
+from copy import copy, deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import wraps
+from threading import RLock
 from typing import Dict, List, Optional, Any
 
 from core.execution_policy import (
@@ -15,16 +21,160 @@ from core.execution_policy import (
     calculate_transaction_costs,
     validate_quote,
 )
+from core.state_store import PersistenceError, _write_json_cache
+
+DEFAULT_AUTO_TRADE_CONFIG = {
+    "signal_sources": ["orb", "confluence"],
+    "min_confluence_score": 7,
+    "max_positions": 5,
+    "position_size_pct": 0.15,
+}
 
 logger = logging.getLogger("paper_trading")
+
+
+def auto_trade_idempotency_key(scan_id: str, symbol: str, side: str, signal: dict) -> str:
+    """Build a stable key for one automated order within a scan."""
+    identity = {
+        "scan_id": str(scan_id),
+        "symbol": str(symbol).strip().upper().removesuffix(".NS").removesuffix(".BO"),
+        "side": str(side).strip().upper(),
+        "signal": signal,
+    }
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str)
+    return f"auto-trade:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+
+
+def stable_scan_id(engine) -> str:
+    """Return the stable identity of the engine's current scan session."""
+    metadata = engine.metadata() if callable(getattr(engine, "metadata", None)) else {}
+    metadata = metadata if isinstance(metadata, dict) else {}
+    identity = (
+        getattr(engine, "scan_id", None)
+        or metadata.get("scan_id")
+        or metadata.get("scan_timestamp")
+    )
+    if identity:
+        normalized = str(identity).strip()
+        if normalized:
+            return normalized
+
+    started_at = getattr(engine, "started_at", None)
+    if started_at:
+        value = started_at.date() if hasattr(started_at, "date") else started_at
+        return f"session:{value}"
+
+    session_date = metadata.get("session_date")
+    if session_date:
+        return f"session:{str(session_date).strip()}"
+
+    # The exchange session date is process-independent and is the final
+    # fallback for lightweight test/adaptor engines without metadata.
+    return f"session:{datetime.now(timezone.utc).date().isoformat()}"
+
+
+def paper_money(value) -> Decimal:
+    """Round a monetary amount to cents, half up."""
+    amount = Decimal(str(value))
+    if not amount.is_finite():
+        raise ValueError("Monetary value must be finite")
+    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def paper_notional(price, quantity) -> Decimal:
+    """Keep the quoted fill precision; round the extended value once."""
+    return paper_money(Decimal(str(price)) * Decimal(str(quantity)))
+
+
+def validate_paper_account(payload, *, reconcile_positions=False):
+    """Validate an account and return its net cash movement implied by positions."""
+    try:
+        cash = paper_money(payload["cash"])
+        initial = paper_money(payload["initial_capital"])
+        positions = payload["positions"]
+        if cash < 0 or not isinstance(positions, list):
+            raise ValueError("invalid balance or position book")
+        ids = set()
+        movement = Decimal(0)
+        for pos in positions:
+            position_id = pos["id"]
+            quantity = Decimal(str(pos["quantity"]))
+            if (not position_id or position_id in ids or not pos["symbol"] or not quantity.is_finite()
+                    or quantity <= 0 or pos["status"] not in {"OPEN", "CLOSED"}):
+                raise ValueError("invalid or duplicate position")
+            ids.add(position_id)
+            for side in (("entry", "exit") if pos["status"] == "CLOSED" else ("entry",)):
+                price = Decimal(str(pos[f"{side}_price"]))
+                fee = Decimal(str(pos.get(f"{side}_fee", 0)))
+                if not price.is_finite() or price <= 0 or not fee.is_finite() or fee < 0:
+                    raise ValueError("invalid fill or fee")
+                notional = price * quantity
+                if f"{side}_notional" in pos:
+                    if (paper_notional(price, quantity) != Decimal(str(pos[f"{side}_notional"]))
+                            or fee != paper_money(fee)):
+                        raise ValueError("position does not match fill settlement")
+                    notional = paper_money(notional)
+                movement += (-notional if side == "entry" else notional) - fee
+        if reconcile_positions and cash != paper_money(initial + movement):
+            raise ValueError("cash does not match the position ledger")
+        return movement
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise PersistenceError(f"Invalid paper cash or position ledger: {exc}") from exc
+
+
+def guarded_mutation(method):
+    """Commit a whole desk operation, or restore the pre-operation state."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._mutation_lock:
+            if self._mutating:
+                return method(self, *args, **kwargs)
+            snapshot = {}
+            try:
+                with self._execution_transaction():
+                    snapshot = {key: deepcopy(getattr(self, key)) for key in self._mutation_fields}
+                    self._mutating = True
+                    self._save_requested = False
+                    result = method(self, *args, **kwargs)
+                    self._mutating = False
+                    if self._save_requested:
+                        self._persist_state()
+            except BaseException as exc:
+                self.__dict__.update(snapshot)
+                if isinstance(exc, PersistenceError):
+                    self._handle_persistence_failure(exc)
+                raise
+            finally:
+                self._mutating = False
+                self._save_requested = False
+            return result
+
+    return wrapped
+
 
 class PaperTradingDesk:
     """
     Paper Trading & Active Risk Management Desk supporting virtual capital,
     live MTM P&L tracking, and automated stop-loss / target breach monitoring.
     """
-    def __init__(self, initial_capital: float = 10000000.0, storage_file: str = "data/paper_trading_portfolio.json"):
+    _mutation_fields = (
+        "initial_capital", "cash", "positions", "reset_generation", "last_reset_key",
+        "equity_high_water_mark", "equity_high_water_mark_at", "equity_high_water_mark_persisted",
+        "equity_high_water_mark_legacy_initialized", "_hwm_needs_persist",
+        "auto_trade_enabled", "auto_trade_config",
+    )
+
+    def __init__(self, initial_capital: float = 10000000.0, storage_file: str = "data/paper_trading_portfolio.json",
+                 *, authoritative: bool = False):
         self.initial_capital = initial_capital
+        self._opening_capital = initial_capital
+        self.authoritative = authoritative
+        self._round_settlement = authoritative
+        self._mutation_lock = RLock()
+        self._mutating = False
+        self._save_requested = False
+        self._staging = False
+        self._account_version = -1
         self.storage_file = storage_file
         self.cash = initial_capital
         self.positions: List[dict] = []
@@ -37,89 +187,117 @@ class PaperTradingDesk:
         self._hwm_needs_persist = True
         # Auto-trade configuration
         self.auto_trade_enabled = False
-        self.auto_trade_config = {
-            "signal_sources": ["orb", "confluence"],
-            "min_confluence_score": 7,
-            "max_positions": 5,
-            "position_size_pct": 0.15,
-        }
-        self._load_state()
-        if self._hwm_needs_persist:
-            self._save_state()
+        self.auto_trade_config = deepcopy(DEFAULT_AUTO_TRADE_CONFIG)
+        if not self.authoritative:
+            self._load_state()
+            if self._hwm_needs_persist:
+                self._save_state()
+
+    def _check_execution(self):
+        if self.authoritative:
+            raise PersistenceError("Manual paper desk mutations require an authoritative transaction")
+
+    def _execution_transaction(self):
+        self._check_execution()
+        return nullcontext()
+
+    def _handle_persistence_failure(self, exc):
+        pass
 
     def _load_state(self):
         if os.path.exists(self.storage_file):
             try:
                 with open(self.storage_file, "r") as f:
-                    data = json.load(f)
-                    self.initial_capital = data.get("initial_capital", self.initial_capital)
-                    self.cash = data.get("cash", self.cash)
-                    self.positions = data.get("positions", [])
-                    saved_hwm = data.get("equity_high_water_mark")
-                    try:
-                        saved_hwm_valid = saved_hwm is not None and math.isfinite(float(saved_hwm))
-                    except (TypeError, ValueError):
-                        saved_hwm_valid = False
-                    if saved_hwm_valid:
-                        self.equity_high_water_mark_persisted = True
-                        self.equity_high_water_mark_legacy_initialized = bool(
-                            data.get("equity_high_water_mark_legacy_initialized", False)
-                        )
-                        saved_hwm_value = float(saved_hwm)
-                        self.equity_high_water_mark = max(
-                            saved_hwm_value, float(self.initial_capital)
-                        )
-                        self.equity_high_water_mark_at = data.get("equity_high_water_mark_at")
-                        if (
-                            not self.equity_high_water_mark_at
-                            or self.equity_high_water_mark > saved_hwm_value
-                        ):
-                            self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
-                            self._hwm_needs_persist = True
-                        else:
-                            self._hwm_needs_persist = False
-                    else:
-                        self.equity_high_water_mark_legacy_initialized = True
-                        self.equity_high_water_mark = float(self.initial_capital)
-                        current_equity = self._snapshot_equity()
-                        self.equity_high_water_mark = max(
-                            self.equity_high_water_mark,
-                            float(self.initial_capital),
-                            current_equity,
-                        )
-                        self.equity_high_water_mark_at = (
-                            data.get("equity_high_water_mark_at")
-                            or datetime.now(timezone.utc).isoformat()
-                        )
-                    self.reset_generation = int(data.get("reset_generation", 0) or 0)
-                    self.last_reset_key = data.get("last_reset_key")
-                    self.auto_trade_enabled = bool(data.get("auto_trade_enabled", self.auto_trade_enabled))
-                    if isinstance(data.get("auto_trade_config"), dict):
-                        self.auto_trade_config = {**self.auto_trade_config, **data["auto_trade_config"]}
+                    self._load_account_payload(json.load(f))
             except Exception as e:
                 logger.error(f"Failed to load paper trading state from {self.storage_file}: {e}")
 
+    def _load_account_payload(self, data):
+        self.initial_capital = data.get("initial_capital", self.initial_capital)
+        self.cash = data.get("cash", self.cash)
+        self.positions = deepcopy(data.get("positions", []))
+        saved_hwm = data.get("equity_high_water_mark")
+        try:
+            saved_hwm = float(saved_hwm)
+        except (TypeError, ValueError):
+            saved_hwm = math.nan
+        self.equity_high_water_mark_persisted = math.isfinite(saved_hwm)
+        self.equity_high_water_mark_legacy_initialized = bool(
+            data.get("equity_high_water_mark_legacy_initialized", not self.equity_high_water_mark_persisted)
+        )
+        self.equity_high_water_mark = max(
+            float(self.initial_capital),
+            saved_hwm if self.equity_high_water_mark_persisted else self._snapshot_equity(),
+        )
+        self.equity_high_water_mark_at = data.get("equity_high_water_mark_at")
+        self._hwm_needs_persist = (
+            not self.equity_high_water_mark_at or self.equity_high_water_mark != saved_hwm
+        )
+        if self._hwm_needs_persist:
+            self.equity_high_water_mark_at = datetime.now(timezone.utc).isoformat()
+        self.reset_generation = int(data.get("reset_generation", 0) or 0)
+        self.last_reset_key = data.get("last_reset_key")
+        self.auto_trade_enabled = bool(data.get("auto_trade_enabled", self.auto_trade_enabled))
+        if isinstance(data.get("auto_trade_config"), dict):
+            self.auto_trade_config = {**self.auto_trade_config, **data["auto_trade_config"]}
+
     def _save_state(self):
+        if self._mutating:
+            self._save_requested = True
+        elif not self._staging:
+            self._persist_state()
+
+    def _account_payload(self):
+        return {
+            "initial_capital": self.initial_capital,
+            "cash": self.cash,
+            "positions": self.positions,
+            "reset_generation": self.reset_generation,
+            "last_reset_key": self.last_reset_key,
+            "equity_high_water_mark": self.equity_high_water_mark,
+            "equity_high_water_mark_at": self.equity_high_water_mark_at,
+            "equity_high_water_mark_legacy_initialized": self.equity_high_water_mark_legacy_initialized,
+            "auto_trade_enabled": self.auto_trade_enabled,
+            "auto_trade_config": self.auto_trade_config,
+            "updated_at": datetime.now().isoformat(),
+        }
+
+    def draft(self, account: dict):
+        """Build a private position projection from the locked account."""
+        desk = copy(self)
+        desk._mutation_lock = RLock()
+        desk.authoritative = False
+        desk._staging = True
+        desk._load_account_payload({**self._projection_defaults(), **account})
+        return desk
+
+    def _projection_defaults(self):
+        if not self.authoritative:
+            return self._account_payload()
+        return {
+            "initial_capital": self._opening_capital, "cash": self._opening_capital,
+            "auto_trade_enabled": False, "auto_trade_config": deepcopy(DEFAULT_AUTO_TRADE_CONFIG),
+        }
+
+    def project_account(self, account: dict):
+        """Refresh the in-process view and derived JSON after PostgreSQL commits."""
+        version = int(account.get("version", 0))
+        if version < self._account_version:
+            return
+        self._load_account_payload({**self._projection_defaults(), **account})
+        self._account_version = version
+        _write_json_cache(self.storage_file, self._account_payload())
+
+    def _persist_state(self):
+        if self._staging:
+            return
+        if self.authoritative:
+            raise PersistenceError("Manual paper desk state must commit through the repository")
         os.makedirs(os.path.dirname(os.path.abspath(self.storage_file)), exist_ok=True)
         tmp_file = f"{self.storage_file}.tmp"
         try:
-            data = {
-                "initial_capital": self.initial_capital,
-                "cash": self.cash,
-                "positions": self.positions,
-                "reset_generation": self.reset_generation,
-                "last_reset_key": self.last_reset_key,
-                "equity_high_water_mark": self.equity_high_water_mark,
-                "equity_high_water_mark_at": self.equity_high_water_mark_at,
-                "equity_high_water_mark_legacy_initialized": (
-                    self.equity_high_water_mark_legacy_initialized
-                ),
-                "auto_trade_enabled": self.auto_trade_enabled,
-                "auto_trade_config": self.auto_trade_config,
-                "updated_at": datetime.now().isoformat()
-            }
             with open(tmp_file, "w") as f:
-                json.dump(data, f, indent=2)
+                json.dump(self._account_payload(), f, indent=2)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_file, self.storage_file)
@@ -221,6 +399,18 @@ class PaperTradingDesk:
                 continue
         return value
 
+    def archive_snapshot(self, account):
+        if not account:
+            return None
+        from pathlib import Path
+
+        path = Path(self.storage_file)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%f")
+        generation = int(account.get("reset_generation", 0))
+        archive = path.with_name(f"{path.stem}.gen{generation}.archive.{stamp}.json")
+        _write_json_cache(archive, account)
+        return str(archive) if archive.exists() else None
+
     def archive_and_reset(
         self,
         initial_capital: float = 1000000.0,
@@ -288,6 +478,7 @@ class PaperTradingDesk:
             raise
         return archive_path
 
+    @guarded_mutation
     def execute_buy(
         self,
         symbol: str,
@@ -301,8 +492,14 @@ class PaperTradingDesk:
         entry_time: Optional[str] = None,
         price_source: Optional[str] = None,
         metadata: Optional[dict] = None,
+        fee: Optional[float] = None,
+        idempotency_key: Optional[str] = None,
     ) -> dict:
         clean_symbol = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+        if idempotency_key:
+            for existing in self.positions:
+                if existing.get("idempotency_key") == idempotency_key:
+                    return deepcopy(existing)
 
         price = entry_price
         resolved_source = price_source
@@ -324,12 +521,21 @@ class PaperTradingDesk:
         if not math.isfinite(float(quantity)) or int(quantity) <= 0:
             raise ValueError(f"Valid positive quantity required to execute buy for {clean_symbol}")
 
-        total_cost = float(price) * int(quantity) + entry_fee
-        if self.cash < total_cost:
+        if fee is not None:
+            entry_fee = fee
+        if self._round_settlement:
+            notional = paper_notional(price, quantity)
+            rounded_fee = paper_money(entry_fee)
+            entry_fee = float(rounded_fee)
+            total_cost = notional + rounded_fee
+        else:
+            total_cost = float(price) * int(quantity) + entry_fee
+        available = Decimal(str(self.cash)) if self._round_settlement else self.cash
+        if available < total_cost:
             raise ValueError(f"Insufficient cash: have {self.cash}, need {total_cost}")
 
         prev_cash = self.cash
-        self.cash -= total_cost
+        self.cash = float(available - total_cost)
         position_id = str(uuid.uuid4())[:8]
 
         position = {
@@ -351,8 +557,12 @@ class PaperTradingDesk:
             "exit_reason": None,
             "exit_price": None
         }
+        if idempotency_key:
+            position["idempotency_key"] = idempotency_key
         if metadata:
             position.update(metadata)
+        if self._round_settlement:
+            position["entry_notional"] = float(notional)
 
         self.positions.append(position)
         try:
@@ -364,6 +574,7 @@ class PaperTradingDesk:
         logger.info(f"Executed BUY paper trade for {quantity} {clean_symbol} @ {price} (SL: {stop_loss}, Target: {target})")
         return position
 
+    @guarded_mutation
     def update_mtm(
         self, current_quotes: Dict[str, dict], engine: Optional[Any] = None, *, exit_time: Optional[str] = None
     ) -> List[dict]:
@@ -427,6 +638,7 @@ class PaperTradingDesk:
         self._save_state()
         return events
 
+    @guarded_mutation
     def close_position(
         self,
         position_id: str,
@@ -435,6 +647,7 @@ class PaperTradingDesk:
         engine: Optional[Any] = None,
         *,
         exit_time: Optional[str] = None,
+        fee: Optional[float] = None,
     ) -> dict:
         target_pos = None
         for pos in self.positions:
@@ -456,6 +669,8 @@ class PaperTradingDesk:
             if price is None:
                 price = target_pos["current_price"]
 
+        if not math.isfinite(float(price)) or float(price) <= 0:
+            raise ValueError("Valid positive exit price required")
         target_pos["status"] = "CLOSED"
         target_pos["exit_price"] = price
         target_pos["closed_at"] = exit_time or datetime.now().isoformat()
@@ -464,12 +679,25 @@ class PaperTradingDesk:
         entry = target_pos["entry_price"]
         qty = target_pos["quantity"]
         cfg = self._execution_config()
-        exit_fee = float(price) * qty * cfg["fee_bps"] / 10_000.0
-        target_pos["exit_fee"] = exit_fee
-        target_pos["realized_pnl"] = (price - entry) * qty - float(target_pos.get("entry_fee", 0.0)) - exit_fee
+        exit_fee = fee if fee is not None else float(price) * qty * cfg["fee_bps"] / 10_000.0
+        if self._round_settlement:
+            exit_notional = paper_notional(price, qty)
+            rounded_fee = paper_money(exit_fee)
+            entry_notional = Decimal(str(target_pos["entry_notional"])) if "entry_notional" in target_pos else (
+                Decimal(str(entry)) * Decimal(str(qty))
+            )
+            proceeds = exit_notional - rounded_fee
+            realized = proceeds - entry_notional - Decimal(str(target_pos.get("entry_fee", 0)))
+            target_pos["exit_notional"] = float(exit_notional)
+            target_pos["exit_fee"] = float(rounded_fee)
+            target_pos["realized_pnl"] = float(paper_money(realized))
+            self.cash = float(Decimal(str(self.cash)) + proceeds)
+        else:
+            target_pos["exit_fee"] = exit_fee
+            target_pos["realized_pnl"] = (price - entry) * qty - float(target_pos.get("entry_fee", 0.0)) - exit_fee
+            self.cash += (qty * price) - exit_fee
         target_pos["unrealized_pnl"] = 0.0
 
-        self.cash += (qty * price) - exit_fee
         self._save_state()
         logger.info(f"Closed paper position {position_id} ({symbol}) at exit price {price} (Reason: {reason})")
         return target_pos
@@ -494,12 +722,6 @@ class PaperTradingDesk:
 
         total_portfolio_value = self.cash + current_value
 
-        # Add aliases for frontend compatibility
-        for pos in self.positions:
-            pos["last_price"] = pos.get("current_price")
-            pos["mtm"] = pos.get("unrealized_pnl", 0.0)
-            pos["position_id"] = pos.get("id")
-
         return {
             "initial_capital": self.initial_capital,
             "cash": self.cash,
@@ -511,17 +733,28 @@ class PaperTradingDesk:
             "mtm": unrealized_pnl,  # Frontend expects 'mtm'
             "open_positions_count": open_count,
             "closed_positions_count": closed_count,
-            "positions": self.positions
+            "positions": [
+                {**pos, "last_price": pos.get("current_price"),
+                 "mtm": pos.get("unrealized_pnl", 0.0), "position_id": pos.get("id")}
+                for pos in self.positions
+            ],
         }
 
-    async def auto_trade_scan(self, engine) -> List[Dict]:
+    async def auto_trade_scan(self, engine, execute=None, scan_id=None) -> List[Dict]:
         """Scan signals and auto-execute paper trades based on config."""
         executed = []
         if not self.auto_trade_enabled:
             return executed
+        if execute is None:
+            self._check_execution()
 
         config = self.auto_trade_config
         quotes = engine.get_latest_quotes()
+        if scan_id is None:
+            scan_id = stable_scan_id(engine)
+        scan_id = str(scan_id).strip()
+        if not scan_id:
+            raise ValueError("scan_id must not be empty")
 
         # Check current open positions count
         open_positions = [p for p in self.positions if p["status"] == "OPEN"]
@@ -538,7 +771,9 @@ class PaperTradingDesk:
                 if len([p for p in self.positions if p["status"] == "OPEN"]) >= config["max_positions"]:
                     break
                 if b.get("direction") == "UP" or b.get("status") == "BULLISH_ORB_BREAKOUT":
-                    result = await self._execute_auto_buy(b["symbol"], b, config, quotes, engine)
+                    result = await self._execute_auto_buy(
+                        b["symbol"], b, config, quotes, engine, execute, scan_id=scan_id,
+                    )
                     if result:
                         executed.append(result)
 
@@ -550,13 +785,17 @@ class PaperTradingDesk:
                 if len([p for p in self.positions if p["status"] == "OPEN"]) >= config["max_positions"]:
                     break
                 if s["confluence_score"] >= config["min_confluence_score"]:
-                    result = await self._execute_auto_buy(s["symbol"], s, config, quotes, engine)
+                    result = await self._execute_auto_buy(
+                        s["symbol"], s, config, quotes, engine, execute, scan_id=scan_id,
+                    )
                     if result:
                         executed.append(result)
 
         return executed
 
-    async def _execute_auto_buy(self, symbol, signal, config, quotes, engine=None) -> Optional[Dict]:
+    async def _execute_auto_buy(
+        self, symbol, signal, config, quotes, engine=None, execute=None, *, scan_id=None,
+    ) -> Optional[Dict]:
         try:
             if engine is not None:
                 quote = self._validated_engine_quote(symbol, engine)
@@ -587,16 +826,25 @@ class PaperTradingDesk:
             return None
 
         try:
-            self.execute_buy(
+            request = dict(
                 symbol=symbol,
                 quantity=qty,
                 stop_loss=sl,
                 target=target,
                 notes=f"AUTO: {signal.get('type', 'signal')} score={signal.get('confluence_score', 'N/A')}",
                 entry_price=ltp,
-                engine=engine
+                idempotency_key=auto_trade_idempotency_key(
+                    scan_id or stable_scan_id(engine),
+                    symbol,
+                    "BUY",
+                    signal,
+                ),
             )
+            if execute is None:
+                self.execute_buy(**request, engine=engine)
+            else:
+                await execute(**request)
             return {"symbol": symbol, "qty": qty, "sl": sl, "target": target, "entry": ltp}
-        except Exception as e:
+        except ValueError as e:
             logger.warning(f"Auto-trade failed for {symbol}: {e}")
             return None

@@ -5,6 +5,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createQueryClientConfig } from '@/api/queryClient';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import App from './App';
 import './styles/globals.css';
@@ -27,25 +28,7 @@ console.log('[App] API URL:', env.VITE_API_URL);
 console.log('[App] WS URL:', env.VITE_WS_URL);
 
 // Configure React Query
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60 * 5, // 5 minutes
-      retry: (failureCount, error) => {
-        // Don't retry on 4xx errors
-        if (error instanceof Response && error.status >= 400 && error.status < 500) {
-          return false;
-        }
-        return failureCount < 1;
-      },
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: 'always',
-    },
-    mutations: {
-      retry: 0,
-    },
-  },
-});
+const queryClient = new QueryClient(createQueryClientConfig());
 
 // Global error handler for unhandled promise rejections
 if (typeof window !== 'undefined') {

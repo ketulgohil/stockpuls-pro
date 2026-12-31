@@ -22,8 +22,8 @@ export function exchangeScheduleOptions(day: string) {
   return queryOptions({
     queryKey: ['chart-exchange-sessions', day],
     queryFn: ({ signal }) => api.get<ExchangeSchedule>('/market/sessions', { signal, params: { day } }),
-    staleTime: 300_000,
-    refetchInterval: 300_000,
+    staleTime: 3_600_000,
+    refetchInterval: false,
   });
 }
 

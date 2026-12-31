@@ -60,6 +60,14 @@ from core.trader_core import IST, get_session_phase
 from core.portfolio_recommendations import daily_portfolio_recommendation_loop
 from starlette.requests import Request
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import event
+from core.cache import metrics_snapshot, record_db_query, record_db_result_bytes
+from core.db_usage import (
+    conservation_policy, end_request, flush_usage, provider_snapshot,
+    request_metrics_snapshot, start_request, usage_snapshot,
+)
+from db.database import async_engine, sync_engine
+from db.models import AppStateRecord
 
 app = FastAPI(
     title="Indian Stock Market Analysis Platform",
@@ -67,6 +75,24 @@ app = FastAPI(
     version="5.0.0",
     redirect_slashes=False
 )
+
+
+@event.listens_for(async_engine.sync_engine, "after_cursor_execute")
+@event.listens_for(sync_engine, "after_cursor_execute")
+def count_db_query(conn, cursor, statement, parameters, context, executemany):
+    record_db_query("sqlalchemy")
+
+
+@event.listens_for(AppStateRecord, "load")
+def estimate_app_state_result_bytes(record, context):
+    # Read only the loaded column; deferred columns must not issue a query for telemetry.
+    if context is None:
+        return
+    payload = vars(record).get("payload_json")
+    if payload is not None:
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        record_db_result_bytes(len(encoded.encode("utf-8", errors="backslashreplace")))
+
 
 _metrics_data = {
     "http_requests_total": 0,
@@ -77,6 +103,7 @@ _metrics_data = {
 
 async def metrics_middleware(request: Request, call_next):
     start_time = time.time()
+    usage_token = start_request()
     _metrics_data["http_requests_total"] += 1
     try:
         response = await call_next(request)
@@ -87,6 +114,7 @@ async def metrics_middleware(request: Request, call_next):
         _metrics_data["http_request_errors_total"] += 1
         raise
     finally:
+        end_request(usage_token)
         duration = time.time() - start_time
         _metrics_data["request_duration_sum_seconds"] += duration
 
@@ -123,8 +151,7 @@ from fastapi import Request
 @app.get("/metrics", dependencies=[Depends(verify_api_key)])
 async def metrics():
     """Prometheus metrics endpoint."""
-    from core.cache import cache_metrics
-
+    cache_metrics, db_metrics = metrics_snapshot()
     hits = cache_metrics["hits"]
     misses = cache_metrics["misses"]
     lines = [
@@ -144,14 +171,70 @@ async def metrics():
         f"cache_hits_total {hits}",
         "# TYPE cache_misses_total counter",
         f"cache_misses_total {misses}",
+        "# TYPE cache_redis_hits_total counter",
+        f"cache_redis_hits_total {cache_metrics['redis_hits']}",
         "# TYPE cache_fallbacks_total counter",
         f"cache_fallbacks_total {cache_metrics['fallbacks']}",
         "# TYPE cache_redis_errors_total counter",
         f"cache_redis_errors_total {cache_metrics['redis_errors']}",
         "# TYPE cache_hit_ratio gauge",
         f"cache_hit_ratio {hits / (hits + misses) if hits + misses else 0:.4f}",
+        "# HELP db_queries_total Completed database cursor executions and explicitly recorded queries",
+        "# TYPE db_queries_total counter",
+        f"db_queries_total {db_metrics['queries']}",
+        "# HELP db_result_bytes_total Estimated result bytes reported by instrumented callers",
+        "# TYPE db_result_bytes_total counter",
+        f"db_result_bytes_total {db_metrics['result_bytes']}",
     ]
-    return PlainTextResponse("\n".join(lines))
+    request_db = request_metrics_snapshot()
+    usage = usage_snapshot()
+    provider = provider_snapshot()
+    policy = conservation_policy()
+    lines.extend([
+        "# TYPE http_request_db_queries_sum counter",
+        f"http_request_db_queries_sum {request_db['queries_sum']}",
+        "# TYPE http_request_db_queries_count counter",
+        f"http_request_db_queries_count {request_db['queries_count']}",
+        "# TYPE http_request_db_queries_max gauge",
+        f"http_request_db_queries_max {request_db['queries_max']}",
+        "# TYPE http_request_db_result_bytes_sum counter",
+        f"http_request_db_result_bytes_sum {request_db['result_bytes_sum']}",
+        "# TYPE http_request_db_result_bytes_count counter",
+        f"http_request_db_result_bytes_count {request_db['result_bytes_count']}",
+        "# TYPE http_request_db_result_bytes_max gauge",
+        f"http_request_db_result_bytes_max {request_db['result_bytes_max']}",
+        "# TYPE db_usage_day_queries gauge",
+        f"db_usage_day_queries {usage['day'].get('queries', 0)}",
+        "# TYPE db_usage_day_result_bytes gauge",
+        f"db_usage_day_result_bytes {usage['day'].get('result_bytes', 0)}",
+        "# TYPE db_usage_day_requests gauge",
+        f"db_usage_day_requests {usage['day'].get('requests', 0)}",
+        "# TYPE db_usage_month_queries gauge",
+        f"db_usage_month_queries {usage['month'].get('queries', 0)}",
+        "# TYPE db_usage_month_result_bytes gauge",
+        f"db_usage_month_result_bytes {usage['month'].get('result_bytes', 0)}",
+        "# TYPE db_usage_month_requests gauge",
+        f"db_usage_month_requests {usage['month'].get('requests', 0)}",
+        '# TYPE db_conservation_level gauge',
+        *(f'db_conservation_level{{level="{name}"}} {1 if policy["level"] == name else 0}'
+          for name in ("normal", "warning", "conservation", "aggressive", "suspend_optional")),
+        "# TYPE db_usage_ratio gauge",
+        f"db_usage_ratio {policy['ratio']:.6f}",
+    ])
+    if provider is not None:
+        if provider.get("provider_bytes") is not None:
+            lines.extend(["# TYPE db_usage_provider_bytes gauge",
+                          f"db_usage_provider_bytes {provider['provider_bytes']}"])
+        if provider.get("local_month_result_bytes") is not None:
+            lines.extend([
+                "# TYPE db_usage_local_month_result_bytes gauge",
+                f"db_usage_local_month_result_bytes {provider['local_month_result_bytes']}",
+                "# TYPE db_usage_quota_bytes gauge",
+                f"db_usage_quota_bytes {provider['quota_bytes']}",
+                "# TYPE db_usage_quota_ratio gauge",
+                f"db_usage_quota_ratio {provider['local_month_result_bytes'] / provider['quota_bytes'] if provider['quota_bytes'] else 0:.6f}",
+            ])
+    return PlainTextResponse("\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -197,15 +280,22 @@ _WORKER_TASK_NAMES = (
     "telegram_bot_task",
     "telegram_digest_task",
     "alerts_monitor_task",
+    "neon_quota_refresh_task",
 )
 
 
 async def _start_background_workers():
     sentinel_engine.start()
+    from core.db_usage import neon_quota_refresh_loop
+    app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
     app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
     app.state.paper_trial_task = asyncio.create_task(paper_trading.paper_trial_loop())
     from core.intraday.paper_telegram import paper_telegram_loop
-    app.state.paper_telegram_task = asyncio.create_task(paper_telegram_loop(paper_trading.trial_desk.storage_file))
+    from core.cache import RedisWakeup
+    app.state.redis_wakeup = RedisWakeup()
+    app.state.paper_telegram_task = asyncio.create_task(
+        paper_telegram_loop(paper_trading.trial_desk.storage_file, wakeup=app.state.redis_wakeup)
+    )
     app.state.paper_trial_backfill_task = asyncio.create_task(paper_trading.paper_trial_backfill_loop())
     app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
     from core.strategy_lab.inbox_watcher import inbox_watcher_loop
@@ -240,6 +330,13 @@ async def _stop_background_workers():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             setattr(app.state, name, None)
+    wakeup = getattr(app.state, "redis_wakeup", None)
+    if wakeup is not None:
+        try:
+            wakeup.close()
+        except Exception:
+            logger.warning("Redis wake-up cleanup failed during shutdown")
+        app.state.redis_wakeup = None
 
 
 @app.on_event("startup")
@@ -260,6 +357,7 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     await worker_runtime.stop()
+    flush_usage()
 
 app.include_router(stocks.router)
 app.include_router(screener.router)

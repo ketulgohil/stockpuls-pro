@@ -19,8 +19,11 @@ INDEX_META = {
     "^NSEMDCP50": {"name": "NIFTY Midcap", "exchange": "NSE"},
 }
 
-
 _session_cache = Cache(ttl_seconds=300, namespace="market-sessions")
+_overview_cache = Cache(ttl_seconds=30, namespace="market-overview")
+_movers_cache = Cache(ttl_seconds=30, namespace="market-movers")
+_pulse_cache = Cache(ttl_seconds=30, namespace="market-pulse")
+_breadth_cache = Cache(ttl_seconds=30, namespace="market-breadth")
 
 
 @cached(_session_cache)
@@ -56,8 +59,12 @@ def market_sessions(day: date):
     return {"date": day.isoformat(), "exchanges": _exchange_sessions(day)}
 
 
-@router.get("")
-def market_overview():
+def _market_overview_key() -> str:
+    return "indices"
+
+
+@cached(_overview_cache)
+def _market_overview_cached():
     quotes = upstox_data.get_market_indices(list(INDEX_META))
 
     results = []
@@ -80,6 +87,11 @@ def market_overview():
     return {"indices": results}
 
 
+@router.get("")
+def market_overview():
+    return _market_overview_cached()
+
+
 @router.options("")
 @router.options("/")
 def market_overview_options():
@@ -97,14 +109,23 @@ def _mover_row(quote: dict) -> dict:
     }
 
 
-@router.get("/top-movers")
-def top_movers(limit: int = Query(10, ge=1, le=50)):
-    """Combined endpoint for top gainers and losers - single quote fetch."""
+def _top_movers_key(limit: int) -> str:
+    return f"movers:limit={limit}"
+
+
+@cached(_movers_cache)
+def _top_movers_cached(limit: int):
     movers = upstox_data.get_top_movers(ALL_SYMBOLS, limit=limit)
     return {
         "gainers": [_mover_row(q) for q in movers.get("gainers", [])],
         "losers": [_mover_row(q) for q in movers.get("losers", [])]
     }
+
+
+@router.get("/top-movers")
+def top_movers(limit: int = Query(10, ge=1, le=50)):
+    """Combined endpoint for top gainers and losers - single quote fetch."""
+    return _top_movers_cached(limit)
 
 
 @router.get("/top-gainers")
@@ -147,8 +168,8 @@ def market_quotes(symbols: str = Query("", description="Comma-separated symbols"
     return {"prices": prices, "count": len(prices)}
 
 
-@router.get("/pulse")
-def market_pulse():
+@cached(_pulse_cache)
+def _market_pulse_cached():
     quotes = upstox_data.get_market_indices(list(INDEX_META))
     changes = []
     for symbol in INDEX_META:
@@ -177,9 +198,13 @@ def market_pulse():
     }
 
 
-@router.get("/breadth")
-@cached(Cache(ttl_seconds=30, namespace="market-breadth"))
-def market_breadth():
+@router.get("/pulse")
+def market_pulse():
+    return _market_pulse_cached()
+
+
+@cached(_breadth_cache)
+def _market_breadth_cached():
     symbols = [symbol for symbol in ALL_SYMBOLS if symbol.endswith(".NS")]
     quotes = upstox_data.get_quotes(symbols)
     now = datetime.now(IST)
@@ -207,3 +232,8 @@ def market_breadth():
             "advances": sum(change > 0 for change in changes),
             "declines": sum(change < 0 for change in changes),
             "unchanged": sum(change == 0 for change in changes)}
+
+
+@router.get("/breadth")
+def market_breadth():
+    return _market_breadth_cached()

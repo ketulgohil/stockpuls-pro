@@ -1,10 +1,13 @@
 import unittest
 from unittest.mock import patch, MagicMock
+from datetime import datetime
 from fastapi.testclient import TestClient
 from main import app
 from core.sentinel.dispatcher import dispatcher
 from core.sentinel.engine import sentinel_engine
+from core.sentinel.types import MarketDigest
 from core.auth import get_api_key
+from core.trader_core import IST
 
 class TestSentinelAPI(unittest.TestCase):
     def setUp(self):
@@ -35,11 +38,50 @@ class TestSentinelAPI(unittest.TestCase):
         self.assertIn("bear_case", data["analysis"])
 
     def test_trigger_routine_valid(self):
-        response = self.client.post("/api/sentinel/routine/PRE_MARKET", headers={"X-API-Key": get_api_key()})
+        quotes = {
+            "NIFTY 50": {
+                "name": "NIFTY 50",
+                "price": 25000.0,
+                "changePercent": 0.5,
+                "tradeTimestamp": datetime.now(IST).isoformat(),
+            },
+            "SENSEX": {
+                "name": "SENSEX",
+                "price": 82000.0,
+                "changePercent": -0.25,
+                "tradeTimestamp": datetime.now(IST).isoformat(),
+            },
+        }
+        digest = MarketDigest(
+            id="test-pre-market",
+            routine_type="PRE_MARKET",
+            title="Pre-market test digest",
+            summary="Deterministic test digest",
+            timestamp=datetime.now(IST).isoformat(),
+        )
+        with (
+            patch("core.sentinel.engine.upstox_data.get_market_indices", return_value=quotes),
+            patch("core.sentinel.engine.GeminiSynthesizer.synthesize_market_digest", return_value=digest),
+            patch("core.sentinel.engine.dispatcher.save_digest") as save_digest,
+        ):
+            response = self.client.post(
+                "/api/sentinel/routine/PRE_MARKET",
+                headers={"X-API-Key": get_api_key()},
+            )
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertIn("message", data)
         self.assertIn("PRE_MARKET", data["message"])
+        save_digest.assert_called_once_with(digest)
+
+    def test_trigger_routine_without_timestamped_observations_returns_503(self):
+        with patch("core.sentinel.engine.upstox_data.get_market_indices", return_value={}):
+            response = self.client.post(
+                "/api/sentinel/routine/PRE_MARKET",
+                headers={"X-API-Key": get_api_key()},
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"], "No timestamped index observations available")
 
     def test_trigger_routine_invalid(self):
         response = self.client.post("/api/sentinel/routine/UNKNOWN_ROUTINE", headers={"X-API-Key": get_api_key()})

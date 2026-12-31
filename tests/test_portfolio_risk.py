@@ -351,6 +351,11 @@ def test_risk_summary_endpoint_isolates_accounts(monkeypatch):
     monkeypatch.setattr(pt_api.trial_desk, "cash", 40_000.0)
     monkeypatch.setattr(pt_api.paper_desk, "cash", 90_000.0)
 
+    async def manual_account():
+        return {"cash": 90_000.0, "initial_capital": 100_000.0, "positions": []}
+
+    monkeypatch.setattr(pt_api.repo, "get_authoritative_account_state", manual_account)
+
     app = FastAPI()
     app.include_router(pt_api.router)
     app.dependency_overrides[pt_api.verify_api_key] = lambda: True

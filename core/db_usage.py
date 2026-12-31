@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Callable
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -98,13 +99,21 @@ class UsageTracker:
     _REDIS_RECONCILE_AND_INCREMENT = """
 local fields = {'queries', 'result_bytes', 'requests'}
 local result = {}
+local operation = ARGV[13] or ''
+local apply_delta = true
+if operation ~= '' then
+  apply_delta = redis.call('HSETNX', KEYS[1], '__db_usage_op:' .. operation, '1') == 1
+end
 for period = 1, 2 do
   for field = 1, 3 do
     local index = (period - 1) * 3 + field
     local current = tonumber(redis.call('HGET', KEYS[period], fields[field]) or '0')
     local checkpoint = tonumber(ARGV[index])
     local delta = tonumber(ARGV[6 + index])
-    local value = math.max(current, checkpoint) + delta
+    local value = math.max(current, checkpoint)
+    if apply_delta then
+      value = value + delta
+    end
     redis.call('HSET', KEYS[period], fields[field], value)
     result[index] = value
   end
@@ -120,6 +129,8 @@ return result
         self.lock = threading.RLock()
         self.last_flush = 0.0
         self._dirty_periods: set[tuple[str, str]] = set()
+        self._pending_local: dict[tuple[str, str], dict[str, int]] = {}
+        self._pending_baselines: dict[tuple[str, str], dict[str, int]] = {}
         self.data: dict[str, Any] = {"daily": {}, "monthly": {}}
         try:
             self.data = json.loads(self.path.read_text())
@@ -170,16 +181,18 @@ return result
         prefix = configured_prefix or f"stockpulse:{environment}"
         return f"{prefix}:db-usage:v1:{period}:{key}"
 
-    def _redis_apply(self, client, periods, delta):
+    def _redis_apply(self, client, periods, delta, operation_id="", checkpoints=None):
         keys = [self._redis_key(period, key) for period, key in periods]
-        checkpoints = []
+        provided_checkpoints = checkpoints is not None
+        checkpoints = checkpoints or []
         increments = []
         for period, key in periods:
             entry = self.data[period].get(key, {})
-            checkpoints.extend(int(entry.get(field, 0)) for field in self._FIELDS)
+            if not provided_checkpoints:
+                checkpoints.extend(int(entry.get(field, 0)) for field in self._FIELDS)
             increments.extend(int(delta.get(field, 0)) for field in self._FIELDS)
         result = client.eval(self._REDIS_RECONCILE_AND_INCREMENT, len(keys),
-                             *keys, *checkpoints, *increments)
+                             *keys, *checkpoints, *increments, operation_id)
         if result and isinstance(result[0], dict):
             totals = result
         else:
@@ -191,17 +204,35 @@ return result
         for (period, key), entry in zip(periods, totals):
             self.data[period][key] = {field: int(entry[field]) for field in self._FIELDS}
 
-    def _apply_deltas(self, periods, delta):
-        self._dirty_periods.update(periods)
+    def _apply_deltas(
+        self, periods, delta, *, operation_id=None, checkpoints=None,
+        local_includes_delta=False,
+    ):
+        normalized_periods = tuple(periods)
+        self._dirty_periods.update(normalized_periods)
+        operation_id = operation_id or uuid.uuid4().hex
+        if checkpoints is None:
+            checkpoints = []
+            for period, key in normalized_periods:
+                entry = self.data[period].get(key, {})
+                checkpoints.extend(int(entry.get(field, 0)) for field in self._FIELDS)
         client = self._redis()
         if client is not None:
             try:
-                self._redis_apply(client, periods, delta)
+                self._redis_apply(
+                    client, normalized_periods, delta, operation_id, checkpoints,
+                )
                 return
             except Exception:
                 self.redis_client = None
                 logger.warning("Database usage Redis atomic update failed; using file checkpoint")
-        # File fallback applies the complete day/month operation under one lock.
+        self._file_apply(
+            normalized_periods, delta, operation_id,
+            merge_local=not local_includes_delta,
+        )
+
+    def _file_apply(self, periods, delta, operation_id, *, merge_local):
+        """Apply one uniquely identified delta to the durable file."""
         try:
             with self._file_lock():
                 try:
@@ -210,21 +241,26 @@ return result
                     shared = {}
                 for section in ("daily", "monthly"):
                     shared.setdefault(section, {})
-                shared.setdefault("neon_provider", self.data.get("neon_provider", {}))
+                operations = shared.setdefault("_usage_operations", {})
+                if operation_id in operations:
+                    self.data = shared
+                    return
                 for period, key in periods:
                     entry = self._entry(shared[period], key)
-                    # Redis updates are reflected in this process immediately,
-                    # but may not be in the file until the next checkpoint.
-                    # Preserve those absolute local totals before applying the
-                    # new fallback delta, otherwise an outage can erase them.
-                    local_entry = self.data.get(period, {}).get(key, {})
-                    for field in self._FIELDS:
-                        entry[field] = max(
-                            int(entry.get(field, 0)),
-                            int(local_entry.get(field, 0)),
-                        )
+                    if merge_local:
+                        local_entry = self.data.get(period, {}).get(key, {})
+                        for field in self._FIELDS:
+                            entry[field] = max(
+                                int(entry.get(field, 0)),
+                                int(local_entry.get(field, 0)),
+                            )
                     for field, amount in delta.items():
                         entry[field] += int(amount)
+                operations[operation_id] = True
+                if len(operations) > 4096:
+                    for stale in list(operations)[:len(operations) - 4096]:
+                        operations.pop(stale, None)
+                shared.setdefault("neon_provider", self.data.get("neon_provider", {}))
                 self.data = shared
                 self._flush_locked(file_locked=True)
         except OSError:
@@ -265,8 +301,17 @@ return result
             for period, key in (("daily", day), ("monthly", month)):
                 entry = self._entry(self.data[period], key)
                 self._dirty_periods.add((period, key))
+                pending_key = (period, key)
+                if pending_key not in self._pending_local:
+                    self._pending_local[pending_key] = {
+                        field: 0 for field in self._FIELDS
+                    }
+                    self._pending_baselines[pending_key] = {
+                        field: int(entry.get(field, 0)) for field in self._FIELDS
+                    }
                 for field, amount in delta.items():
                     entry[field] += amount
+                    self._pending_local[pending_key][field] += amount
 
     def _flush_if_due(self):
         try:
@@ -274,7 +319,7 @@ return result
         except ValueError:
             interval = 30.0
         if time.monotonic() - self.last_flush >= interval:
-            self._flush_locked()
+            self.flush()
 
     def _flush_locked(self, file_locked=False):
         client = self._redis()
@@ -371,6 +416,28 @@ return result
 
     def flush(self):
         with self.lock:
+            if self._pending_local:
+                grouped: dict[tuple[int, ...], list[tuple[str, str]]] = {}
+                for period, pending in self._pending_local.items():
+                    delta_key = tuple(pending.get(field, 0) for field in self._FIELDS)
+                    grouped.setdefault(delta_key, []).append(period)
+                for delta_key, periods in grouped.items():
+                    delta = dict(zip(self._FIELDS, delta_key))
+                    for offset in range(0, len(periods), 2):
+                        period_batch = periods[offset:offset + 2]
+                        checkpoints = [
+                            self._pending_baselines[period].get(field, 0)
+                            for period in period_batch
+                            for field in self._FIELDS
+                        ]
+                        self._apply_deltas(
+                            tuple(period_batch), delta,
+                            operation_id=uuid.uuid4().hex,
+                            checkpoints=checkpoints,
+                            local_includes_delta=True,
+                        )
+                self._pending_local.clear()
+                self._pending_baselines.clear()
             self._flush_locked()
 
     def snapshot(self):
@@ -396,25 +463,32 @@ _tracker: UsageTracker | None = None
 _test_clock: Callable[[], datetime] | None = None
 _telemetry_queue: queue.Queue[UsageTracker] = queue.Queue(maxsize=2048)
 _telemetry_worker_lock = threading.Lock()
+_telemetry_flush_lock = threading.Lock()
 _telemetry_worker_started = False
 
 
 def _telemetry_worker():
+    trackers = set()
     while True:
-        tracker = _telemetry_queue.get()
-        trackers = {tracker}
+        batch = []
         try:
+            batch.append(_telemetry_queue.get(timeout=0.05))
             while True:
                 try:
-                    trackers.add(_telemetry_queue.get_nowait())
+                    batch.append(_telemetry_queue.get_nowait())
                 except queue.Empty:
                     break
-            for pending in trackers:
-                pending._flush_if_due()
+            trackers.update(batch)
+        except queue.Empty:
+            pass
+        try:
+            with _telemetry_flush_lock:
+                for pending in trackers:
+                    pending._flush_if_due()
         except Exception:
             logger.warning("Background database usage persistence failed", exc_info=True)
         finally:
-            for _ in trackers:
+            for _ in batch:
                 _telemetry_queue.task_done()
 
 
@@ -443,9 +517,17 @@ def _get_tracker():
 
 
 def flush_usage():
-    # Do not wait on the unbounded lifetime of Redis/file I/O from a request or
-    # shutdown hook. The worker will persist queued trackers independently.
-    _get_tracker().flush()
+    trackers = {_get_tracker()}
+    with _telemetry_flush_lock:
+        while True:
+            try:
+                trackers.add(_telemetry_queue.get_nowait())
+            except queue.Empty:
+                break
+            else:
+                _telemetry_queue.task_done()
+        for tracker in trackers:
+            tracker.flush()
 
 
 def usage_snapshot():
@@ -479,6 +561,7 @@ class NeonQuotaMonitor:
     def __init__(self, fetcher: Callable[..., Any] | None = None):
         self.fetcher = fetcher
         self.lock = threading.Lock()
+        self.fetch_lock = threading.Lock()
         stored = _get_tracker().snapshot().get("neon_provider", {})
         self.cached = stored.get("provider_bytes")
         self.observed_at = stored.get("observed_at")
@@ -555,42 +638,46 @@ class NeonQuotaMonitor:
         return self._local_snapshot()
 
     def refresh(self):
-        try:
-            with self.lock:
+        with self.fetch_lock:
+            try:
                 value = self._fetch()
-                if value is None:
+            except Exception as exc:
+                logger.warning("Neon consumption lookup unavailable (%s)", type(exc).__name__)
+                with self.lock:
                     self.last_error = "provider_unavailable"
-                    return self._retained_snapshot(stale=self.cached is not None,
-                                                   error=self.last_error)
-                observed_at = _now().isoformat()
-                tracker = _get_tracker()
-                with tracker.lock:
-                    previous_provider = tracker.data.get("neon_provider")
-                    tracker.data["neon_provider"] = {
-                        "provider_bytes": value,
-                        "observed_at": observed_at,
-                    }
-                    if not tracker._flush_locked():
-                        if previous_provider is None:
-                            tracker.data.pop("neon_provider", None)
-                        else:
-                            tracker.data["neon_provider"] = previous_provider
-                        self.last_error = "checkpoint_persistence_failed"
-                        return self._retained_snapshot(
-                            stale=self.cached is not None,
-                            error=self.last_error,
-                        )
-                self.cached, self.cached_at = value, time.monotonic()
-                self.observed_at = observed_at
-                self.last_error = None
-                return self._retained_snapshot(stale=False)
-        except Exception as exc:
-            logger.warning("Neon consumption lookup unavailable (%s)", type(exc).__name__)
-            with self.lock:
+                    return self._retained_snapshot(
+                        stale=self.cached is not None,
+                        error=self.last_error,
+                    )
+        with self.lock:
+            if value is None:
                 self.last_error = "provider_unavailable"
-                return self._retained_snapshot(stale=self.cached is not None,
-                                               error=self.last_error)
-
+                return self._retained_snapshot(
+                    stale=self.cached is not None,
+                    error=self.last_error,
+                )
+            observed_at = _now().isoformat()
+            tracker = _get_tracker()
+            with tracker.lock:
+                previous_provider = tracker.data.get("neon_provider")
+                tracker.data["neon_provider"] = {
+                    "provider_bytes": value,
+                    "observed_at": observed_at,
+                }
+                if not tracker._flush_locked():
+                    if previous_provider is None:
+                        tracker.data.pop("neon_provider", None)
+                    else:
+                        tracker.data["neon_provider"] = previous_provider
+                    self.last_error = "checkpoint_persistence_failed"
+                    return self._retained_snapshot(
+                        stale=self.cached is not None,
+                        error=self.last_error,
+                    )
+            self.cached, self.cached_at = value, time.monotonic()
+            self.observed_at = observed_at
+            self.last_error = None
+            return self._retained_snapshot(stale=False)
     def snapshot(self, refresh=False):
         if refresh:
             return self.refresh()

@@ -258,8 +258,9 @@ authoritative; Redis is optional and is not a source of truth.
 - **Quota refresh and telemetry:** policy/request paths read retained local
   provider state only; Neon refreshes run in the background worker via a thread
   offload. Request telemetry updates local counters and queues Redis/checkpoint
-  persistence on a daemon worker, so Redis or checkpoint I/O cannot block the
-  request path.
+ persistence on a daemon worker, so Redis or checkpoint I/O cannot block the
+  request path. The worker coalesces notifications, flushes periodically without
+  new activity, and drains pending trackers during shutdown.
 - **Alert failure and quote boundary:** failed authoritative alert-document
   saves (returning false or raising) fail closed and do not invalidate alert
   caches. For paper execution, a valid live quote is still required; quote
@@ -275,11 +276,11 @@ authoritative; Redis is optional and is not a source of truth.
 - **Focused regressions:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local disposable
   PostgreSQL> venv/bin/python -m pytest -q
   tests/test_db_usage_stabilization.py tests/test_alerts_cache_stabilization.py
-  tests/test_paper_idempotency_stabilization.py` — **61 passed, 7 skipped, 100
+  tests/test_paper_idempotency_stabilization.py` — **65 passed, 7 skipped, 100
   warnings**. The disposable PostgreSQL fixture was available and the scan
   replay regression executed.
  - **Full backend suite:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local
-   disposable PostgreSQL> venv/bin/python -m pytest -q` — **962 passed**
+   disposable PostgreSQL> venv/bin/python -m pytest -q` — **966 passed**
    (warnings suppressed in the verification run). Paper-trading tests now create a unique disposable schema per
    test and use temporary local state/deny-marker paths. Dedicated suspension,
    reconciliation, restart-recovery, and approval-gate tests remain on their

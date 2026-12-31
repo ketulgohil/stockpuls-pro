@@ -7,6 +7,8 @@ from contextvars import copy_context
 from datetime import datetime, timezone
 import json
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -386,6 +388,162 @@ def test_request_telemetry_only_updates_local_state_and_enqueues_persistence(
     assert enqueued == [tracker, tracker]
     assert db_usage.usage_snapshot()["day"]["queries"] == 1
     assert db_usage.usage_snapshot()["day"]["result_bytes"] == 22
+
+
+def test_pending_deltas_combine_workers_and_recover_after_partial_redis_failure(tmp_path):
+    from core import db_usage
+
+    class PendingDeltaRedis:
+        def __init__(self):
+            self.values = {}
+            self.applied = set()
+            self.fail_after_apply = False
+            self.lock = threading.Lock()
+
+        def eval(self, _script, numkeys, *args):
+            with self.lock:
+                keys = args[:numkeys]
+                checkpoint = args[numkeys:numkeys + 6]
+                delta = args[numkeys + 6:numkeys + 12]
+                operation = args[numkeys + 12] if len(args) > numkeys + 12 else ""
+                first_application = operation not in self.applied
+                if operation:
+                    self.applied.add(operation)
+                results = []
+                for period_index, key in enumerate(keys):
+                    values = self.values.setdefault(key, {})
+                    entry = {}
+                    for field_index, field in enumerate(("queries", "result_bytes", "requests")):
+                        index = period_index * 3 + field_index
+                        current = max(
+                            int(values.get(field, 0)), int(checkpoint[index])
+                        )
+                        if first_application:
+                            current += int(delta[index])
+                        values[field] = current
+                        entry[field] = current
+                    results.append(entry)
+                if self.fail_after_apply:
+                    self.fail_after_apply = False
+                    raise ConnectionError("reply lost after atomic apply")
+                return results
+
+    now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
+    path = str(tmp_path / "pending-deltas.json")
+    redis = PendingDeltaRedis()
+    first = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=redis)
+    second = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=redis)
+
+    first.record_local(queries=10)
+    second.record_local(queries=20)
+    first.flush()
+    second.flush()
+
+    assert redis.values[first._redis_key("daily", "2026-06-07")]["queries"] == 30
+
+    redis.fail_after_apply = True
+    third = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=redis)
+    third.record_local(queries=5)
+    third.flush()
+    third.redis_client = redis
+    third.flush()
+
+    assert redis.values[third._redis_key("daily", "2026-06-07")]["queries"] == 35
+    persisted = json.loads((tmp_path / "pending-deltas.json").read_text())
+    assert persisted["daily"]["2026-06-07"]["queries"] == 35
+
+
+def test_neon_refresh_does_not_hold_policy_lock_during_slow_provider_fetch(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    monitor = db_usage._neon_monitor
+    with monitor.lock:
+        monitor.cached = 100
+        monitor.cached_at = db_usage.time.monotonic()
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_fetch():
+        started.set()
+        release.wait(timeout=2)
+        return 100
+
+    monkeypatch.setattr(monitor, "_fetch", slow_fetch)
+    refresh_thread = threading.Thread(target=monitor.refresh)
+    refresh_thread.start()
+    assert started.wait(timeout=1)
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = [pool.submit(db_usage.conservation_policy) for _ in range(5)]
+        time.sleep(0.1)
+        policies_finished_before_provider = all(future.done() for future in futures)
+        release.set()
+        policies = [future.result(timeout=2) for future in futures]
+    refresh_thread.join(timeout=2)
+
+    assert policies_finished_before_provider
+    assert all(policy["ratio"] == pytest.approx(0.1) for policy in policies)
+
+
+def test_telemetry_worker_accounts_each_queue_item_and_flushes_without_new_activity(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0.05")
+    from core import db_usage
+
+    tracker = db_usage.UsageTracker(path=str(tmp_path / "queue.json"))
+    calls = []
+    original_flush = tracker._flush_locked
+
+    def counted_flush(*args, **kwargs):
+        calls.append(True)
+        return original_flush(*args, **kwargs)
+
+    monkeypatch.setattr(tracker, "_flush_locked", counted_flush)
+    tracker.last_flush = db_usage.time.monotonic()
+    tracker.record_local(queries=1)
+    db_usage._enqueue_telemetry_persist(tracker)
+    db_usage._enqueue_telemetry_persist(tracker)
+
+    deadline = db_usage.time.monotonic() + 2
+    while db_usage.time.monotonic() < deadline and (
+        db_usage._telemetry_queue.unfinished_tasks or not calls
+    ):
+        time.sleep(0.02)
+
+    assert db_usage._telemetry_queue.unfinished_tasks == 0
+    assert calls
+    assert json.loads((tmp_path / "queue.json").read_text())["daily"][
+        datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    ]["queries"] == 1
+
+
+def test_shutdown_flush_and_utc_rollover_persist_all_pending_periods(tmp_path):
+    from core import db_usage
+
+    first_time = datetime(2026, 6, 30, 23, 59, tzinfo=timezone.utc)
+    second_time = datetime(2026, 7, 1, 0, 1, tzinfo=timezone.utc)
+    current = [first_time]
+    tracker = db_usage.UsageTracker(
+        path=str(tmp_path / "rollover.json"),
+        clock=lambda: current[0],
+        redis_client=None,
+    )
+    tracker.record_local(queries=3)
+    current[0] = second_time
+    tracker.record_local(queries=2)
+    tracker.flush()
+
+    persisted = json.loads((tmp_path / "rollover.json").read_text())
+    assert persisted["daily"]["2026-06-30"]["queries"] == 3
+    assert persisted["daily"]["2026-07-01"]["queries"] == 2
+    assert persisted["monthly"]["2026-06"]["queries"] == 3
+    assert persisted["monthly"]["2026-07"]["queries"] == 2
 
 
 def test_concurrent_trackers_keep_daily_and_monthly_totals(tmp_path, monkeypatch):

@@ -68,6 +68,18 @@ class SharedAsyncRedis:
         return None
 
 
+class FailNextFencedSetRedis(SharedAsyncRedis):
+    def __init__(self):
+        super().__init__()
+        self.fail_next_fenced_set = False
+
+    async def eval(self, script, numkeys, *args):
+        if script == cache_module._FENCED_SET and self.fail_next_fenced_set:
+            self.fail_next_fenced_set = False
+            raise OSError("simulated Redis write failure")
+        return await super().eval(script, numkeys, *args)
+
+
 class SharedSyncRedis:
     """Cross-instance/thread-safe sync Redis fake supporting the fenced Lua scripts."""
 
@@ -204,6 +216,30 @@ async def test_captured_generation_prevents_stale_fill():
     assert await stale_fill == "stale"
     assert await cache_a.aget("key") == "fresh"
     assert await cache_b.aget("key") == "fresh"
+
+
+@pytest.mark.asyncio
+async def test_failed_shared_write_does_not_fallback_after_cross_instance_invalidation():
+    client = FailNextFencedSetRedis()
+    cache_a = _async_cache("stabilization-failed-shared-write", client)
+    cache_b = _async_cache("stabilization-failed-shared-write", client)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stale_fetch():
+        started.set()
+        await release.wait()
+        return "stale"
+
+    stale_fill = asyncio.create_task(cache_a.aget_or_set("key", stale_fetch))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        await cache_b.invalidate_async("key")
+        client.fail_next_fenced_set = True
+    finally:
+        release.set()
+
+    assert await stale_fill == "stale"
+    assert cache_a._memory.get(cache_a._key("key")) is None
 
 
 @pytest.mark.asyncio

@@ -1016,6 +1016,8 @@ class Cache:
                     written = True if committed else None
                 except Exception:
                     self._sync_failure(client)
+        if generation.shared_allowed and generation.epoch is not None and not written:
+            written = None
         self._write_result(
             cache_key, version, written, value, effective_ttl, generation.clear_generation,
         )
@@ -1130,6 +1132,8 @@ class Cache:
                     written = False
             else:
                 written = await self._redis.set(cache_key, value, effective_ttl)
+        if generation.shared_allowed and generation.epoch is not None and not written:
+            written = None
         self._write_result(
             cache_key, current, written, value, effective_ttl, generation.clear_generation,
         )

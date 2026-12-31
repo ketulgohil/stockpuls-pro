@@ -206,6 +206,55 @@ def test_repeated_migration_deduplicates_events(monkeypatch, tmp_path):
     assert len(repo.entries) == 1
 
 
+def test_migration_marker_is_scoped_to_resolved_ledger_path(monkeypatch, tmp_path):
+    since = _enable(monkeypatch)
+    ledger_a = tmp_path / "account-a" / "paper_auto_trial.json"
+    ledger_b = tmp_path / "account-b" / "paper_auto_trial.json"
+    position_a = {
+        "id": "legacy-a", "symbol": "TCS", "quantity": 1, "entry_price": 10,
+        "created_at": since.isoformat(),
+    }
+    position_b = {
+        "id": "legacy-b", "symbol": "INFY", "quantity": 1, "entry_price": 20,
+        "created_at": since.isoformat(),
+    }
+    documents = {
+        str(ledger_a): {"positions": [position_a]},
+        str(ledger_b): {"positions": [position_b]},
+    }
+    reads = []
+
+    def load_document(path, default):
+        reads.append(str(path))
+        value = documents.get(str(path))
+        return value if value is not None else (default() if callable(default) else default)
+
+    monkeypatch.setattr(paper_telegram, "_load_document", load_document)
+    from core import state_store
+
+    repo = FakeOutbox()
+    stored_markers = {}
+    monkeypatch.setattr(
+        state_store, "load_state",
+        lambda key, **kwargs: stored_markers.get(key, kwargs.get("default")),
+    )
+
+    def save_state(key, payload, **kwargs):
+        stored_markers[key] = payload
+        repo.enqueue_many(kwargs.get("outbox_events", []))
+        return True
+
+    monkeypatch.setattr(state_store, "save_state", save_state)
+
+    paper_telegram._migrate_legacy_outbox(ledger_a, since)
+    reads_after_a = list(reads)
+    paper_telegram._migrate_legacy_outbox(ledger_a, since)
+    assert reads == reads_after_a
+    paper_telegram._migrate_legacy_outbox(ledger_b, since)
+
+    assert {entry["payload"]["position"]["symbol"] for entry in repo.enqueued} == {"TCS", "INFY"}
+
+
 def test_unavailable_durable_store_keeps_legacy_delivery(monkeypatch, tmp_path):
     since = _enable(monkeypatch)
     ledger = tmp_path / "paper_auto_trial.json"

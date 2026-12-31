@@ -251,6 +251,21 @@ returned 503 with external integrations disabled, consistent with the
 environment-dependent baseline described in the task. Full frontend validation: Vitest **244 passed
 (50 files)**, typecheck passed, lint passed with zero warnings.
 
+Follow-up (2026-12-31): legacy Telegram migration markers now include a
+truncated SHA-256 fingerprint of the resolved ledger path as well as the
+existing ledger stem and `since` fingerprint. This keeps same-stem ledgers
+independent while preserving the outbox payload's stem-based ledger scope.
+The stabilization regression confirms that migrating one same-stem path does
+not suppress migration of another, and that repeating migration on an unchanged
+path does not reread its legacy files. On a clean disposable PostgreSQL test
+database, the focused Telegram tests passed (15 passed, 16 skipped); the full
+backend suite reported **924 passed, 2 failed, 343 warnings**. The remaining
+failures were `tests/test_paper_telegram.py::test_worker_idle_polls_use_outbox_not_full_ledger`
+(expects a changed legacy ledger to be reread after its one-time migration)
+and the external-integration-dependent sentinel test above. The other two
+Telegram failures from the earlier run were eliminated. No task-8/task-3 report
+file exists in this checkout, so this follow-up evidence is recorded here.
+
 Not verified here: live multi-instance Redis fencing/reconnect behavior,
 production Neon wire/billing deltas, external provider delivery, and
 production scheduling/latency. Rollback remains operator-approved Redis

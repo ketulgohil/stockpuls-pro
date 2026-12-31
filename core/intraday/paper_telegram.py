@@ -346,7 +346,8 @@ def _migrate_legacy_outbox(ledger_path, since):
     from core import state_store
 
     since_key = sha256(since.isoformat().encode()).hexdigest()[:16]
-    marker_key = f"paper_telegram_legacy:{_ledger_scope(ledger_path)}:{since_key}"
+    ledger_fingerprint = sha256(str(Path(ledger_path).resolve()).encode()).hexdigest()[:16]
+    marker_key = f"paper_telegram_legacy:{_ledger_scope(ledger_path)}:{ledger_fingerprint}:{since_key}"
     marker = state_store.load_state(
         marker_key, namespace=_PAPER_TELEGRAM_MIGRATION_NAMESPACE,
         default=None, authoritative=True,

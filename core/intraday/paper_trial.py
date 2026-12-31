@@ -577,9 +577,26 @@ class PaperTrialDesk(PaperTradingDesk):
             except Exception as exc:
                 raise PersistenceError("Could not reserve the paper trial write") from exc
             next_revision = self._revision + 1
+            outbox_entries = []
+            wakeup_channel_name = None
+            try:
+                from core.intraday.paper_telegram import (
+                    build_paper_telegram_outbox_events,
+                    paper_telegram_wakeup_channel,
+                )
+
+                outbox_entries = build_paper_telegram_outbox_events(self.storage_file, payload["positions"])
+                if outbox_entries:
+                    wakeup_channel_name = paper_telegram_wakeup_channel()
+            except Exception as exc:
+                logger.warning("Could not stage durable Paper Telegram events (%s)", type(exc).__name__)
+                outbox_entries = []
+                wakeup_channel_name = None
             persisted = save_state(
                 self._db_key, {**payload, "_revision": next_revision}, cache_path=self.storage_file,
                 authoritative=True, session=self._execution_session,
+                outbox_events=outbox_entries, wakeup_channel=wakeup_channel_name,
+                wakeup=getattr(self, "_wakeup", None),
             )
             if not persisted:
                 raise PersistenceError("Paper trial authoritative state persistence failed")

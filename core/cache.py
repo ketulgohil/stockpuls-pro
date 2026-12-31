@@ -6,6 +6,7 @@ from collections import OrderedDict
 import json
 import logging
 import os
+import queue
 import threading
 import time
 from functools import wraps
@@ -266,6 +267,242 @@ class RedisCache:
             client, self._client = self._client, None
             await client.aclose()
         self._connected = False
+
+
+# ---------------------------------------------------------------------------
+# Best-effort Redis wake-up notifications (never authoritative)
+# ---------------------------------------------------------------------------
+_WAKEUP_LOCAL_LOCK = threading.Lock()
+_WAKEUP_LOCAL_LISTENERS: dict[str, set["queue.Queue"]] = {}
+_DEFAULT_WAKEUP = None
+_DEFAULT_WAKEUP_LOCK = threading.Lock()
+
+
+def wakeup_channel(topic: str) -> str:
+    """Return an environment-namespaced wake-up channel for ``topic``."""
+    configured_prefix = os.getenv("REDIS_KEY_PREFIX", "").strip(":")
+    environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
+    prefix = configured_prefix or f"stockpulse:{environment}"
+    return f"{prefix}:wakeup:{str(topic).strip(':')}"
+
+
+class RedisWakeup:
+    """Best-effort pub/sub wake-up hints with bounded, non-spinning fallback waits.
+
+    ``wait`` only signals that work *may* be available; callers must always read
+    durable state from PostgreSQL. Redis failures degrade to local/bounded waits
+    and never raise or hang past ``timeout``.
+    """
+
+    def __init__(
+        self,
+        url: Optional[str] = None,
+        *,
+        client: Any = None,
+        enabled: Optional[bool] = None,
+        connect_timeout: Optional[float] = None,
+        socket_timeout: Optional[float] = None,
+    ):
+        self.url = url if url is not None else (os.getenv("REDIS_URL") or os.getenv("CACHE_REDIS_URL"))
+        self.enabled = enabled
+        self._connect_timeout = float(connect_timeout if connect_timeout is not None else _positive_env("REDIS_CONNECT_TIMEOUT", 3))
+        self._socket_timeout = float(socket_timeout if socket_timeout is not None else _positive_env("REDIS_SOCKET_TIMEOUT", 3))
+        self._client = client
+        self._owns_client = client is None
+        self._client_lock = threading.Lock()
+        self._next_connect_at = 0.0
+        self._failures = 0
+
+    def _redis_enabled(self) -> bool:
+        if self.enabled is False:
+            return False
+        if self.enabled is not True and os.getenv("REDIS_ENABLED", "true").lower() != "true":
+            return False
+        return self._client is not None or bool(REDIS_AVAILABLE and self.url)
+
+    def _circuit_open(self) -> bool:
+        return time.monotonic() < self._next_connect_at
+
+    def _get_client(self):
+        if not self._redis_enabled():
+            return None
+        with self._client_lock:
+            if time.monotonic() < self._next_connect_at:
+                return None
+            if self._client is not None:
+                return self._client
+            try:
+                client = redis_sync.Redis.from_url(
+                    self.url,
+                    decode_responses=True,
+                    socket_connect_timeout=self._connect_timeout,
+                    socket_timeout=self._socket_timeout,
+                    max_connections=int(_positive_env("REDIS_MAX_CONNECTIONS", 10)),
+                    retry=SyncRetry(ExponentialBackoff(cap=0.1), 1),
+                    retry_on_error=[RedisConnectionError, RedisTimeoutError],
+                )
+                self._client = client
+                return client
+            except Exception:
+                self._mark_unavailable_locked()
+                logger.warning("Redis wake-up client unavailable; using fallback waits")
+                return None
+
+    def _mark_unavailable(self) -> None:
+        with self._client_lock:
+            self._mark_unavailable_locked()
+
+    def _mark_unavailable_locked(self) -> None:
+        self._failures += 1
+        self._next_connect_at = time.monotonic() + min(30.0, float(2 ** min(self._failures, 4)))
+        _record_cache_metric("redis_errors")
+
+    def publish_local(self, channel: str, payload: Any = "1") -> int:
+        """Notify same-process waiters on ``channel`` without Redis."""
+        with _WAKEUP_LOCAL_LOCK:
+            listeners = list(_WAKEUP_LOCAL_LISTENERS.get(channel, ()))
+        for listener in listeners:
+            try:
+                listener.put_nowait(payload)
+            except Exception:
+                pass
+        return len(listeners)
+
+    def publish(self, channel: str, payload: Any = "1") -> bool:
+        """Publish a best-effort wake-up hint; True iff Redis accepted it."""
+        # In-process wake-ups still help local workers, but never gate durability.
+        self.publish_local(channel, payload)
+        client = self._get_client()
+        if client is None:
+            return False
+        try:
+            if payload is None:
+                message: Any = "1"
+            elif isinstance(payload, (str, bytes)):
+                message = payload
+            else:
+                message = json.dumps(payload, default=str, separators=(",", ":"))
+            client.publish(channel, message)
+            return True
+        except Exception:
+            self._mark_unavailable()
+            logger.warning("Redis wake-up publish failed; fallback polling remains active")
+            return False
+
+    async def apublish(self, channel: str, payload: Any = "1") -> bool:
+        """Async wrapper for :meth:`publish` that never blocks the event loop."""
+        return await asyncio.to_thread(self.publish, channel, payload)
+
+    def wait(self, channel: str, timeout: float, *, stop_event: Optional[threading.Event] = None) -> bool:
+        """Block up to ``timeout`` seconds for a wake-up on ``channel``.
+
+        Returns True if a wake-up arrived, False on timeout/stop/unavailability.
+        """
+        duration = max(0.0, float(timeout if timeout is not None else 0.0))
+        deadline = time.monotonic() + duration
+        local_q: "queue.Queue" = queue.Queue()
+
+        with _WAKEUP_LOCAL_LOCK:
+            _WAKEUP_LOCAL_LISTENERS.setdefault(channel, set()).add(local_q)
+
+        pubsub = None
+        subscribed = False
+
+        def close_pubsub():
+            nonlocal pubsub, subscribed
+            current, pubsub = pubsub, None
+            if current is None:
+                return
+            if subscribed and hasattr(current, "unsubscribe"):
+                try:
+                    current.unsubscribe(channel)
+                except Exception:
+                    pass
+            subscribed = False
+            if hasattr(current, "close"):
+                try:
+                    current.close()
+                except Exception:
+                    pass
+
+        try:
+            pubsub_failed = False
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                slice_timeout = min(0.2, remaining)
+
+                if pubsub is None and not pubsub_failed and not self._circuit_open():
+                    client = self._get_client()
+                    if client is not None and hasattr(client, "pubsub"):
+                        try:
+                            pubsub = client.pubsub(ignore_subscribe_messages=True)
+                            pubsub.subscribe(channel)
+                            subscribed = True
+                        except Exception:
+                            close_pubsub()
+                            self._mark_unavailable()
+                            pubsub_failed = True
+
+                if pubsub is not None:
+                    try:
+                        message = pubsub.get_message(timeout=slice_timeout)
+                    except Exception:
+                        close_pubsub()
+                        self._mark_unavailable()
+                        pubsub_failed = True
+                        continue
+                    if message:
+                        kind = message.get("type") if isinstance(message, dict) else "message"
+                        if kind in (None, "message", "pmessage", b"message", b"pmessage"):
+                            return True
+                    # Pubsub slice expired without a message: also check local hints.
+                    try:
+                        local_q.get_nowait()
+                        return True
+                    except queue.Empty:
+                        continue
+
+                # No active Redis pubsub: sleep on local queue without CPU spinning.
+                try:
+                    local_q.get(timeout=slice_timeout)
+                    return True
+                except queue.Empty:
+                    continue
+        finally:
+            close_pubsub()
+            with _WAKEUP_LOCAL_LOCK:
+                listeners = _WAKEUP_LOCAL_LISTENERS.get(channel)
+                if listeners is not None:
+                    listeners.discard(local_q)
+                    if not listeners:
+                        _WAKEUP_LOCAL_LISTENERS.pop(channel, None)
+
+    async def wait_async(
+        self, channel: str, timeout: float, *, stop_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Async wrapper for :meth:`wait` that never blocks the event loop."""
+        return await asyncio.to_thread(self.wait, channel, timeout, stop_event=stop_event)
+
+    def close(self) -> None:
+        if self._owns_client and self._client is not None:
+            client, self._client = self._client, None
+            try:
+                client.close()
+            except Exception:
+                logger.warning("Redis wake-up client cleanup failed")
+
+
+def get_default_wakeup() -> RedisWakeup:
+    """Return the shared process-wide :class:`RedisWakeup` instance."""
+    global _DEFAULT_WAKEUP
+    with _DEFAULT_WAKEUP_LOCK:
+        if _DEFAULT_WAKEUP is None:
+            _DEFAULT_WAKEUP = RedisWakeup()
+        return _DEFAULT_WAKEUP
 
 
 # ---------------------------------------------------------------------------

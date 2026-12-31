@@ -1,24 +1,41 @@
 """trader_workflows.outbox - Transactional Outbox Dispatcher for Inngest.
 
-Runs as a decoupled background daemon thread polling pending semantic events
-from OutboxRepository and delivering them to Inngest via HTTPS with bounded
-backoff and deterministic idempotency.
+Runs as a decoupled background daemon thread waiting on advisory Redis wake-ups
+(with a long fallback timeout) and delivering pending semantic events to Inngest
+via HTTPS with bounded backoff and deterministic idempotency.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
-from core.trader_core.storage.repository import OutboxRepository, sanitize_storage_data
+from core.cache import RedisWakeup, get_default_wakeup, wakeup_channel as _wakeup_channel
+from core.trader_core.storage.repository import sanitize_storage_data
 from core.workflows.publisher import _find_inngest_credentials
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_FALLBACK_INTERVAL = 30.0
+WORKFLOW_WAKEUP_TOPIC = "workflow-outbox"
+
+
+def _default_fallback_interval() -> float:
+    try:
+        value = float(os.getenv("WORKFLOW_OUTBOX_FALLBACK_SECONDS", str(DEFAULT_FALLBACK_INTERVAL)))
+        return value if value > 0 else DEFAULT_FALLBACK_INTERVAL
+    except ValueError:
+        return DEFAULT_FALLBACK_INTERVAL
+
+
+def workflow_outbox_wakeup_channel() -> str:
+    return _wakeup_channel(WORKFLOW_WAKEUP_TOPIC)
 
 
 class OutboxDispatcher:
@@ -26,26 +43,38 @@ class OutboxDispatcher:
 
     def __init__(
         self,
-        repository: OutboxRepository,
+        repository: Any,
         event_key: Optional[str] = None,
         app_id: Optional[str] = None,
         base_url: str = "https://inn.gs/e/",
-        poll_interval: float = 1.0,
+        poll_interval: Optional[float] = None,
         batch_size: int = 20,
         max_retries: int = 5,
         backoff_base: float = 1.0,
         backoff_max: float = 30.0,
+        *,
+        wakeup: Optional[RedisWakeup] = None,
+        wakeup_channel: Optional[str] = None,
+        fallback_interval: Optional[float] = None,
     ):
         self.repository = repository
         creds = _find_inngest_credentials()
         self.event_key = event_key or creds.get("event_key", "")
         self.app_id = app_id or creds.get("app_id", "stockpulse-pro")
         self.base_url = base_url.rstrip("/") + "/"
-        self.poll_interval = poll_interval
+        # poll_interval is retained for backward compatibility as the idle fallback timeout.
+        if fallback_interval is not None:
+            self.poll_interval = float(fallback_interval)
+        elif poll_interval is not None:
+            self.poll_interval = float(poll_interval)
+        else:
+            self.poll_interval = _default_fallback_interval()
         self.batch_size = batch_size
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self.backoff_max = backoff_max
+        self.wakeup = wakeup
+        self.wakeup_channel = wakeup_channel or workflow_outbox_wakeup_channel()
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -144,15 +173,45 @@ class OutboxDispatcher:
 
         return dispatched_count
 
+    def wake(self) -> None:
+        """Nudge local same-process waiters to drain the outbox immediately."""
+        wk = self.wakeup or get_default_wakeup()
+        publish_local = getattr(wk, "publish_local", None)
+        if publish_local is not None:
+            publish_local(self.wakeup_channel, "1")
+        else:
+            wk.publish(self.wakeup_channel, "1")
+
+    def _wait_for_work(self) -> bool:
+        """Wait for a Redis wake-up up to ``poll_interval`` (long fallback timeout)."""
+        timeout = max(0.0, float(self.poll_interval))
+        if self._stop_event.is_set():
+            return False
+        if timeout > 0:
+            wk = self.wakeup or get_default_wakeup()
+            try:
+                return bool(wk.wait(self.wakeup_channel, timeout, stop_event=self._stop_event))
+            except TypeError:
+                try:
+                    return bool(wk.wait(self.wakeup_channel, timeout))
+                except Exception as exc:
+                    logger.warning("Outbox wake-up wait failed; using fallback timeout (%s)", type(exc).__name__)
+            except Exception as exc:
+                logger.warning("Outbox wake-up wait failed; using fallback timeout (%s)", type(exc).__name__)
+        self._stop_event.wait(timeout)
+        return False
+
     def _worker_loop(self) -> None:
-        """Background worker thread loop polling outbox."""
+        """Background worker thread loop waking on notifications or long fallback."""
         logger.info("OutboxDispatcher background daemon thread started.")
         while not self._stop_event.is_set():
             try:
                 self.dispatch_pending()
             except Exception as e:
                 logger.warning("Unexpected error in OutboxDispatcher loop: %s", e)
-            self._stop_event.wait(self.poll_interval)
+            if self._stop_event.is_set():
+                break
+            self._wait_for_work()
         logger.info("OutboxDispatcher background daemon thread stopped.")
 
     def start(self) -> None:
@@ -170,5 +229,9 @@ class OutboxDispatcher:
             if self._thread is None:
                 return
             self._stop_event.set()
+            try:
+                self.wake()
+            except Exception:
+                pass
             self._thread.join(timeout=timeout)
             self._thread = None

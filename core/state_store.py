@@ -261,6 +261,38 @@ def load_state(
     return default() if callable(default) else default
 
 
+def _publish_wakeup_after_commit(wakeup_channel: Optional[str], wakeup_obj=None) -> None:
+    """Publish an advisory wake-up strictly after commit; never raise on failure."""
+    if not wakeup_channel:
+        return
+    try:
+        if wakeup_obj is None:
+            from core.cache import get_default_wakeup
+
+            wakeup_obj = get_default_wakeup()
+        wakeup_obj.publish(wakeup_channel, "1")
+    except Exception as exc:
+        logger.warning("Post-commit outbox wake-up failed; fallback polling remains active (%s)", type(exc).__name__)
+
+
+async def _apublish_wakeup_after_commit(wakeup_channel: Optional[str], wakeup_obj=None) -> None:
+    if not wakeup_channel:
+        return
+    try:
+        import asyncio
+
+        if wakeup_obj is None:
+            from core.cache import get_default_wakeup
+
+            wakeup_obj = get_default_wakeup()
+        if hasattr(wakeup_obj, "apublish"):
+            await wakeup_obj.apublish(wakeup_channel, "1")
+        else:
+            await asyncio.to_thread(wakeup_obj.publish, wakeup_channel, "1")
+    except Exception as exc:
+        logger.warning("Post-commit outbox wake-up failed; fallback polling remains active (%s)", type(exc).__name__)
+
+
 def save_state(
     db_key: Optional[str],
     payload: Any,
@@ -269,8 +301,18 @@ def save_state(
     cache_path: Optional[str | Path] = None,
     authoritative: bool = False,
     session=None,
+    outbox_events: Optional[list[dict]] = None,
+    wakeup_channel: Optional[str] = None,
+    wakeup=None,
 ) -> bool:
-    """In authoritative mode, mirror only after commit and raise on DB failure."""
+    """In authoritative mode, mirror only after commit and raise on DB failure.
+
+    When ``outbox_events`` are supplied they are inserted into ``outbox_events``
+    in the *same* transaction as this state row and committed together, so a
+    rollback never leaves orphan outbox rows. Any Redis wake-up on ``wakeup_channel``
+    is published only after PostgreSQL commit succeeds (never on rollback, and
+    only when a new outbox row was actually inserted unless ``outbox_events`` is None).
+    """
     if not authoritative:
         _write_json_cache(cache_path, payload)
     if not _db_enabled(db_key):
@@ -279,11 +321,26 @@ def save_state(
         return False
 
     wrapped = _wrap_payload(payload)
+    inserted_outbox = 0
     try:
         from sqlalchemy import update
         from sqlalchemy.exc import IntegrityError
         from db.database import sync_session_factory
         from db.models import AppStateRecord
+
+        outbox_repo = None
+        if outbox_events:
+            from core.postgres_outbox import get_postgres_outbox
+
+            outbox_repo = get_postgres_outbox()
+
+        def stage_outbox(db_session) -> int:
+            if outbox_repo is None:
+                return 0
+            # Flush inside the transaction; commit belongs solely to this boundary.
+            inserted_ids = outbox_repo.enqueue_many(outbox_events, session=db_session)
+            db_session.flush()
+            return len(inserted_ids)
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         where = (AppStateRecord.namespace == namespace, AppStateRecord.key == db_key)
@@ -301,6 +358,7 @@ def save_state(
                         updated_at=now,
                     )
                 )
+            inserted_outbox = stage_outbox(db_session)
             try:
                 db_session.commit()
             except IntegrityError:
@@ -311,16 +369,24 @@ def save_state(
                 db_session.execute(
                     update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
                 )
+                inserted_outbox = stage_outbox(db_session)
                 db_session.commit()
     except PersistenceError:
         raise
     except Exception as exc:
+        if session is not None:
+            try:
+                session.rollback()
+            except Exception:
+                pass
         if authoritative:
             raise PersistenceError(f"Could not persist authoritative state {namespace}:{db_key}") from exc
         logger.warning("Failed to persist state '%s:%s' to PostgreSQL: %s", namespace, db_key, exc)
         return False
     if authoritative:
         _write_json_cache(cache_path, payload)
+    if wakeup_channel and (outbox_events is None or inserted_outbox > 0):
+        _publish_wakeup_after_commit(wakeup_channel, wakeup)
     return True
 
 
@@ -375,6 +441,9 @@ async def async_save_state(
     namespace: str = DEFAULT_NAMESPACE,
     cache_path: Optional[str | Path] = None,
     authoritative: bool = False,
+    outbox_events: Optional[list[dict]] = None,
+    wakeup_channel: Optional[str] = None,
+    wakeup=None,
 ) -> bool:
     """Async version of :func:`save_state` using ``async_session_factory``."""
     if not authoritative:
@@ -385,11 +454,25 @@ async def async_save_state(
         return False
 
     wrapped = _wrap_payload(payload)
+    inserted_outbox = 0
     try:
         from sqlalchemy import update
         from sqlalchemy.exc import IntegrityError
         from db.database import async_session_factory
         from db.models import AppStateRecord
+
+        outbox_repo = None
+        if outbox_events:
+            from core.postgres_outbox import get_postgres_outbox
+
+            outbox_repo = get_postgres_outbox()
+
+        async def stage_outbox(db_session) -> int:
+            if outbox_repo is None:
+                return 0
+            inserted_ids = await outbox_repo.aenqueue_many(outbox_events, session=db_session)
+            await db_session.flush()
+            return len(inserted_ids)
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         where = (AppStateRecord.namespace == namespace, AppStateRecord.key == db_key)
@@ -406,14 +489,15 @@ async def async_save_state(
                         updated_at=now,
                     )
                 )
+            inserted_outbox = await stage_outbox(session)
             try:
                 await session.commit()
             except IntegrityError:
-                # Another writer inserted the row first; update it without reloading JSON.
                 await session.rollback()
                 await session.execute(
                     update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
                 )
+                inserted_outbox = await stage_outbox(session)
                 await session.commit()
     except Exception as exc:
         if authoritative:
@@ -422,4 +506,6 @@ async def async_save_state(
         return False
     if authoritative:
         _write_json_cache(cache_path, payload)
+    if wakeup_channel and (outbox_events is None or inserted_outbox > 0):
+        await _apublish_wakeup_after_commit(wakeup_channel, wakeup)
     return True

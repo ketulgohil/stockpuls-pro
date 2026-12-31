@@ -176,6 +176,20 @@ def send_telegram(credentials, text, *, parse_mode=None, reply_markup=None, disa
     )
 
 
+def send_paper_message(credentials, config, text):
+    """Deliver a paper-trade Telegram message honoring the configured paper topic."""
+    thread_id = topic_id(config, "paper")
+    if thread_id:
+        return send_telegram(credentials, text, message_thread_id=thread_id)
+    return send_telegram(credentials, text)
+
+
+def retry_after_delay(error, minimum=30):
+    """Return the retry delay honoring Telegram's ``retry_after`` hint."""
+    retry_after = getattr(error, "retry_after", 0) or 0
+    return max(minimum, retry_after)
+
+
 def edit_message(credentials, message_id, text, *, parse_mode=None, reply_markup=None, disable_web_page_preview=False):
     token, chat = credentials
     return call_telegram_api(

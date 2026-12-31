@@ -234,7 +234,11 @@ async def _start_background_workers():
     app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
     app.state.paper_trial_task = asyncio.create_task(paper_trading.paper_trial_loop())
     from core.intraday.paper_telegram import paper_telegram_loop
-    app.state.paper_telegram_task = asyncio.create_task(paper_telegram_loop(paper_trading.trial_desk.storage_file))
+    from core.cache import RedisWakeup
+    app.state.redis_wakeup = RedisWakeup()
+    app.state.paper_telegram_task = asyncio.create_task(
+        paper_telegram_loop(paper_trading.trial_desk.storage_file, wakeup=app.state.redis_wakeup)
+    )
     app.state.paper_trial_backfill_task = asyncio.create_task(paper_trading.paper_trial_backfill_loop())
     app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
     from core.strategy_lab.inbox_watcher import inbox_watcher_loop
@@ -269,6 +273,13 @@ async def _stop_background_workers():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             setattr(app.state, name, None)
+    wakeup = getattr(app.state, "redis_wakeup", None)
+    if wakeup is not None:
+        try:
+            wakeup.close()
+        except Exception:
+            logger.warning("Redis wake-up cleanup failed during shutdown")
+        app.state.redis_wakeup = None
 
 
 @app.on_event("startup")

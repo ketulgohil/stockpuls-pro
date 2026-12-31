@@ -155,6 +155,118 @@ def test_auxiliary_state_save_failure_aborts_rule_mutation(monkeypatch, operatio
     assert invalidations == []
 
 
+@pytest.mark.parametrize("operation", ["create", "delete"])
+def test_real_authoritative_auxiliary_save_failure_writes_no_local_snapshot(
+    monkeypatch, tmp_path, operation
+):
+    from db import database
+
+    _reset_alert_cache()
+    rules_path = tmp_path / "alerts.json"
+    state_path = tmp_path / "alert_state.json"
+    existing_rules = {"rules": [{"id": "r1", "symbol": "AAPL", "type": "enter_range", "price": 100}]}
+    create_id = alerts._alert_id("AAPL", "enter_range", 100.0, "110.0|14|21")
+    monkeypatch.setattr(alerts, "ALERTS_FILE", str(rules_path))
+    monkeypatch.setattr(alerts, "ALERT_STATE_FILE", str(state_path))
+    monkeypatch.setattr(
+        alerts, "_alert_db_key",
+        lambda path: "alerts" if path == str(rules_path) else "alert_state",
+    )
+    monkeypatch.setattr(
+        alerts, "_load_json",
+        lambda path, _default: (
+            existing_rules.copy()
+            if path == str(rules_path)
+            else {f"sample|{create_id if operation == 'create' else 'r1'}": 101}
+        ),
+    )
+    session_count = []
+
+    class FailingCommitSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, _statement):
+            return type("Result", (), {"rowcount": 1})()
+
+        def commit(self):
+            raise OSError("database commit failed")
+
+        def rollback(self):
+            pass
+
+    def session_factory():
+        session_count.append(True)
+        return FailingCommitSession()
+
+    monkeypatch.setattr(database, "sync_session_factory", session_factory)
+    invalidations = []
+    monkeypatch.setattr(
+        alerts._alert_rules_cache,
+        "invalidate_sync",
+        lambda key: invalidations.append(key) or True,
+    )
+
+    with pytest.raises(alerts.HTTPException) as exc_info:
+        if operation == "create":
+            alerts.add_alert_rule(
+                alerts.AlertRule(symbol="AAPL", type="enter_range", price=100, upper=110),
+                auth=True,
+            )
+        else:
+            alerts.remove_alert_rule("r1", auth=True)
+
+    assert exc_info.value.status_code == 500
+    assert not state_path.exists()
+    assert not rules_path.exists()
+    assert session_count == [True]
+    assert invalidations == []
+
+
+def test_real_authoritative_rule_save_failure_does_not_write_local_snapshot(monkeypatch, tmp_path):
+    from db import database
+
+    _reset_alert_cache()
+    rules_path = tmp_path / "alerts.json"
+    monkeypatch.setattr(alerts, "ALERTS_FILE", str(rules_path))
+    monkeypatch.setattr(alerts, "_alert_db_key", lambda _path: "alerts")
+    monkeypatch.setattr(alerts, "_load_json", lambda _path, _default: {"rules": []})
+
+    class FailingCommitSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, _statement):
+            return type("Result", (), {"rowcount": 1})()
+
+        def commit(self):
+            raise OSError("database commit failed")
+
+        def rollback(self):
+            pass
+
+    monkeypatch.setattr(database, "sync_session_factory", lambda: FailingCommitSession())
+    invalidations = []
+    monkeypatch.setattr(
+        alerts._alert_rules_cache,
+        "invalidate_sync",
+        lambda key: invalidations.append(key) or True,
+    )
+
+    with pytest.raises(alerts.HTTPException) as exc_info:
+        alerts.add_alert_rule(alerts.AlertRule(symbol="MSFT", type="above", price=200), auth=True)
+
+    assert exc_info.value.status_code == 500
+    assert not rules_path.exists()
+    assert invalidations == []
+
+
 def test_local_fallback_is_cleared_after_successful_alert_save(monkeypatch):
     _reset_alert_cache()
     cache = alerts._alert_rules_cache

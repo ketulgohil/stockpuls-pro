@@ -227,7 +227,7 @@ def _monitor_load(path, default):
 
 
 def _save_json(path, doc):
-    saved = save_state(_alert_db_key(path), doc, cache_path=path)
+    saved = save_state(_alert_db_key(path), doc, cache_path=path, authoritative=True)
     if not saved:
         raise AlertError(f"Failed to persist alert document: {path}")
     if path == ALERTS_FILE:

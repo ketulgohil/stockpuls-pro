@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from datetime import datetime, timezone
 import json
+import threading
 
 import pytest
 
@@ -86,17 +87,34 @@ def test_usage_counters_coordinate_trackers_and_restore_checkpoint(tmp_path, mon
     class SharedRedis:
         def __init__(self):
             self.values = {}
+            self.lock = threading.Lock()
+            self.fail_before = False
+            self.fail_after = False
+            self.evaluations = 0
 
-        def hsetnx(self, key, field, value):
-            self.values.setdefault(key, {}).setdefault(field, int(value))
-
-        def hincrby(self, key, field, value):
-            values = self.values.setdefault(key, {})
-            values[field] = values.get(field, 0) + int(value)
-            return values[field]
-
-        def hgetall(self, key):
-            return dict(self.values.get(key, {}))
+        def eval(self, _script, numkeys, *args):
+            with self.lock:
+                self.evaluations += 1
+                if self.fail_before:
+                    self.fail_before = False
+                    raise ConnectionError("offline before execution")
+                keys = args[:numkeys]
+                checkpoint = args[numkeys:numkeys + 6]
+                delta = args[numkeys + 6:numkeys + 12]
+                results = []
+                for period_index, key in enumerate(keys):
+                    values = self.values.setdefault(key, {})
+                    result = {}
+                    for field_index, field in enumerate(("queries", "result_bytes", "requests")):
+                        checkpoint_value = int(checkpoint[period_index * 3 + field_index])
+                        delta_value = int(delta[period_index * 3 + field_index])
+                        values[field] = max(int(values.get(field, 0)), checkpoint_value) + delta_value
+                        result[field] = values[field]
+                    results.append(result)
+                if self.fail_after:
+                    self.fail_after = False
+                    raise ConnectionError("reply lost after execution")
+                return results
 
     redis = SharedRedis()
     now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
@@ -111,12 +129,19 @@ def test_usage_counters_coordinate_trackers_and_restore_checkpoint(tmp_path, mon
     assert first.current_snapshot()["day"] == {
         "queries": 5, "result_bytes": 18, "requests": 2,
     }
+    assert first.current_snapshot()["month"] == {
+        "queries": 5, "result_bytes": 18, "requests": 2,
+    }
     first.flush()
     reloaded = db_usage.UsageTracker(path=str(tmp_path / "usage.json"), clock=lambda: now,
                                      redis_client=redis)
     assert reloaded.current_snapshot()["day"] == {
         "queries": 5, "result_bytes": 18, "requests": 2,
     }
+    assert reloaded.current_snapshot()["month"] == {
+        "queries": 5, "result_bytes": 18, "requests": 2,
+    }
+    assert redis.evaluations >= 8
 
 
 def test_usage_counter_file_fallback_coordinates_trackers(tmp_path, monkeypatch):
@@ -131,9 +156,137 @@ def test_usage_counter_file_fallback_coordinates_trackers(tmp_path, monkeypatch)
     second.add(queries=3, result_bytes=11)
     first.add_request({})
     second.add_request({})
-    assert db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=None).current_snapshot()["day"] == {
+    restored = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=None).current_snapshot()
+    assert restored["day"] == {
         "queries": 5, "result_bytes": 18, "requests": 2,
     }
+    assert restored["month"] == restored["day"]
+
+
+def test_configured_redis_outage_fallback_reconciles_on_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    from core import db_usage
+
+    class RedisFake:
+        def __init__(self):
+            self.values = {}
+            self.lock = threading.Lock()
+            self.fail = True
+            self.evaluations = 0
+
+        def eval(self, _script, numkeys, *args):
+            self.evaluations += 1
+            if self.fail:
+                raise ConnectionError("offline")
+            with self.lock:
+                keys = args[:numkeys]
+                checkpoint, delta = args[numkeys:numkeys + 6], args[numkeys + 6:numkeys + 12]
+                results = []
+                for period_index, key in enumerate(keys):
+                    values = self.values.setdefault(key, {})
+                    current = {}
+                    for field_index, field in enumerate(("queries", "result_bytes", "requests")):
+                        index = period_index * 3 + field_index
+                        values[field] = max(values.get(field, 0), int(checkpoint[index])) + int(delta[index])
+                        current[field] = values[field]
+                    results.append(current)
+                return results
+
+    now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
+    redis = RedisFake()
+    tracker = db_usage.UsageTracker(path=str(tmp_path / "outage.json"),
+                                    clock=lambda: now, redis_client=redis)
+    tracker.add(queries=2, result_bytes=9)
+    tracker.add_request({})
+    redis.fail = False
+    tracker.redis_client = redis
+    snapshot = tracker.current_snapshot()
+    assert snapshot["day"] == {"queries": 2, "result_bytes": 9, "requests": 1}
+    assert snapshot["month"] == snapshot["day"]
+    assert redis.evaluations >= 2
+
+
+def test_redis_applied_but_reply_lost_is_not_counted_twice(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    from core import db_usage
+
+    class LostReplyRedis:
+        def __init__(self):
+            self.values = {}
+            self.lock = threading.Lock()
+            self.lose_reply = False
+            self.evaluations = 0
+
+        def eval(self, _script, numkeys, *args):
+            with self.lock:
+                self.evaluations += 1
+                keys = args[:numkeys]
+                checkpoint, delta = args[numkeys:numkeys + 6], args[numkeys + 6:numkeys + 12]
+                output = []
+                for p, key in enumerate(keys):
+                    current = self.values.setdefault(key, {})
+                    result = {}
+                    for f, field in enumerate(("queries", "result_bytes", "requests")):
+                        index = p * 3 + f
+                        current[field] = max(current.get(field, 0), int(checkpoint[index])) + int(delta[index])
+                        result[field] = current[field]
+                    output.append(result)
+                if self.lose_reply:
+                    self.lose_reply = False
+                    raise ConnectionError("reply lost")
+                return output
+
+    now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
+    redis = LostReplyRedis()
+    path = str(tmp_path / "lost-reply.json")
+    tracker = db_usage.UsageTracker(path=path, clock=lambda: now, redis_client=redis)
+    redis.lose_reply = True
+    tracker.add(queries=2, result_bytes=9)
+    tracker.redis_client = redis
+    snapshot = tracker.current_snapshot()
+    assert snapshot["day"] == {"queries": 2, "result_bytes": 9, "requests": 0}
+    assert snapshot["month"] == snapshot["day"]
+    assert redis.evaluations >= 2
+
+
+def test_concurrent_trackers_keep_daily_and_monthly_totals(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    from core import db_usage
+
+    class AtomicRedis:
+        def __init__(self):
+            self.values = {}
+            self.lock = threading.Lock()
+            self.evaluations = 0
+
+        def eval(self, _script, numkeys, *args):
+            with self.lock:
+                self.evaluations += 1
+                keys = args[:numkeys]
+                checkpoint, delta = args[numkeys:numkeys + 6], args[numkeys + 6:numkeys + 12]
+                result = []
+                for p, key in enumerate(keys):
+                    values = self.values.setdefault(key, {})
+                    current = {}
+                    for f, field in enumerate(("queries", "result_bytes", "requests")):
+                        index = p * 3 + f
+                        values[field] = max(values.get(field, 0), int(checkpoint[index])) + int(delta[index])
+                        current[field] = values[field]
+                    result.append(current)
+                return result
+
+    now = datetime(2026, 6, 7, 12, tzinfo=timezone.utc)
+    redis = AtomicRedis()
+    trackers = [db_usage.UsageTracker(path=str(tmp_path / "parallel.json"),
+                                      clock=lambda: now, redis_client=redis) for _ in range(2)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda i: trackers[i % 2].add(queries=1, result_bytes=3), range(100)))
+        list(pool.map(lambda i: trackers[i % 2].add_request({}), range(100)))
+    snapshot = trackers[0].current_snapshot()
+    expected = {"queries": 100, "result_bytes": 300, "requests": 100}
+    assert snapshot["day"] == expected
+    assert snapshot["month"] == expected
+    assert redis.evaluations >= 200
 
 
 def test_tracker_directory_creation_failure_does_not_break_recording(tmp_path, monkeypatch):

@@ -88,6 +88,22 @@ def _now() -> datetime:
 
 class UsageTracker:
     _FIELDS = ("queries", "result_bytes", "requests")
+    _REDIS_RECONCILE_AND_INCREMENT = """
+local fields = {'queries', 'result_bytes', 'requests'}
+local result = {}
+for period = 1, 2 do
+  for field = 1, 3 do
+    local index = (period - 1) * 3 + field
+    local current = tonumber(redis.call('HGET', KEYS[period], fields[field]) or '0')
+    local checkpoint = tonumber(ARGV[index])
+    local delta = tonumber(ARGV[6 + index])
+    local value = math.max(current, checkpoint) + delta
+    redis.call('HSET', KEYS[period], fields[field], value)
+    result[index] = value
+  end
+end
+return result
+"""
 
     def __init__(self, path: str | None = None, clock: Callable[[], datetime] | None = None,
                  redis_client=None):
@@ -99,6 +115,9 @@ class UsageTracker:
         self.data: dict[str, Any] = {"daily": {}, "monthly": {}}
         try:
             self.data = json.loads(self.path.read_text())
+            version = self.data.get("_checkpoint_version")
+            if version is not None and version != 1:
+                logger.warning("Unsupported database usage checkpoint version; retaining readable totals")
             self.data.setdefault("daily", {})
             self.data.setdefault("monthly", {})
         except (OSError, ValueError, TypeError):
@@ -138,38 +157,37 @@ class UsageTracker:
     def _redis_key(period, key):
         return f"stockpulse:db-usage:v1:{period}:{key}"
 
-    def _seed_redis(self, client, period, key):
-        entry = self.data[period].get(key, {})
-        redis_key = self._redis_key(period, key)
-        for field in self._FIELDS:
-            client.hsetnx(redis_key, field, int(entry.get(field, 0)))
-        return redis_key
+    def _redis_apply(self, client, periods, delta):
+        keys = [self._redis_key(period, key) for period, key in periods]
+        checkpoints = []
+        increments = []
+        for period, key in periods:
+            entry = self.data[period].get(key, {})
+            checkpoints.extend(int(entry.get(field, 0)) for field in self._FIELDS)
+            increments.extend(int(delta.get(field, 0)) for field in self._FIELDS)
+        result = client.eval(self._REDIS_RECONCILE_AND_INCREMENT, len(keys),
+                             *keys, *checkpoints, *increments)
+        if result and isinstance(result[0], dict):
+            totals = result
+        else:
+            values = [int(value) for value in result]
+            totals = [
+                dict(zip(self._FIELDS, values[index:index + 3]))
+                for index in (0, 3)
+            ]
+        for (period, key), entry in zip(periods, totals):
+            self.data[period][key] = {field: int(entry[field]) for field in self._FIELDS}
 
-    def _read_redis(self, client, period, key):
-        redis_key = self._seed_redis(client, period, key)
-        raw = client.hgetall(redis_key) or {}
-        return {field: int(raw.get(field, raw.get(field.encode(), 0))) for field in self._FIELDS}
-
-    def _apply_delta(self, period, key, delta):
+    def _apply_deltas(self, periods, delta):
         client = self._redis()
         if client is not None:
             try:
-                redis_key = self._seed_redis(client, period, key)
-                for field, amount in delta.items():
-                    if amount:
-                        client.hincrby(redis_key, field, int(amount))
-                self.data[period][key] = self._read_redis(client, period, key)
+                self._redis_apply(client, periods, delta)
                 return
             except Exception:
-                # Redis may have accepted an increment before a later operation
-                # failed. Keep the accepted absolute total as fallback baseline.
-                try:
-                    self.data[period][key] = self._read_redis(client, period, key)
-                except Exception:
-                    pass
                 self.redis_client = None
-                logger.warning("Database usage Redis increment failed; using file checkpoint")
-        # Fallback is file-authoritative and protected across worker processes.
+                logger.warning("Database usage Redis atomic update failed; using file checkpoint")
+        # File fallback applies the complete day/month operation under one lock.
         try:
             with self._file_lock():
                 try:
@@ -179,15 +197,17 @@ class UsageTracker:
                 for section in ("daily", "monthly"):
                     shared.setdefault(section, {})
                 shared.setdefault("neon_provider", self.data.get("neon_provider", {}))
-                entry = self._entry(shared[period], key)
-                for field, amount in delta.items():
-                    entry[field] += int(amount)
+                for period, key in periods:
+                    entry = self._entry(shared[period], key)
+                    for field, amount in delta.items():
+                        entry[field] += int(amount)
                 self.data = shared
                 self._flush_locked(file_locked=True)
         except OSError:
-            entry = self._entry(self.data[period], key)
-            for field, amount in delta.items():
-                entry[field] += int(amount)
+            for period, key in periods:
+                entry = self._entry(self.data[period], key)
+                for field, amount in delta.items():
+                    entry[field] += int(amount)
 
     def _period(self):
         current = self.clock().astimezone(timezone.utc)
@@ -199,16 +219,14 @@ class UsageTracker:
     def add(self, queries=0, result_bytes=0):
         with self.lock:
             day, month = self._period()
-            delta = {"queries": queries, "result_bytes": result_bytes}
-            for period, key in (("daily", day), ("monthly", month)):
-                self._apply_delta(period, key, delta)
+            self._apply_deltas((("daily", day), ("monthly", month)),
+                               {"queries": queries, "result_bytes": result_bytes})
             self._flush_if_due()
 
     def add_request(self, usage):
         with self.lock:
             day, month = self._period()
-            for period, key in (("daily", day), ("monthly", month)):
-                self._apply_delta(period, key, {"requests": 1})
+            self._apply_deltas((("daily", day), ("monthly", month)), {"requests": 1})
             self._flush_if_due()
 
     def _flush_if_due(self):
@@ -223,11 +241,11 @@ class UsageTracker:
         client = self._redis()
         if client is not None:
             try:
-                for period in ("daily", "monthly"):
-                    for key in list(self.data[period]):
-                        self.data[period][key] = self._read_redis(client, period, key)
+                day, month = self._period()
+                self._redis_apply(client, (("daily", day), ("monthly", month)), {})
             except Exception:
                 logger.warning("Database usage Redis checkpoint read failed; preserving local checkpoint")
+                self.redis_client = None
                 client = None
         file_lock = None
         if not file_locked:
@@ -301,8 +319,7 @@ class UsageTracker:
             client = self._redis()
             if client is not None:
                 try:
-                    self.data["daily"][day] = self._read_redis(client, "daily", day)
-                    self.data["monthly"][month] = self._read_redis(client, "monthly", month)
+                    self._redis_apply(client, (("daily", day), ("monthly", month)), {})
                 except Exception:
                     logger.warning("Database usage Redis snapshot failed; using checkpoint")
             return {"day": dict(self.data["daily"].get(day, {})),

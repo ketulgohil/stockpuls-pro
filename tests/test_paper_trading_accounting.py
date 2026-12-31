@@ -64,6 +64,9 @@ def test_archive_and_reset_preserves_prior_state(tmp_path: Path):
     assert desk.cash == 200_000.0
     assert desk.initial_capital == 200_000.0
     assert desk.positions == []
+    assert desk.equity_high_water_mark == 200_000.0
+    assert desk.equity_high_water_mark_at
+    assert desk.equity_high_water_mark_legacy_initialized is False
 
 
 def test_closed_trades_subtract_prorated_fees_on_partial_fills():
@@ -465,3 +468,103 @@ def test_reconcile_cash_decimal_precision():
         ],
     )
     assert reconciled == 0.0
+
+
+def test_trade_cash_movements_preserve_authoritative_balance():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from db.models import AppStateRecord
+
+    acct = AppStateRecord(
+        namespace="paper_account",
+        key="manual_desk",
+        payload_json={
+            "account_id": "manual_desk",
+            "cash": 100_000.0,
+            "initial_capital": 100_000.0,
+            "version": 0,
+            "reset_generation": 0,
+        },
+    )
+    result = MagicMock()
+    result.scalar_one_or_none = MagicMock(return_value=acct)
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.execute = AsyncMock(return_value=result)
+    session.get = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+    repo = PaperTradingRepo(session=session)
+
+    async def flow():
+        await repo.apply_trade_cash_movement(
+            order_id="buy-1", symbol="TCS", side="BUY",
+            quantity=10, price=1_000, available_cash=100_000,
+        )
+        await repo.apply_capital_movement(
+            order_id="withdraw-1", side="WITHDRAWAL", amount=5_000,
+            available_cash=acct.payload_json["cash"],
+        )
+        await repo.apply_trade_cash_movement(
+            order_id="sell-1", symbol="TCS", side="SELL",
+            quantity=10, price=1_100, available_cash=acct.payload_json["cash"],
+        )
+
+    asyncio.run(flow())
+    assert acct.payload_json["cash"] == pytest.approx(96_000.0)
+    assert acct.payload_json["initial_capital"] == pytest.approx(95_000.0)
+    assert acct.payload_json["version"] == 3
+
+
+def test_authoritative_account_survives_desk_restart(tmp_path: Path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from api import paper_trading
+
+    state = {"cash": 96_000.0, "initial_capital": 95_000.0}
+    monkeypatch.setattr(
+        paper_trading.repo,
+        "get_authoritative_account_state",
+        AsyncMock(return_value={**state, "version": 4}),
+    )
+    paper_trading.paper_desk.cash = 1.0
+    paper_trading.paper_desk.initial_capital = 1.0
+
+    result = asyncio.run(paper_trading.get_capital(auth=True))
+    assert result["data"]["cash"] == state["cash"]
+    assert result["data"]["initial_capital"] == state["initial_capital"]
+
+
+def test_reset_replaces_authoritative_balance_not_stale_desk_balance():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from db.models import AppStateRecord
+
+    acct = AppStateRecord(
+        namespace="paper_account",
+        key="manual_desk",
+        payload_json={
+            "cash": 96_000.0,
+            "initial_capital": 95_000.0,
+            "version": 3,
+            "reset_generation": 2,
+        },
+    )
+    result = MagicMock()
+    result.scalar_one_or_none = MagicMock(return_value=acct)
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.execute = AsyncMock(return_value=result)
+    session.add = MagicMock()
+    session.commit = AsyncMock()
+    repo = PaperTradingRepo(session=session)
+
+    account = asyncio.run(repo.reset_account(initial_capital=50_000.0))
+    assert account["cash"] == 50_000.0
+    assert account["initial_capital"] == 50_000.0
+    assert account["version"] == 4
+    assert account["reset_generation"] == 3

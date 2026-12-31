@@ -3,6 +3,7 @@ import { Activity, Bell, ChevronRight, ShieldAlert, Settings2, Zap, FileText } f
 import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions, TRIAL_KEY, TRIAL_PATH, type Trial } from '@/features/trading/paperAutoTrial';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, setSessionToken } from '@/api/client';
+import { notifyAuthTokenChanged } from '@/components/layout/GlobalApiKeyButton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatQuotePrice } from '@/api/liveQuotes';
@@ -154,6 +155,7 @@ export function AutoTradeConfig() {
       const token = key.trim();
       localStorage.setItem('auth_token', token);
       setSessionToken(token);
+      notifyAuthTokenChanged();
       setKey('');
       client.setQueryData(TRIAL_KEY, data);
     },
@@ -342,7 +344,11 @@ export function AutoTradeConfig() {
                 }}>Discard changes</Button>}
                 {hasChanges && data.enabled && <p className="text-xs text-warning">Saved modes apply to the next scan.</p>}
               </div>
-              {setMode.isError && <p role="alert" className="text-sm text-warning">Could not save strategy settings. Your changes are still here.</p>}
+              {setMode.isError && <p role="alert" className="text-sm text-warning">
+                {setMode.error instanceof ApiError && setMode.error.details && typeof setMode.error.details === 'object' && 'detail' in setMode.error.details && typeof setMode.error.details.detail === 'string'
+                  ? `Could not save strategy settings: ${setMode.error.details.detail}`
+                  : 'Could not save strategy settings. Your changes are still here.'}
+              </p>}
             </form>}
         </div>}
         {view === 'risk' && <div className="space-y-4">

@@ -3,12 +3,15 @@ from datetime import datetime
 import pandas as pd
 
 from core.data_fetcher import get_stock_data
+from core.execution_policy import DEFAULT_FEE_BPS, DEFAULT_SLIPPAGE_BPS
 from core.indicators import rsi, macd, sma
 from core.intraday.daily_discovery import last_completed_session
 from core.trader_core import IST
 
 
 LOOKBACK_MONTHS = {"1mo": 1, "3mo": 3, "6mo": 6, "1y": 12, "2y": 24, "5y": 60, "10y": 120}
+FEE_BPS = DEFAULT_FEE_BPS
+SLIPPAGE_BPS = DEFAULT_SLIPPAGE_BPS
 
 
 def _completed_prices(symbol, period):
@@ -65,21 +68,25 @@ def backtest_rsi(
     equity_curve = []
     entry_price = 0
     pending_action = None  # ("BUY" | "SELL", signal_date, signal_rsi)
-    fee_rate = 5.0 / 10_000.0
-    slip_rate = 5.0 / 10_000.0
+    fee_rate = FEE_BPS / 10_000.0
+    slip_rate = SLIPPAGE_BPS / 10_000.0
     has_open = "Open" in df.columns
     
     for i in range(start, len(df)):
         rsi_val = df["RSI"].iloc[i]
         price = float(df["Close"].iloc[i])
-        fill_raw = float(df["Open"].iloc[i]) if has_open and not pd.isna(df["Open"].iloc[i]) else price
+        open_raw = df["Open"].iloc[i] if has_open else None
+        open_available = open_raw is not None and not pd.isna(open_raw) and float(open_raw) > 0
         date = df.index[i]
 
         # 1. Execute pending signal at next bar open with fees and slippage
         if pending_action is not None:
             action, sig_date, sig_rsi = pending_action
             pending_action = None
-            if action == "BUY" and shares == 0:
+            # A missing/invalid required open skips this pending order; it is
+            # never replaced with close or retried on a later candle.
+            if open_available and action == "BUY" and shares == 0:
+                fill_raw = float(open_raw)
                 buy_fill = fill_raw * (1.0 + slip_rate)
                 qty = int(capital / (buy_fill * (1.0 + fee_rate))) if buy_fill > 0 else 0
                 if qty > 0:
@@ -96,12 +103,13 @@ def backtest_rsi(
                         "rsi": round(float(sig_rsi), 2),
                         "shares": shares,
                     })
-            elif action == "SELL" and shares > 0:
+            elif open_available and action == "SELL" and shares > 0:
+                fill_raw = float(open_raw)
                 sell_fill = fill_raw * (1.0 - slip_rate)
                 exit_fee = shares * sell_fill * fee_rate
                 capital += shares * sell_fill - exit_fee
                 gross = (sell_fill - entry_price) * shares
-                pnl = gross - exit_fee
+                pnl = gross - entry_fee - exit_fee
                 pnl_percent = ((sell_fill - entry_price) / entry_price) * 100 if entry_price > 0 else 0.0
                 trades.append({
                     "date": date,
@@ -111,7 +119,7 @@ def backtest_rsi(
                     "fees": round(exit_fee, 2),
                     "rsi": round(float(sig_rsi), 2),
                     "shares": shares,
-                    "pnl": round(pnl, 2),
+                    "pnl": pnl,
                     "pnl_percent": round(pnl_percent, 2),
                 })
                 shares = 0

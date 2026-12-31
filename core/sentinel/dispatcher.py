@@ -5,6 +5,7 @@ import urllib.request
 import urllib.parse
 from typing import List, Dict, Any, Optional
 from datetime import datetime
+from core import telegram
 from core.sentinel.types import SentinelAlert, MarketDigest
 
 def _short(text: str, limit: int = 140) -> str:
@@ -62,12 +63,33 @@ def format_sentinel_telegram(alert: SentinelAlert) -> str:
     return "\n".join(lines)
 
 
+def format_digest_telegram(digest: MarketDigest) -> str:
+    """Format a concise Sentinel market digest for Telegram."""
+    label = str(digest.routine_type or "DIGEST").replace("_", " ").title()
+    lines = [f"📰 *{label}*", _short(digest.title, 120) or "Market Digest"]
+    summary = _short(digest.summary, 300)
+    if summary:
+        lines.append(f"\n{summary}")
+    if digest.macro_cues:
+        lines.append("\n*Macro:* " + "; ".join(_short(c, 80) for c in digest.macro_cues[:3]))
+    if digest.top_stocks_in_focus:
+        lines.append("*Focus:* " + ", ".join(_short(s, 30) for s in digest.top_stocks_in_focus[:6]))
+    if digest.sector_leaders:
+        lines.append("🟢 *Leaders:* " + ", ".join(_short(s, 30) for s in digest.sector_leaders[:3]))
+    if digest.sector_laggards:
+        lines.append("🔴 *Laggards:* " + ", ".join(_short(s, 30) for s in digest.sector_laggards[:3]))
+    if digest.data_as_of:
+        lines.append(f"\n_As of {digest.data_as_of}_")
+    return "\n".join(lines)
+
+
 class SentinelDispatcher:
     def __init__(self, storage_file: str = "data/sentinel_alerts.json", digest_file: str = "data/sentinel_digests.json"):
         self.storage_file = storage_file
         self.digest_file = digest_file
         self.cooldown_tracker: Dict[str, float] = {}  # key: "symbol:category" -> timestamp
         self.cooldown_seconds = 900  # 15 minutes default cooldown
+        self.telegram_alerts_enabled: bool = False
         self.ws_subscribers: list = []
 
     def register_ws(self, ws):
@@ -87,45 +109,41 @@ class SentinelDispatcher:
         key = f"{symbol}:{category}"
         self.cooldown_tracker[key] = time.time()
 
+    def _db_key_for(self, filepath: str) -> Optional[str]:
+        norm = os.path.normpath(filepath)
+        if norm == os.path.normpath("data/sentinel_alerts.json"):
+            return "sentinel_alerts"
+        if norm == os.path.normpath("data/sentinel_digests.json"):
+            return "sentinel_digests"
+        return None
+
     def save_alert(self, alert: SentinelAlert):
-        os.makedirs(os.path.dirname(self.storage_file), exist_ok=True)
+        from core.state_store import save_state
         alerts = self.get_alerts()
         alerts.insert(0, alert.model_dump())
         alerts = alerts[:100]  # Keep latest 100
-        with open(self.storage_file, "w") as f:
-            json.dump({"alerts": alerts}, f, indent=2)
+        save_state(self._db_key_for(self.storage_file), {"alerts": alerts}, cache_path=self.storage_file)
 
     def get_alerts(self) -> List[Dict[str, Any]]:
-        if os.path.exists(self.storage_file):
-            try:
-                with open(self.storage_file, "r") as f:
-                    data = json.load(f)
-                    return data.get("alerts", [])
-            except Exception:
-                pass
-        return []
+        from core.state_store import load_state
+        data = load_state(self._db_key_for(self.storage_file), fallback_path=self.storage_file, default=dict)
+        return data.get("alerts", []) if isinstance(data, dict) else []
 
     def get_active_alerts(self) -> List[Dict[str, Any]]:
         """Returns the current list of alerts saved in storage."""
         return self.get_alerts()
 
     def save_digest(self, digest: MarketDigest):
-        os.makedirs(os.path.dirname(self.digest_file), exist_ok=True)
+        from core.state_store import save_state
         digests = self.get_digests()
         digests.insert(0, digest.model_dump())
         digests = digests[:30]  # Keep latest 30
-        with open(self.digest_file, "w") as f:
-            json.dump({"digests": digests}, f, indent=2)
+        save_state(self._db_key_for(self.digest_file), {"digests": digests}, cache_path=self.digest_file)
 
     def get_digests(self) -> List[Dict[str, Any]]:
-        if os.path.exists(self.digest_file):
-            try:
-                with open(self.digest_file, "r") as f:
-                    data = json.load(f)
-                    return data.get("digests", [])
-            except Exception:
-                pass
-        return []
+        from core.state_store import load_state
+        data = load_state(self._db_key_for(self.digest_file), fallback_path=self.digest_file, default=dict)
+        return data.get("digests", []) if isinstance(data, dict) else []
 
     async def broadcast_ws(self, message: dict):
         dead_conns = []
@@ -138,33 +156,38 @@ class SentinelDispatcher:
             self.unregister_ws(dead)
 
     def send_telegram(self, alert: SentinelAlert):
-        config_path = "data/telegram_config.json"
-        bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
-        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-
-        if os.path.exists(config_path):
-            try:
-                with open(config_path, "r") as f:
-                    cfg = json.load(f)
-                bot_token = cfg.get("bot_token") or bot_token
-                chat_id = cfg.get("chat_id") or chat_id
-            except Exception:
-                pass
-
-        if not bot_token or not chat_id:
+        if not self.telegram_alerts_enabled:
             return
-
+        config = telegram.read_json(telegram.CONFIG_PATH)
+        creds = telegram.telegram_credentials(config)
+        if not creds:
+            return
         try:
-            text = format_sentinel_telegram(alert)
-            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-            data = urllib.parse.urlencode({
-                "chat_id": chat_id,
-                "text": text,
-                "parse_mode": "Markdown",
-                "disable_web_page_preview": "true",
-            }).encode("utf-8")
-            req = urllib.request.Request(url, data=data)
-            urllib.request.urlopen(req, timeout=5)
+            telegram.send_telegram(
+                creds,
+                format_sentinel_telegram(alert),
+                parse_mode="Markdown",
+                disable_web_page_preview=True,
+                message_thread_id=telegram.topic_id(config, "sentinel"),
+            )
+        except Exception:
+            pass
+
+    def send_digest_telegram(self, digest: MarketDigest):
+        if not self.telegram_alerts_enabled:
+            return
+        config = telegram.read_json(telegram.CONFIG_PATH)
+        creds = telegram.telegram_credentials(config)
+        if not creds:
+            return
+        try:
+            telegram.send_telegram(
+                creds,
+                format_digest_telegram(digest),
+                parse_mode="Markdown",
+                disable_web_page_preview=True,
+                message_thread_id=telegram.topic_id(config, "digests"),
+            )
         except Exception:
             pass
 
@@ -176,5 +199,6 @@ class SentinelDispatcher:
     async def dispatch_digest(self, digest: MarketDigest):
         self.save_digest(digest)
         await self.broadcast_ws({"type": "SENTINEL_DIGEST", "digest": digest.model_dump()})
+        self.send_digest_telegram(digest)
 
 dispatcher = SentinelDispatcher()

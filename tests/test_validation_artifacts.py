@@ -24,6 +24,8 @@ from core.strategy_lab.validation import (
     check_split_separation,
     register_indicator_engine,
 )
+from core.intraday.paper_trial import PaperTrialDesk
+from core.strategy_lab.eligibility import compute_config_hash
 
 
 def _bars(start, count, step_minutes=60):
@@ -371,7 +373,7 @@ def test_trusted_validation_endpoint_normalizes_upstox_candles_and_passes_date_r
         # Upstox-shaped candles use 'timestamp' (not 'time')
         start = datetime(2026, 12, 1, 9, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
         rows = []
-        for i in range(30):
+        for i in range(70):
             ts = (start + timedelta(minutes=5 * i)).isoformat()
             rows.append({
                 "timestamp": ts,
@@ -379,6 +381,18 @@ def test_trusted_validation_endpoint_normalizes_upstox_candles_and_passes_date_r
                 "high": 103.0 + i * 0.2,
                 "low": 99.0 + i * 0.2,
                 "close": 101.0 + i * 0.2,
+                "volume": 1000.0,
+                "oi": 0,
+            })
+        # Provider noise outside the NSE session must not count toward coverage.
+        premarket = datetime(2026, 12, 1, 6, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+        for i in range(30):
+            rows.append({
+                "timestamp": (premarket + timedelta(minutes=5 * i)).isoformat(),
+                "open": 100.0,
+                "high": 103.0,
+                "low": 99.0,
+                "close": 101.0,
                 "volume": 1000.0,
                 "oi": 0,
             })
@@ -415,7 +429,12 @@ def test_trusted_validation_endpoint_normalizes_upstox_candles_and_passes_date_r
     assert body["to_date"] == "2026-12-20"
     assert body["validation_artifact"]["run_kind"] == "verified_validation"
     assert body["validation_artifact"]["data_verified"] is True
-    assert body["validation_artifact"]["coverage"]["coverage_ratio"] == 1.0
+    coverage = body["validation_artifact"]["coverage"]
+    assert coverage["bar_count"] == 30
+    assert coverage["coverage_ratio"] < 0.80
+    assert coverage["sufficient"] is False
+    assert body["validation_artifact"]["policy_outcome"]["approval_eligible"] is False
+    assert "insufficient_coverage" in body["validation_artifact"]["policy_outcome"]["reasons"]
     assert body["calendar_revision"].startswith("NSE:EQUITY:")
     assert body["validation_artifact"]["calendar_revision"] == body["calendar_revision"]
     assert body["validation_artifact"]["dataset_ref"]["normalizer_version"] == "upstox_candle_v1"
@@ -528,6 +547,39 @@ def test_coverage_detects_missing_boundary_trading_days():
         range_start="2026-12-01",
         range_end="2026-12-03",
     )
-    assert cov_id["expected_bars"] == 9
-    assert cov_id["gap_count"] == 3
+    assert cov_id["expected_bars"] == 225
+    assert cov_id["gap_count"] == 219
+    assert cov_id["coverage_ratio"] == 0.0267
     assert cov_id["sufficient"] is False
+
+
+def test_trial_artifact_is_server_registered_and_bound_to_current_config(tmp_path):
+    desk = PaperTrialDesk(tmp_path / "trial_artifact.json")
+    cfg = desk.strategy_configs["vwap_ema_trend"]
+    config_hash = compute_config_hash(desk._config_hash_payload(cfg))
+    artifact = desk.register_validation_artifact(
+        strategy_id="vwap_ema_trend",
+        artifact_id="oos-1",
+        artifact_hash="d" * 64,
+        version=cfg["version"],
+        config_hash=config_hash,
+    )
+
+    approved = desk.approve_trial_strategy(
+        "vwap_ema_trend",
+        approved_by="operator",
+        verified=False,
+        artifact_id=artifact["artifact_id"],
+        artifact_hash=artifact["artifact_hash"],
+    )
+    assert approved["verified"] is True
+
+    desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 99})
+    with pytest.raises(ValueError, match="validation artifact"):
+        desk.approve_trial_strategy(
+            "vwap_ema_trend",
+            approved_by="operator",
+            verified=True,
+            artifact_id=artifact["artifact_id"],
+            artifact_hash=artifact["artifact_hash"],
+        )

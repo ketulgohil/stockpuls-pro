@@ -41,13 +41,8 @@ MAX_RISK_HISTORY = 20
 
 def _load_risk_history() -> list:
     """Saved risk-check results (oldest first). Migrates the old single-doc file."""
-    if not os.path.exists(RISK_FILE):
-        return []
-    try:
-        with open(RISK_FILE, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (ValueError, OSError):
-        return []
+    from core.state_store import load_state
+    data = load_state("risk", fallback_path=RISK_FILE, default=list, expect_list=True)
     if isinstance(data, list):
         return [d for d in data if isinstance(d, dict)]
     if isinstance(data, dict):
@@ -59,12 +54,8 @@ def _save_risk_doc(doc: dict) -> None:
     """Append a risk-check result to the history, capped."""
     history = _load_risk_history()
     history.append(doc)
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = RISK_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(history[-MAX_RISK_HISTORY:], fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, RISK_FILE)
+    from core.state_store import save_state
+    save_state("risk", history[-MAX_RISK_HISTORY:], cache_path=RISK_FILE)
 
 
 DEFAULTS = {

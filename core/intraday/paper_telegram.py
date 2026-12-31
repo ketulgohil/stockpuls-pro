@@ -54,29 +54,52 @@ def _message(traded_at, kind, position):
     return "\n".join(lines)
 
 
+def _state_key(path):
+    p = Path(path)
+    if p.parent.name == "data" and p.stem in {"paper_auto_trial", "paper_telegram_receipts"}:
+        return p.stem
+    return None
+
+
 def deliver_paper_telegram(ledger_path, receipts_path):
     """Deliver at most ten pending events and return the next worker delay."""
+    from core.state_store import load_state, save_state
+
     config = telegram.read_json(telegram.CONFIG_PATH)
     since = _event_time(config.get("paper_trades_since"))
     credentials = telegram.telegram_credentials(config)
     if since is None or not credentials:
         return 5
 
-    receipts = telegram.read_json(receipts_path)
+    receipts_key = _state_key(receipts_path)
+    ledger_key = _state_key(ledger_path)
+    receipts = load_state(receipts_key, fallback_path=receipts_path, default=dict) if receipts_key else telegram.read_json(receipts_path)
+    if not isinstance(receipts, dict):
+        receipts = {}
     sent = set(receipts.get("sent", [])) if receipts.get("since") == since.isoformat() else set()
-    ledger = telegram.read_json(ledger_path)
+    ledger = load_state(ledger_key, fallback_path=ledger_path, default=dict) if ledger_key else telegram.read_json(ledger_path)
+    if not isinstance(ledger, dict):
+        ledger = {}
     pending = [event for event in _events(ledger.get("positions", []), since) if event[1] not in sent]
     for traded_at, event_id, kind, position in pending[:10]:
         latest = telegram.read_json(telegram.CONFIG_PATH)
         if latest.get("paper_trades_since") != config.get("paper_trades_since") or telegram.telegram_credentials(latest) != credentials:
             break
         try:
-            telegram.send_telegram(credentials, _message(traded_at, kind, position))
+            thread_id = telegram.topic_id(latest, "paper")
+            if thread_id:
+                telegram.send_telegram(credentials, _message(traded_at, kind, position), message_thread_id=thread_id)
+            else:
+                telegram.send_telegram(credentials, _message(traded_at, kind, position))
         except telegram.TelegramError as error:
             logger.warning("Paper Telegram delivery pending: %s", error)
             return max(30, error.retry_after)
         sent.add(event_id)
-        telegram.write_json(receipts_path, {"since": since.isoformat(), "sent": sorted(sent)})
+        updated_receipts = {"since": since.isoformat(), "sent": sorted(sent)}
+        if receipts_key:
+            save_state(receipts_key, updated_receipts, cache_path=receipts_path)
+        else:
+            telegram.write_json(receipts_path, updated_receipts)
         # Pace bursts to a single chat and persist receipts after each confirmation.
         time.sleep(1)
     return 5

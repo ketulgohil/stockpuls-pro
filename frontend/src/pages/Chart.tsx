@@ -52,6 +52,7 @@ import type { Position } from '@/api/endpoints';
 import { ChartEventsPanel } from '@/features/chart/ChartEventsPanel';
 import { buildChartEventMarkers, collectChartEvents, type ChartNewsItem, type CorporateAnnouncement } from '@/features/chart/events';
 import { ChartWatchlistTable } from '@/features/chart/ChartWatchlistTable';
+import { paperAutoTrialOptions } from '@/features/trading/paperAutoTrial';
 import { ChartPriceMenu, type ChartPriceMenuPosition } from '@/features/chart/ChartPriceMenu';
 import { ComparisonPane } from '@/features/chart/ComparisonPane';
 import { SymbolChartPane } from '@/features/chart/SymbolChartPane';
@@ -73,6 +74,7 @@ import {
 } from '@/features/chart/workspace';
 import { api, ApiError } from '@/api/client';
 import { formatQuotePrice, formatQuoteChange, useLiveQuotes } from '@/api/liveQuotes';
+import { LivePrice } from '@/components/ui/LivePrice';
 import { useMemo, useRef } from 'react';
 
 interface CrosshairInfo {
@@ -311,7 +313,7 @@ export function Chart() {
   const [watchPickerOpen, setWatchPickerOpen] = React.useState(false);
   const [pickerGroupName, setPickerGroupName] = React.useState('');
   const watchPickerRef = React.useRef<HTMLDivElement>(null);
-  const [contextTab, setContextTab] = React.useState<'watchlist' | 'details' | 'news' | 'fundamentals'>('watchlist');
+  const [contextTab, setContextTab] = React.useState<'watchlist' | 'paper' | 'details' | 'news' | 'fundamentals'>('watchlist');
   React.useEffect(() => {
     if (!watchPickerOpen) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -415,13 +417,18 @@ export function Chart() {
     retry: false,
   });
   const saveAlert = useMutation({
-    mutationFn: (rule: NonNullable<typeof alertDraft>) => api.post<{ rule: AlertRule }>('/alerts/rules', {
-      symbol: rule.symbol, price: rule.direction.startsWith('ma_') ? undefined : rule.price, type: rule.direction,
-      upper: rule.upper, period: rule.period ?? 14, slow_period: rule.slow ?? 21,
-      expires: rule.expires || undefined, session_only: rule.sessionOnly ?? true,
-      rearm: rule.rearm ?? false, browser_notifications: rule.browser ?? false,
-      telegram_delivery: rule.telegram ?? false,
-    }),
+    mutationFn: (rule: NonNullable<typeof alertDraft>) => {
+      const isPriceRule = !rule.direction.startsWith('ma_') && !rule.direction.startsWith('rsi_');
+      const normalizedPrice = isPriceRule ? Math.round(rule.price) : rule.price;
+      const normalizedUpper = isPriceRule && rule.upper != null ? Math.round(rule.upper) : rule.upper;
+      return api.post<{ rule: AlertRule }>('/alerts/rules', {
+        symbol: rule.symbol, price: rule.direction.startsWith('ma_') ? undefined : normalizedPrice, type: rule.direction,
+        upper: normalizedUpper, period: rule.period ?? 14, slow_period: rule.slow ?? 21,
+        expires: rule.expires || undefined, session_only: rule.sessionOnly ?? true,
+        rearm: rule.rearm ?? false, browser_notifications: rule.browser ?? false,
+        telegram_delivery: rule.telegram ?? true,
+      });
+    },
     onSuccess: ({ rule }) => {
       queryClient.setQueryData<{ rules: AlertRule[] }>(['chart-alert-rules'], prior => ({
         rules: [...(prior?.rules ?? []).filter(item => item.id !== rule.id), rule],
@@ -506,6 +513,12 @@ export function Chart() {
     retry: false,
   });
   const chartPortfolio = useLivePortfolio(showWatchlist && contextTab === 'watchlist' && contextGroup === 'portfolio');
+  const chartPaperTrial = useQuery({
+    ...paperAutoTrialOptions,
+    enabled: showWatchlist && contextTab === 'paper',
+    refetchInterval: query => query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 5000,
+  });
+  const openPaperPositions = (chartPaperTrial.data?.positions ?? []).filter(pos => pos.status === 'OPEN');
   const customGroup = workspace.groups.find(group => group.id === contextGroup);
   const watchRows = contextGroup === 'quick' || contextGroup === 'intraday' ? WATCHLIST_SYMBOLS
     : contextGroup === 'portfolio' ? chartPortfolio.data?.holdings ?? []
@@ -515,6 +528,7 @@ export function Chart() {
   const contextQuotes = useLiveQuotes([
     ...companionSymbols,
     ...(showWatchlist && contextTab === 'watchlist' ? watchRows.map(row => row.symbol) : []),
+    ...(showWatchlist && contextTab === 'paper' ? openPaperPositions.map(pos => pos.symbol) : []),
   ].map(chartInstrumentKey));
   const addWatch = useMutation({
     mutationFn: (stock: { symbol: string; name?: string; exchange?: string }) => api.post('/watchlist', stock),
@@ -1190,7 +1204,7 @@ export function Chart() {
     setFeedback('');
     setActiveTool(null);
     setDraft([]);
-    setAlertDraft({ symbol: ticker, price: Number(price.toFixed(2)), direction: 'above' });
+    setAlertDraft({ symbol: ticker, price: Math.round(price), direction: 'above' });
     setShowAlerts(true);
   }, [replaying, saveAlert, symbol]);
 
@@ -1514,6 +1528,12 @@ export function Chart() {
     setWorkspace(previous => ({ ...previous, range: bars }));
   };
 
+  const resetChartPosition = React.useCallback(() => {
+    chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+    chartRef.current?.timeScale().fitContent();
+    setPriceMenu(null);
+  }, []);
+
   const fitChart = React.useCallback(() => {
     chartRef.current?.timeScale().fitContent();
     setWorkspace(previous => previous.range === 0 ? previous : { ...previous, range: 0 });
@@ -1696,7 +1716,7 @@ export function Chart() {
           </div>
           <span className="text-xs text-muted-foreground">{exchange}</span>
           <div className="chart-quote">
-            <strong>{replaying ? 'Replay' : formatQuotePrice(quote?.price)}</strong>
+            <strong>{replaying ? 'Replay' : <LivePrice value={quote?.price} />}</strong>
             {!replaying && <span className={cn('whitespace-nowrap', quote && (quote.changePercent >= 0 ? 'text-bullish' : 'text-bearish'))}>
               {formatQuoteChange(quote?.changePercent)}
             </span>}
@@ -1900,10 +1920,11 @@ export function Chart() {
             size="sm"
             variant="ghost"
             className={cn('h-7 gap-1 px-2 text-xs', showWatchlist && 'bg-primary/15 text-primary hover:bg-primary/20')}
+            aria-label="Toggle watchlist panel"
             aria-expanded={showWatchlist}
             onClick={() => setShowWatchlist(!showWatchlist)}
           >
-            <span>Watchlist</span>
+            <span>Lists</span>
             <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showWatchlist && 'rotate-180')} aria-hidden="true" />
           </Button>
           <div role="group" aria-label="Workspace actions" className="ml-auto flex items-center gap-0.5 border-l border-border pl-1.5">
@@ -2309,8 +2330,8 @@ export function Chart() {
                   aria-label="Alert price"
                   type="number"
                   ref={alertPriceInputRef}
-                  min="0.01"
-                  step="0.01"
+                  min={alertDraft.direction.startsWith('rsi_') ? '0.01' : '1'}
+                  step={alertDraft.direction.startsWith('rsi_') ? '0.01' : '1'}
                   required
                   value={alertDraft.price || ''}
                   onChange={event => setAlertDraft({ ...alertDraft, price: Number(event.target.value) })}
@@ -2322,7 +2343,8 @@ export function Chart() {
                   <input
                     className="h-7 w-24 rounded-md border border-border bg-background px-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                     type="number"
-                    step="0.01"
+                    min="1"
+                    step="1"
                     required
                     value={alertDraft.upper ?? ''}
                     onChange={event => setAlertDraft({ ...alertDraft, upper: Number(event.target.value) })}
@@ -2387,7 +2409,7 @@ export function Chart() {
                   </label>
                 )}
                 <label className="flex cursor-pointer items-center gap-1.5 hover:text-foreground">
-                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.telegram ?? false} onChange={event => setAlertDraft({ ...alertDraft, telegram: event.target.checked })} />
+                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={alertDraft.telegram ?? true} onChange={event => setAlertDraft({ ...alertDraft, telegram: event.target.checked })} />
                   Telegram
                 </label>
               </div>
@@ -2470,9 +2492,10 @@ export function Chart() {
               Close
             </Button>
           </div>
-          <nav className="grid grid-cols-4 border-b border-border bg-muted/20" aria-label="Chart context">
+          <nav className="grid grid-cols-5 border-b border-border bg-muted/20" aria-label="Chart context">
             {([
               ['watchlist', 'List'],
+              ['paper', 'Paper'],
               ['details', 'Details'],
               ['fundamentals', 'Stats'],
               ['news', 'News'],
@@ -2493,38 +2516,191 @@ export function Chart() {
               </button>
             ))}
           </nav>
-          {contextTab !== 'watchlist' && <div className="max-h-72 space-y-2 overflow-auto p-3 text-xs">
+          {contextTab === 'paper' && (
+            <div className="max-h-[65dvh] overflow-auto p-2.5 text-xs space-y-2">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="font-semibold text-foreground">
+                  Open Positions ({openPaperPositions.length})
+                </span>
+                <a
+                  href="/paper-trading/positions"
+                  className="text-[11px] text-primary hover:underline"
+                >
+                  Manage
+                </a>
+              </div>
+              {chartPaperTrial.isPending ? (
+                <p className="py-4 text-center text-muted-foreground">Loading paper positions…</p>
+              ) : chartPaperTrial.error instanceof ApiError && chartPaperTrial.error.status === 401 ? (
+                <p className="py-4 text-center text-muted-foreground">
+                  Connect API key in{' '}
+                  <a href="/paper-trading/auto-trade" className="text-primary underline">Auto Trade</a>
+                  {' '}to view positions.
+                </p>
+              ) : openPaperPositions.length === 0 ? (
+                <p className="py-4 text-center text-muted-foreground">No open paper positions.</p>
+              ) : (
+                <ul className="divide-y divide-border/50 rounded-md border border-border overflow-hidden">
+                  {openPaperPositions.map(pos => {
+                    const liveQuote = contextQuotes.data?.[chartInstrumentKey(pos.symbol)];
+                    const mark = liveQuote?.price ?? pos.current_price;
+                    const pnl = Number.isFinite(mark) ? (mark - pos.entry_price) * pos.quantity : pos.unrealized_pnl;
+                    const isSelected = chartInstrumentKey(pos.symbol) === currentKey;
+                    return (
+                      <li key={pos.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSymbolChange(pos.symbol);
+                            if (compact) setShowWatchlist(false);
+                          }}
+                          className={cn(
+                            'w-full text-left px-2.5 py-2 transition-colors hover:bg-muted/40 space-y-1',
+                            isSelected && 'bg-primary/10',
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-foreground">
+                              {formatStockSymbol(pos.symbol)}
+                              <span className="ml-1.5 font-normal text-[10px] text-muted-foreground">{pos.quantity} qty</span>
+                            </span>
+                            <span className={cn('font-mono font-semibold tabular-nums', pnl >= 0 ? 'text-bullish' : 'text-bearish')}>
+                              {pnl >= 0 ? '+' : '-'}₹{Math.abs(pnl).toFixed(2)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 font-mono text-[10px] tabular-nums text-muted-foreground">
+                            <span>E ₹{pos.entry_price.toFixed(2)} → ₹{Number.isFinite(mark) ? mark.toFixed(2) : '—'}</span>
+                            <span>
+                              <span className="text-bearish/90">SL {pos.stop_loss.toFixed(0)}</span>
+                              {' · '}
+                              <span className="text-bullish/90">T {pos.target.toFixed(0)}</span>
+                            </span>
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+          {contextTab !== 'watchlist' && contextTab !== 'paper' && <div className="max-h-[calc(100dvh-160px)] space-y-3 overflow-auto p-3 text-xs">
             {contextTab === 'news' ? news.isPending ? <p className="text-muted-foreground">Loading news…</p> : news.data?.news?.length ? news.data.news.map((item, index) => (
               <p key={index} className="border-b border-border/40 pb-2 leading-snug last:border-b-0">{item.title}</p>
             )) : <p className="text-muted-foreground">No news available</p>
               : details.isPending ? <p className="text-muted-foreground">Loading details…</p> : details.data ? <>
-                <p className="font-semibold text-foreground">{formatStockSymbol(details.data.name ?? symbol)}</p>
-                <p className="text-muted-foreground">{details.data.sector ?? 'Sector unavailable'}</p>
-                {contextTab === 'details' && !replaying && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <div className="rounded-md bg-muted/40 p-2">
-                      <span className="block text-[10px] text-muted-foreground">Day high</span>
-                      <span className="font-mono font-semibold">{formatQuotePrice(quote?.dayHigh)}</span>
-                    </div>
-                    <div className="rounded-md bg-muted/40 p-2">
-                      <span className="block text-[10px] text-muted-foreground">Day low</span>
-                      <span className="font-mono font-semibold">{formatQuotePrice(quote?.dayLow)}</span>
+                <div className="space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-sm text-foreground leading-tight">{details.data.name ?? formatStockSymbol(symbol)}</p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">{formatStockSymbol(symbol)} · {details.data.sector ?? 'Sector unavailable'}</p>
                     </div>
                   </div>
+                  {!replaying && quote && (
+                    <div className="flex items-baseline gap-2 pt-1 font-mono tabular-nums">
+                      <span className="text-xl font-bold text-foreground">{formatQuotePrice(quote.price)}</span>
+                      {quote.changePercent != null && (
+                        <span className={cn(
+                          'rounded px-1.5 py-0.5 text-[11px] font-semibold',
+                          quote.changePercent >= 0 ? 'bg-bullish/15 text-bullish' : 'bg-bearish/15 text-bearish',
+                        )}>
+                          {quote.changePercent >= 0 ? '+' : ''}{quote.changePercent.toFixed(2)}%
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {contextTab === 'details' && !replaying && (
+                  <div className="space-y-3 pt-1">
+                    {/* Day range visual bar */}
+                    {quote?.dayLow != null && quote?.dayHigh != null && quote.dayHigh > quote.dayLow && (
+                      <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-2.5">
+                        <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                          <span>Day range</span>
+                          <span className="font-mono">{formatQuotePrice(quote.dayHigh - quote.dayLow)}</span>
+                        </div>
+                        <div className="relative h-1.5 w-full rounded-full bg-muted">
+                          <div
+                            className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-card bg-primary shadow"
+                            style={{
+                              left: `${Math.min(100, Math.max(0, ((quote.price - quote.dayLow) / (quote.dayHigh - quote.dayLow)) * 100))}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                          <span className="text-bearish/90">{formatQuotePrice(quote.dayLow)}</span>
+                          <span className="text-bullish/90">{formatQuotePrice(quote.dayHigh)}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Compact OHLC & Volume grid */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
+                        <span className="block text-[10px] text-muted-foreground">Open</span>
+                        <span className="font-mono font-semibold tabular-nums">{formatQuotePrice(quote?.open)}</span>
+                      </div>
+                      <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
+                        <span className="block text-[10px] text-muted-foreground">Prev close</span>
+                        <span className="font-mono font-semibold tabular-nums">{formatQuotePrice(quote?.previousClose)}</span>
+                      </div>
+                      <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
+                        <span className="block text-[10px] text-muted-foreground">Day high</span>
+                        <span className="font-mono font-semibold tabular-nums text-bullish/90">{formatQuotePrice(quote?.dayHigh)}</span>
+                      </div>
+                      <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
+                        <span className="block text-[10px] text-muted-foreground">Day low</span>
+                        <span className="font-mono font-semibold tabular-nums text-bearish/90">{formatQuotePrice(quote?.dayLow)}</span>
+                      </div>
+                      <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
+                        <span className="block text-[10px] text-muted-foreground">Volume</span>
+                        <span className="font-mono font-semibold tabular-nums">{quote?.volume != null ? quote.volume.toLocaleString('en-IN') : '—'}</span>
+                      </div>
+                      <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
+                        <span className="block text-[10px] text-muted-foreground">Change</span>
+                        <span className={cn('font-mono font-semibold tabular-nums', (quote?.change ?? 0) >= 0 ? 'text-bullish' : 'text-bearish')}>
+                          {quote?.change != null ? `${quote.change >= 0 ? '+' : ''}₹${Math.abs(quote.change).toFixed(2)}` : '—'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Key valuation snapshot */}
+                    {(details.data.marketCap != null || details.data.pe != null || details.data.roe != null) && (
+                      <div className="space-y-1.5 pt-1 border-t border-border/50">
+                        <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Key stats</p>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <div className="rounded-md bg-muted/30 px-2 py-1.5">
+                            <span className="block text-[10px] text-muted-foreground">P/E</span>
+                            <span className="font-mono font-semibold tabular-nums">{details.data.pe != null ? Number(details.data.pe).toFixed(2) : '—'}</span>
+                          </div>
+                          <div className="rounded-md bg-muted/30 px-2 py-1.5">
+                            <span className="block text-[10px] text-muted-foreground">ROE</span>
+                            <span className="font-mono font-semibold tabular-nums">{details.data.roe != null ? `${Number(details.data.roe).toFixed(1)}%` : '—'}</span>
+                          </div>
+                          <div className="rounded-md bg-muted/30 px-2 py-1.5">
+                            <span className="block text-[10px] text-muted-foreground">Alerts</span>
+                            <span className="font-mono font-semibold tabular-nums">{activeAlerts.length}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
+
                 {contextTab === 'fundamentals' && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <div className="rounded-md bg-muted/40 p-2">
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <div className="col-span-2 rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
                       <span className="block text-[10px] text-muted-foreground">Market cap</span>
-                      <span className="font-mono font-semibold">{formatQuotePrice(details.data.marketCap)}</span>
+                      <span className="font-mono font-semibold tabular-nums">{formatQuotePrice(details.data.marketCap)}</span>
                     </div>
-                    <div className="rounded-md bg-muted/40 p-2">
-                      <span className="block text-[10px] text-muted-foreground">P/E</span>
-                      <span className="font-mono font-semibold">{details.data.pe ?? '—'}</span>
+                    <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
+                      <span className="block text-[10px] text-muted-foreground">P/E ratio</span>
+                      <span className="font-mono font-semibold tabular-nums">{details.data.pe != null ? Number(details.data.pe).toFixed(2) : '—'}</span>
                     </div>
-                    <div className="rounded-md bg-muted/40 p-2">
+                    <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
                       <span className="block text-[10px] text-muted-foreground">ROE</span>
-                      <span className="font-mono font-semibold">{details.data.roe ?? '—'}</span>
+                      <span className="font-mono font-semibold tabular-nums">{details.data.roe != null ? `${Number(details.data.roe).toFixed(1)}%` : '—'}</span>
                     </div>
                   </div>
                 )}
@@ -2764,7 +2940,7 @@ export function Chart() {
           onToggleMarkers={() => setWorkspace(previous => ({ ...previous, eventMarkers: !previous.eventMarkers }))}
           onSelect={id => setEventPanel({ scope, id })}
           onBack={() => setEventPanel({ scope, id: null })} onClose={closeEvents} />}
-        {priceMenu && !replaying && <ChartPriceMenu position={priceMenu} onCreateAlert={openPriceAlert} onDismiss={dismissPriceMenu} onTab={tabFromPriceMenu} theme={chartTheme} />}
+        {priceMenu && !replaying && <ChartPriceMenu position={priceMenu} onCreateAlert={openPriceAlert} onResetChart={resetChartPosition} onDismiss={dismissPriceMenu} onTab={tabFromPriceMenu} theme={chartTheme} />}
 
         <p className={activeTool ? 'absolute bottom-12 left-3 z-20 bg-card border p-1' : 'sr-only'} aria-live="polite" aria-atomic="true">
           {activeTool && (activeTool === 'trend' ? draft.length ? 'Select the second point' : 'Select the first point' : activeTool === 'alert' ? 'Select a price on the chart' : activeTool === 'measure' ? ['Select entry', 'Select target', 'Select stop'][draft.length] : `Select point ${draft.length + 1} of ${DRAWING_POINTS[activeTool]}`)}

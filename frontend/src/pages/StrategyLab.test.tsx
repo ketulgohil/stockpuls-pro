@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clearSessionToken } from '@/api/client';
 import { NAV_ITEMS } from '@/config/navigation';
 import StrategyLab from './StrategyLab';
 
@@ -26,13 +27,13 @@ async function connectWithPageKey() {
 
 function expectPageAuth() {
   for (const [, init] of fetchMock.mock.calls.slice(1)) {
-    expect(init).toMatchObject({ skipAuth: true });
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer page');
   }
 }
 
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
+  clearSessionToken();
   localStorage.removeItem('auth_token');
 });
 
@@ -40,12 +41,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   fetchMock.mockReset();
+  clearSessionToken();
   localStorage.removeItem('auth_token');
 });
 
-it('connects after a 401, refreshes with the verified key and hides private data on expiry', async () => {
+it('connects after a 401, saves the shared key, refreshes with it and hides private data on expiry', async () => {
   localStorage.setItem('auth_token', 'existing');
-  const write = vi.spyOn(Storage.prototype, 'setItem');
   expect(NAV_ITEMS).toContainEqual(expect.objectContaining({ label: 'Strategy Lab', path: '/strategy-lab' }));
   reply({}, 401);
   reply([ready]);
@@ -55,8 +56,7 @@ it('connects after a 401, refreshes with the verified key and hides private data
   fireEvent.change(await screen.findByLabelText('StockPulse API key'), { target: { value: 'secret' } });
   click('Connect Strategy Lab');
   expect(await screen.findByText(video.label)).toBeVisible();
-  expect(write).not.toHaveBeenCalled();
-  expect(localStorage.getItem('auth_token')).toBe('existing');
+  expect(localStorage.getItem('auth_token')).toBe('secret');
   expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Authorization')).toBeNull();
   click('Refresh');
   expect(await screen.findByLabelText('StockPulse API key')).toHaveValue('');
@@ -64,7 +64,7 @@ it('connects after a 401, refreshes with the verified key and hides private data
   expect(new Headers(fetchMock.mock.calls[2][1]?.headers).get('Authorization')).toBe('Bearer secret');
 });
 
-it('clears a rejected credential and forgets a verified credential on unmount', async () => {
+it('clears a rejected credential and keeps a verified shared credential across remounts', async () => {
   reply({}, 401);
   reply({}, 401);
   reply([failed]);
@@ -76,15 +76,17 @@ it('clears a rejected credential and forgets a verified credential on unmount', 
   click('Connect Strategy Lab');
   expect(await screen.findByRole('alert')).toHaveTextContent(/rejected/i);
   expect(key).toHaveValue('');
+  expect(localStorage.getItem('auth_token')).toBeNull();
   fireEvent.change(key, { target: { value: 'verified' } });
   click('Connect Strategy Lab');
   fireEvent.click(await screen.findByRole('button', { name: `Details for ${video.label}` }));
   await screen.findByText(video.sha256);
   expect(new Headers(fetchMock.mock.calls[3][1]?.headers).get('Authorization')).toBe('Bearer verified');
+  expect(localStorage.getItem('auth_token')).toBe('verified');
   page.unmount();
   render(<StrategyLab />);
   await screen.findByText(/No imports yet/);
-  expect(new Headers(fetchMock.mock.calls[4][1]?.headers).has('Authorization')).toBe(false);
+  expect(new Headers(fetchMock.mock.calls[4][1]?.headers).get('Authorization')).toBe('Bearer verified');
 });
 
 it('aborts the initial history request on unmount', async () => {

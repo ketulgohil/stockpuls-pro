@@ -21,6 +21,7 @@ from core.intraday.indicator_rules import (
     select_strategies_for_regime,
 )
 from core.intraday.paper_trial import PaperTrialDesk
+from core.strategy_lab.eligibility import compute_config_hash
 from core.intraday.risk_engine import (
     apply_slippage,
     calculate_position_size,
@@ -176,7 +177,20 @@ def test_paper_trial_persistence_kill_switch_and_backtest(tmp_path):
 
     updated = desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 70})
     assert updated["version"] == 2
-    desk.approve_trial_strategy("vwap_ema_trend", approved_by="ops", verified=True)
+    artifact = desk.register_validation_artifact(
+        strategy_id="vwap_ema_trend",
+        artifact_id="persist-artifact",
+        artifact_hash="e" * 64,
+        version=updated["version"],
+        config_hash=compute_config_hash(desk._config_hash_payload(updated)),
+    )
+    desk.approve_trial_strategy(
+        "vwap_ema_trend",
+        approved_by="ops",
+        verified=True,
+        artifact_id=artifact["artifact_id"],
+        artifact_hash=artifact["artifact_hash"],
+    )
     desk.set_strategy_modes({"vwap_ema_trend": "live"})
     assert desk.strategy_configs["vwap_ema_trend"]["mode"] == "live"
 
@@ -229,15 +243,25 @@ def test_agp123r_shadow_only_and_immutable_approved_versions(tmp_path):
     # Approval requires strict boolean for verified
     with pytest.raises(ValueError, match="strict boolean"):
         tampered.approve_trial_strategy("agp123r", approved_by="ops", verified="false")
-    with pytest.raises(ValueError, match="requires verified=True"):
+    with pytest.raises(ValueError, match="validation artifact"):
         tampered.approve_trial_strategy("agp123r", approved_by="ops", verified=False)
 
     # Approving with authenticated_identity replaces caller-supplied approved_by
+    agp_cfg = tampered.strategy_configs["agp123r"]
+    agp_artifact = tampered.register_validation_artifact(
+        strategy_id="agp123r",
+        artifact_id="agp-artifact",
+        artifact_hash="f" * 64,
+        version=agp_cfg["version"],
+        config_hash=compute_config_hash(tampered._config_hash_payload(agp_cfg)),
+    )
     approval = tampered.approve_trial_strategy(
         "agp123r",
         approved_by="caller-spoof",
         authenticated_identity="auth-reviewer",
         verified=True,
+        artifact_id=agp_artifact["artifact_id"],
+        artifact_hash=agp_artifact["artifact_hash"],
     )
     assert approval["approved_by"] == "auth-reviewer"
     approved_hash = approval["config_hash"]

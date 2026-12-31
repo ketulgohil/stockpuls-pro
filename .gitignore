@@ -18,3 +18,4 @@ data/
 /imports/
 **/.jobs/
 /$LAB/
+node_modules/

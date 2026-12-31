@@ -51,16 +51,14 @@ class PaperTelegramRequest(BaseModel):
 
 
 def load_telegram_alerts():
-    if os.path.exists(TELEGRAM_ALERTS):
-        with open(TELEGRAM_ALERTS, "r") as f:
-            return json.load(f)
-    return {"alerts": []}
+    from core.state_store import load_state
+    data = load_state("telegram_alerts", fallback_path=TELEGRAM_ALERTS, default=lambda: {"alerts": []})
+    return data if isinstance(data, dict) else {"alerts": []}
 
 
 def save_telegram_alerts(data):
-    os.makedirs(os.path.dirname(TELEGRAM_ALERTS), exist_ok=True)
-    with open(TELEGRAM_ALERTS, "w") as f:
-        json.dump(data, f)
+    from core.state_store import save_state
+    save_state("telegram_alerts", data, cache_path=TELEGRAM_ALERTS)
 
 
 @router.post("/telegram/config")
@@ -113,13 +111,15 @@ def delete_telegram_alert(alert_id: int, auth: bool = Depends(verify_api_key)):
     return {"message": "Alert deleted"}
 
 
-def send_telegram_message(text: str) -> dict:
+def send_telegram_message(text: str, *, parse_mode: Optional[str] = None, channel: Optional[str] = None) -> dict:
     """Send a message via Telegram using shared core.telegram credentials."""
-    credentials = telegram.telegram_credentials(telegram.read_json(telegram.CONFIG_PATH))
+    config = telegram.read_json(telegram.CONFIG_PATH)
+    credentials = telegram.telegram_credentials(config)
     if credentials is None:
         return {"ok": False, "error": "Telegram not configured. Set TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID env vars or configure via API."}
+    thread_id = telegram.topic_id(config, channel) if channel else None
     try:
-        telegram.send_telegram(credentials, text)
+        telegram.send_telegram(credentials, text, parse_mode=parse_mode, message_thread_id=thread_id)
         return {"ok": True}
     except telegram.TelegramError as exc:
         return {"ok": False, "error": str(exc)}

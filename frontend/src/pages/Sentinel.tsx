@@ -102,6 +102,7 @@ export function Sentinel() {
   const [activeTab, setActiveTab] = useState('alerts');
   const [symbolFilter, setSymbolFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState<string>('ALL');
+  const [visibleCount, setVisibleCount] = useState(20);
   const tab = requestedAlert ? 'findings' : activeTab;
   const feed = useQuery(sentinelQueries.feed());
   const config = useQuery(sentinelQueries.config());
@@ -184,10 +185,10 @@ export function Sentinel() {
       </p>
 
       <Tabs value={tab} onValueChange={select} className="space-y-4">
-        <TabList aria-label="Sentinel sections">
-          <TabTrigger value="alerts">Alert feed</TabTrigger>
-          <TabTrigger value="findings">Desk findings</TabTrigger>
-          <TabTrigger value="routines">Routine digests</TabTrigger>
+        <TabList aria-label="Sentinel sections" className="flex-wrap">
+          <TabTrigger value="alerts" className="min-h-[44px] sm:min-h-0">Alert feed</TabTrigger>
+          <TabTrigger value="findings" className="min-h-[44px] sm:min-h-0">Desk findings</TabTrigger>
+          <TabTrigger value="routines" className="min-h-[44px] sm:min-h-0">Routine digests</TabTrigger>
         </TabList>
 
         {tab !== 'routines' && feed.isError && <p role="status" className="text-sm text-warning">
@@ -209,8 +210,8 @@ export function Sentinel() {
                   <button
                     key={chip.key}
                     type="button"
-                    onClick={() => setSeverityFilter(chip.key)}
-                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    onClick={() => { setSeverityFilter(chip.key); setVisibleCount(20); }}
+                    className={`min-h-[36px] sm:min-h-0 rounded-full px-3 py-1.5 sm:py-1 text-xs font-medium transition-colors ${
                       severityFilter === chip.key
                         ? 'bg-primary text-primary-foreground'
                         : 'bg-muted text-muted-foreground hover:text-foreground'
@@ -234,7 +235,7 @@ export function Sentinel() {
           {feed.data && !visibleAlerts.length && <p className="text-sm text-muted-foreground">
             {alerts.length ? 'No alerts match the selected filters.' : 'No Sentinel alerts recorded.'}
           </p>}
-          {visibleAlerts.map(alert => {
+          {visibleAlerts.slice(0, visibleCount).map(alert => {
             const info = infoFor(alert.symbol);
             return (
               <AlertCard
@@ -246,6 +247,18 @@ export function Sentinel() {
               />
             );
           })}
+          {visibleAlerts.length > visibleCount && (
+            <div className="flex justify-center pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-[44px] sm:min-h-0"
+                onClick={() => setVisibleCount(count => count + 20)}
+              >
+                Show more ({visibleAlerts.length - visibleCount} remaining)
+              </Button>
+            </div>
+          )}
         </section>}
 
         {tab === 'findings' && <section id="panel-findings" role="tabpanel" aria-labelledby="tab-findings" className="space-y-3">

@@ -5,7 +5,7 @@ import math
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, List, Optional, Dict, Tuple
 from datetime import datetime, date, timedelta, timezone
-from sqlalchemy import select, func
+from sqlalchemy import select, func, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -384,6 +384,188 @@ class PaperTradingRepo:
             if record is None or not isinstance(record.payload_json, dict):
                 return None
             return dict(record.payload_json)
+
+    async def apply_trade_cash_movement(
+        self,
+        *,
+        order_id: str,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float,
+        available_cash: float,
+        initial_capital: Optional[float] = None,
+        account_id: str = MANUAL_ACCOUNT_KEY,
+        on_after_commit: Optional[Callable[[float], None]] = None,
+    ) -> Tuple[PaperOrder, bool, float]:
+        """Commit a BUY/SELL cash movement against the locked account balance.
+
+        BUY decreases cash and SELL increases it.  The account's initial capital
+        is deliberately unchanged; only DEPOSIT/WITHDRAWAL changes that value.
+        The desk JSON snapshot is updated only after the database transaction
+        commits.
+        """
+        norm_side = str(side).upper()
+        if norm_side not in ("BUY", "SELL"):
+            raise ValueError(f"Unsupported trade side: {side}")
+        qty_dec = _to_money(quantity)
+        price_dec = _to_money(price)
+        if qty_dec <= 0 or price_dec <= 0:
+            raise ValueError("Trade quantity and price must be positive")
+        trade_value = (qty_dec * price_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        fallback_cash_dec = _to_money(available_cash)
+        fallback_init_dec = _to_money(
+            initial_capital if initial_capital is not None else available_cash
+        )
+
+        async with _get_account_lock(account_id):
+            async with await self.get_session() as s:
+                acct_record = await self._load_account_state(s, account_id, for_update=True)
+                acct_payload = dict(acct_record.payload_json) if acct_record is not None else {}
+                auth_cash_dec = (
+                    _to_money(acct_payload["cash"])
+                    if acct_payload.get("cash") is not None
+                    else fallback_cash_dec
+                )
+                auth_init_dec = (
+                    _to_money(acct_payload["initial_capital"])
+                    if acct_payload.get("initial_capital") is not None
+                    else fallback_init_dec
+                )
+                acct_version = int(acct_payload.get("version", 0))
+                reset_generation = int(acct_payload.get("reset_generation", 0))
+
+                existing = await s.get(PaperOrder, order_id)
+                if existing is not None:
+                    if not _order_matches(
+                        existing,
+                        symbol=symbol,
+                        side=norm_side,
+                        qty=float(qty_dec),
+                        price=float(price_dec),
+                        order_type="MARKET",
+                    ):
+                        raise IdempotencyConflictError(
+                            f"Idempotency key '{order_id}' already used with different order parameters"
+                        )
+                    return existing, False, float(auth_cash_dec)
+
+                if norm_side == "BUY" and auth_cash_dec < trade_value:
+                    raise ValueError("Insufficient cash for trade")
+
+                delta_dec = -trade_value if norm_side == "BUY" else trade_value
+                new_cash_dec = auth_cash_dec + delta_dec
+                now = _utc_now_naive()
+                order = PaperOrder(
+                    id=order_id,
+                    symbol=str(symbol).upper(),
+                    side=norm_side,
+                    quantity=float(qty_dec),
+                    price=float(price_dec),
+                    order_type="MARKET",
+                    fees=0.0,
+                    filled_at=now,
+                )
+                s.add(order)
+                new_payload = {
+                    **acct_payload,
+                    "account_id": account_id,
+                    "cash": float(new_cash_dec),
+                    "initial_capital": float(auth_init_dec),
+                    "version": acct_version + 1,
+                    "reset_generation": reset_generation,
+                    "last_order_id": order_id,
+                    "updated_at": now.isoformat(),
+                }
+                if acct_record is not None:
+                    acct_record.payload_json = new_payload
+                    acct_record.updated_at = now
+                else:
+                    s.add(
+                        AppStateRecord(
+                            namespace=MANUAL_ACCOUNT_NAMESPACE,
+                            key=account_id,
+                            payload_json=new_payload,
+                            updated_at=now,
+                        )
+                    )
+                try:
+                    await s.flush()
+                    await s.commit()
+                except IntegrityError:
+                    await s.rollback()
+                    raced = await s.get(PaperOrder, order_id)
+                    if raced is not None and _order_matches(
+                        raced,
+                        symbol=symbol,
+                        side=norm_side,
+                        qty=float(qty_dec),
+                        price=float(price_dec),
+                        order_type="MARKET",
+                    ):
+                        return raced, False, float(auth_cash_dec)
+                    raise
+                except Exception:
+                    await s.rollback()
+                    raise
+
+            new_balance = float(new_cash_dec)
+            if on_after_commit is not None:
+                try:
+                    on_after_commit(new_balance)
+                except Exception as exc:
+                    logger.warning(
+                        "Derived snapshot sync failed after authoritative trade commit for %s (%s): %s",
+                        account_id,
+                        order_id,
+                        exc,
+                    )
+            return order, True, new_balance
+
+    async def reset_account(
+        self,
+        *,
+        initial_capital: float,
+        idempotency_key: Optional[str] = None,
+        account_id: str = MANUAL_ACCOUNT_KEY,
+    ) -> Dict[str, Any]:
+        """Reset the authoritative account under the same per-account lock."""
+        new_cap_dec = _to_money(initial_capital)
+        if new_cap_dec <= 0:
+            raise ValueError("initial_capital must be a finite positive number")
+        async with _get_account_lock(account_id):
+            async with await self.get_session() as s:
+                record = await self._load_account_state(s, account_id, for_update=True)
+                payload = dict(record.payload_json) if record is not None else {}
+                if idempotency_key and payload.get("last_reset_key") == idempotency_key:
+                    payload["_reset_replayed"] = True
+                    return payload
+                now = _utc_now_naive()
+                new_payload = {
+                    **payload,
+                    "account_id": account_id,
+                    "cash": float(new_cap_dec),
+                    "initial_capital": float(new_cap_dec),
+                    "version": int(payload.get("version", 0)) + 1,
+                    "reset_generation": int(payload.get("reset_generation", 0)) + 1,
+                    "last_reset_key": idempotency_key,
+                    "updated_at": now.isoformat(),
+                }
+                if record is not None:
+                    record.payload_json = new_payload
+                    record.updated_at = now
+                else:
+                    s.add(
+                        AppStateRecord(
+                            namespace=MANUAL_ACCOUNT_NAMESPACE,
+                            key=account_id,
+                            payload_json=new_payload,
+                            updated_at=now,
+                        )
+                    )
+                await s.execute(delete(PaperPortfolio))
+                await s.commit()
+                return new_payload
 
     @staticmethod
     def reconcile_cash_from_orders(base_cash: float, orders: List) -> float:

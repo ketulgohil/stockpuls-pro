@@ -8,7 +8,7 @@ import pytest
 
 from core.intraday.paper_trial import PaperTrialDesk
 from core.strategy_lab import Store
-from core.strategy_lab.eligibility import evaluate_trial_strategy_eligibility
+from core.strategy_lab.eligibility import compute_config_hash, evaluate_trial_strategy_eligibility
 from core.strategy_lab.indicators import create_indicator, create_version
 from core.strategy_lab.paper import create_account, execute_paper_order
 from core.strategy_lab.strategies import (
@@ -77,6 +77,17 @@ def _approved_fixture(tmp_path, slug="elig_s"):
     approved = approve_strategy_version(store, sv["id"], approved_by="ops")
     create_account(store, slug="acct", name="Acct", execution_enabled=True)
     return store, approved, bt
+
+
+def _register_trial_artifact(desk, strategy_id="vwap_ema_trend", artifact_id="artifact-1", artifact_hash=None):
+    cfg = desk.strategy_configs[strategy_id]
+    return desk.register_validation_artifact(
+        strategy_id=strategy_id,
+        artifact_id=artifact_id,
+        artifact_hash=artifact_hash or ("a" * 64),
+        version=cfg["version"],
+        config_hash=compute_config_hash(desk._config_hash_payload(cfg)),
+    )
 
 
 def test_fill_time_rejects_deleted_artifact_and_tampered_fixture(tmp_path):
@@ -161,13 +172,74 @@ def test_non_shadow_trial_strategy_cannot_inherit_old_approval_after_hash_drift(
 
 def test_trial_edit_never_inherits_prior_approval(tmp_path):
     desk = PaperTrialDesk(tmp_path / "inherit_trial.json")
-    desk.approve_trial_strategy("vwap_ema_trend", approved_by="ops", verified=True)
+    artifact = _register_trial_artifact(desk)
+    desk.approve_trial_strategy(
+        "vwap_ema_trend",
+        approved_by="ops",
+        verified=True,
+        artifact_id=artifact["artifact_id"],
+        artifact_hash=artifact["artifact_hash"],
+    )
     desk.set_strategy_modes({"vwap_ema_trend": "live"})
     assert desk.strategy_mode("vwap_ema_trend") == "live"
 
     edited = desk.update_strategy_config("vwap_ema_trend", {"min_alignment_score": 90})
     assert edited["status"] == "draft"
     assert desk.strategy_mode("vwap_ema_trend") == "shadow"
+
+
+def test_trial_approval_rejects_missing_or_fabricated_validation_artifact(tmp_path):
+    desk = PaperTrialDesk(tmp_path / "artifact_required.json")
+
+    with pytest.raises(ValueError, match="validation artifact"):
+        desk.approve_trial_strategy(
+            "vwap_ema_trend",
+            approved_by="ops",
+            verified=True,
+            artifact_id="missing",
+            artifact_hash="a" * 64,
+        )
+
+    desk.register_validation_artifact(
+        strategy_id="vwap_ema_trend",
+        artifact_id="server-artifact",
+        artifact_hash="b" * 64,
+        version=desk.strategy_configs["vwap_ema_trend"]["version"],
+        config_hash=compute_config_hash(
+            desk._config_hash_payload(desk.strategy_configs["vwap_ema_trend"])
+        ),
+    )
+    with pytest.raises(ValueError, match="artifact hash"):
+        desk.approve_trial_strategy(
+            "vwap_ema_trend",
+            approved_by="ops",
+            verified=True,
+            artifact_id="server-artifact",
+            artifact_hash="c" * 64,
+        )
+
+
+def test_caller_verified_flag_cannot_bypass_artifact_validation(tmp_path):
+    desk = PaperTrialDesk(tmp_path / "verified_flag.json")
+    with pytest.raises(ValueError, match="validation artifact"):
+        desk.approve_trial_strategy(
+            "vwap_ema_trend",
+            approved_by="ops",
+            verified=True,
+        )
+
+
+def test_ai_identity_cannot_approve_even_with_valid_artifact(tmp_path):
+    desk = PaperTrialDesk(tmp_path / "ai_approval.json")
+    artifact = _register_trial_artifact(desk)
+    with pytest.raises(ValueError, match="AI cannot"):
+        desk.approve_trial_strategy(
+            "vwap_ema_trend",
+            authenticated_identity="ai-agent",
+            verified=True,
+            artifact_id=artifact["artifact_id"],
+            artifact_hash=artifact["artifact_hash"],
+        )
 
 
 def test_all_automated_strategies_require_approval_and_exits_remain_allowed():
@@ -209,6 +281,7 @@ def test_operator_endpoint_approves_and_activates_builtin_strategy(tmp_path, mon
     import api.paper_trading as pt_api
 
     desk = PaperTrialDesk(tmp_path / "op_approve_trial.json")
+    artifact = _register_trial_artifact(desk)
     monkeypatch.setattr(pt_api, "trial_desk", desk)
 
     app = FastAPI()
@@ -219,7 +292,13 @@ def test_operator_endpoint_approves_and_activates_builtin_strategy(tmp_path, mon
     # Approve and activate built-in strategy without editing stored state
     resp = client.post(
         "/api/paper/auto-trial/strategies/vwap_ema_trend/approve",
-        json={"verified": True, "approved_by": "ops", "activate_live": True},
+        json={
+            "verified": True,
+            "approved_by": "ops",
+            "artifact_id": artifact["artifact_id"],
+            "artifact_hash": artifact["artifact_hash"],
+            "activate_live": True,
+        },
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -233,7 +312,7 @@ def test_operator_endpoint_approves_and_activates_builtin_strategy(tmp_path, mon
         json={"verified": False, "approved_by": "ops", "activate_live": True},
     )
     assert resp_unverified.status_code == 400
-    assert "indicator_not_verified" in resp_unverified.json()["detail"]
+    assert "validation artifact" in resp_unverified.json()["detail"]
 
 
 def test_trial_approve_binds_version_hash_and_artifact_and_revoke_demotes(tmp_path, monkeypatch):
@@ -242,6 +321,7 @@ def test_trial_approve_binds_version_hash_and_artifact_and_revoke_demotes(tmp_pa
     import api.paper_trading as pt_api
 
     desk = PaperTrialDesk(tmp_path / "bind_revoke_trial.json")
+    artifact = _register_trial_artifact(desk, artifact_id="bt_oos_123", artifact_hash="a" * 64)
     monkeypatch.setattr(pt_api, "trial_desk", desk)
 
     app = FastAPI()

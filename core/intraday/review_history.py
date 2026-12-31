@@ -72,16 +72,37 @@ def summarize(candidates, fills, exits):
 
 
 class ReviewHistory:
-    def __init__(self, storage_file):
+    DB_NAMESPACE = "paper_trial_review"
+
+    def __init__(self, storage_file, use_db: bool = False):
         self.storage_file = Path(storage_file)
+        self._use_db = use_db
         self.state = self._load()
-        self._save()
+        if not self._use_db:
+            self._save()
 
     def _load(self):
-        try:
-            data = json.loads(self.storage_file.read_text())
-        except (OSError, ValueError):
-            data = {}
+        data = None
+        if self._use_db:
+            try:
+                from core.state_store import _db_enabled
+                if _db_enabled(self.DB_NAMESPACE):
+                    from db.database import sync_session_factory
+                    from db.models import AppStateRecord
+
+                    with sync_session_factory() as session:
+                        rows = session.query(AppStateRecord).filter(
+                            AppStateRecord.namespace == self.DB_NAMESPACE
+                        ).all()
+                        if rows:
+                            data = {"sessions": {r.key: r.payload_json for r in rows if isinstance(r.payload_json, dict)}}
+            except Exception:
+                data = None
+        if data is None:
+            try:
+                data = json.loads(self.storage_file.read_text())
+            except (OSError, ValueError):
+                data = {}
         sessions = data.get("sessions") if isinstance(data, dict) else None
         if not isinstance(sessions, dict):
             sessions = {}
@@ -97,11 +118,32 @@ class ReviewHistory:
             }
         return {"sessions": clean}
 
-    def _save(self):
-        self.storage_file.parent.mkdir(parents=True, exist_ok=True)
+    def _save(self, session_date: str | None = None):
         sessions = self.state["sessions"]
-        for session_date in sorted(sessions)[:-MAX_SESSIONS]:
-            sessions.pop(session_date, None)
+        pruned = sorted(sessions)[:-MAX_SESSIONS]
+        for old_date in pruned:
+            sessions.pop(old_date, None)
+        if self._use_db:
+            from core.state_store import save_state, _db_enabled
+            if session_date and session_date in sessions:
+                save_state(session_date, sessions[session_date], namespace=self.DB_NAMESPACE)
+            elif session_date is None:
+                for sd, payload in sessions.items():
+                    save_state(sd, payload, namespace=self.DB_NAMESPACE)
+            if pruned and _db_enabled(self.DB_NAMESPACE):
+                try:
+                    from db.database import sync_session_factory
+                    from db.models import AppStateRecord
+                    with sync_session_factory() as db_session:
+                        db_session.query(AppStateRecord).filter(
+                            AppStateRecord.namespace == self.DB_NAMESPACE,
+                            AppStateRecord.key.in_(pruned),
+                        ).delete(synchronize_session=False)
+                        db_session.commit()
+                except Exception:
+                    pass
+            return
+        self.storage_file.parent.mkdir(parents=True, exist_ok=True)
         temp = self.storage_file.with_suffix(".tmp")
         temp.write_text(json.dumps(self.state, indent=2))
         temp.replace(self.storage_file)
@@ -149,7 +191,7 @@ class ReviewHistory:
                 }
             changed = True
         if changed:
-            self._save()
+            self._save(session_date)
         return changed
 
     def record_position(self, position, session_date):
@@ -212,7 +254,7 @@ class ReviewHistory:
             }
             changed = True
         if changed:
-            self._save()
+            self._save(session_date)
         return changed
 
     def available_sessions(self):

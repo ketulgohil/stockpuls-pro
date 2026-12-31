@@ -27,7 +27,13 @@ function resolveLocalDevUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
     if (LOOPBACK_HOSTS.has(parsed.hostname)) {
+      const isHttps = window.location.protocol === 'https:';
+      const isWs = parsed.protocol === 'ws:' || parsed.protocol === 'wss:';
       parsed.hostname = currentHost;
+      if (isHttps || !window.location.port) {
+        parsed.protocol = isHttps ? (isWs ? 'wss:' : 'https:') : (isWs ? 'ws:' : 'http:');
+        parsed.port = window.location.port;
+      }
       return parsed.toString().replace(/\/$/, '');
     }
   } catch {

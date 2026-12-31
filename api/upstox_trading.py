@@ -8,6 +8,7 @@ from core.upstox.stream import upstox_engine, quote_trade_time
 from core.intraday.orb import ORBScanner
 from core.intraday.signals import ConfluenceSignalEngine
 from core.intraday.paper_trading import PaperTradingDesk
+from core.paper_trading_repo import PaperTradingRepo
 from core.intraday.paper_trial import _fresh_quotes
 from core.intraday.backtest import IntradayBacktester
 from core.auth import verify_api_key
@@ -17,6 +18,7 @@ router = APIRouter(prefix="/api/upstox", tags=["upstox"])
 
 upstox_client = UpstoxClient()
 paper_desk = PaperTradingDesk()
+paper_repo = PaperTradingRepo()
 orb_scanner = ORBScanner()
 signal_engine = ConfluenceSignalEngine()
 backtester = IntradayBacktester()
@@ -173,15 +175,36 @@ def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
     summary="Place paper order",
     description="Executes a virtual buy order and starts tracking P&L."
 )
-def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verify_api_key)):
+async def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verify_api_key)):
     try:
+        price = req.entry_price
+        if price is None:
+            quotes = upstox_engine.get_latest_quotes()
+            quote = quotes.get(req.symbol.upper().replace(".NS", "").replace(".BO", "").strip(), {})
+            price = quote.get("last_price") or quote.get("ltp") or quote.get("price")
+        if price is None:
+            raise ValueError("Valid entry price required")
+        order_id = f"BUY_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}_{req.symbol}"
+        _order, _created, new_cash = await paper_repo.apply_trade_cash_movement(
+            order_id=order_id,
+            symbol=req.symbol,
+            side="BUY",
+            quantity=req.quantity,
+            price=price,
+            available_cash=paper_desk.cash,
+            initial_capital=paper_desk.initial_capital,
+        )
+        # JSON remains a derived position snapshot; its cash starts from the
+        # authoritative pre-trade balance so the existing desk logic can add
+        # the position without becoming a second balance authority.
+        paper_desk.cash = new_cash + (float(req.quantity) * float(price))
         position = paper_desk.execute_buy(
             symbol=req.symbol,
             quantity=req.quantity,
             stop_loss=req.stop_loss,
             target=req.target,
             notes=req.notes or "",
-            entry_price=req.entry_price,
+            entry_price=price,
             engine=upstox_engine
         )
         return {"status": "success", "position": position}
@@ -193,12 +216,32 @@ def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verify_api_
     summary="Close paper position",
     description="Exits a virtual trade at current price or specified exit price."
 )
-def close_paper_position(
+async def close_paper_position(
     position_id: str = Path(..., example="pos_123"),
     req: PaperCloseRequest = None,
     auth: bool = Depends(verify_api_key)
 ):
     try:
+        target = next(
+            (p for p in paper_desk.positions
+             if p["id"] == position_id and p["status"] == "OPEN"),
+            None,
+        )
+        if target is None:
+            raise ValueError(f"Open position with ID {position_id} not found")
+        price = req.exit_price if req and req.exit_price is not None else target["current_price"]
+        order_id = f"SELL_{position_id}_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}"
+        proceeds = float(target["quantity"]) * float(price)
+        _order, _created, new_cash = await paper_repo.apply_trade_cash_movement(
+            order_id=order_id,
+            symbol=target["symbol"],
+            side="SELL",
+            quantity=target["quantity"],
+            price=price,
+            available_cash=paper_desk.cash,
+            initial_capital=paper_desk.initial_capital,
+        )
+        paper_desk.cash = new_cash - proceeds
         closed = paper_desk.close_position(
             position_id=position_id,
             exit_price=req.exit_price if req else None,
@@ -214,25 +257,42 @@ def close_paper_position(
     summary="Reset paper portfolio",
     description="Archives current virtual trades and resets cash to initial capital."
 )
-def reset_paper_portfolio(
+async def reset_paper_portfolio(
     initial_capital: float = 10000000.0,
     idempotency_key: Optional[str] = None,
     auth: bool = Depends(verify_api_key),
 ):
     prev_gen = getattr(paper_desk, "reset_generation", 0)
     try:
-        archive_file = paper_desk.archive_and_reset(
-            initial_capital,
+        account = await paper_repo.reset_account(
+            initial_capital=initial_capital,
+            idempotency_key=idempotency_key,
+        )
+        duplicate = bool(account.pop("_reset_replayed", False))
+        archive_file = None if duplicate else paper_desk.archive_and_reset(
+            account["cash"],
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    paper_desk.sync_authoritative_account_state(
+        account["cash"],
+        account["initial_capital"],
+        current_equity=float(account["cash"]) + sum(
+            float(position.get("current_price") or position.get("entry_price") or 0.0)
+            * float(position.get("quantity") or 0.0)
+            for position in paper_desk.positions
+            if str(position.get("status") or "OPEN").upper() == "OPEN"
+        ),
+    )
+    paper_desk.reset_generation = int(account["reset_generation"])
+    paper_desk._save_state()
     summary = paper_desk.get_summary()
     new_gen = getattr(paper_desk, "reset_generation", prev_gen)
     summary["virtual_cash"] = summary.get("cash", 0.0)
     summary["archive_file"] = archive_file
-    summary["reset_generation"] = new_gen
-    summary["duplicate"] = bool(idempotency_key and new_gen == prev_gen)
+    summary["reset_generation"] = account["reset_generation"]
+    summary["duplicate"] = duplicate or bool(idempotency_key and new_gen == prev_gen)
     return {"status": "success", "summary": summary}
 
 @router.post(

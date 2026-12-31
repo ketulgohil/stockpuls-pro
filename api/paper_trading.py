@@ -2,10 +2,11 @@
 from fastapi import APIRouter, HTTPException, Query, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import csv
 import io
 import logging
+import math
 import uuid
 
 logger = logging.getLogger("paper_trading_api")
@@ -20,7 +21,7 @@ from core.paper_backtest_compare import compare_paper_vs_backtest
 from core.auth import require_operator, verify_api_key
 from core.intraday.backtest import IntradayBacktester
 from core.upstox.client import UpstoxClient
-from core.upstox.stream import upstox_engine
+from core.upstox.stream import quote_trade_time, upstox_engine
 
 # Import the global paper_desk instance from upstox_trading
 from api.upstox_trading import paper_desk
@@ -28,6 +29,104 @@ from api.upstox_trading import paper_desk
 router = APIRouter(prefix="/api/paper", tags=["paper-trading"])
 
 repo = PaperTradingRepo()
+
+
+def _normalize_quote_timestamp(value):
+    """Return a UTC ISO timestamp for Upstox epoch or ISO timestamp forms."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if not math.isfinite(float(value)):
+                return None
+            numeric = float(value)
+            seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+            parsed = datetime.fromtimestamp(seconds, timezone.utc)
+        else:
+            raw = str(value).strip()
+            if not raw:
+                return None
+            if raw.isdigit() or (raw.startswith("-") and raw[1:].isdigit()):
+                numeric = float(raw)
+                seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+                parsed = datetime.fromtimestamp(seconds, timezone.utc)
+            else:
+                try:
+                    numeric = float(raw)
+                except ValueError:
+                    parsed = quote_trade_time(raw)
+                else:
+                    if not math.isfinite(numeric):
+                        return None
+                    seconds = numeric / 1000.0 if abs(numeric) >= 100_000_000_000 else numeric
+                    parsed = datetime.fromtimestamp(seconds, timezone.utc)
+                if parsed is None:
+                    return None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+
+def _current_paper_equity(desk, cash: Optional[float] = None) -> float:
+    """Return the desk's current marked equity for HWM synchronization."""
+    equity = float(cash if cash is not None else desk.cash)
+    for position in desk.positions:
+        if str(position.get("status") or "OPEN").upper() != "OPEN":
+            continue
+        price = position.get("current_price")
+        if price is None:
+            price = position.get("entry_price")
+        try:
+            equity += float(price) * float(position.get("quantity") or 0.0)
+        except (TypeError, ValueError):
+            continue
+    return equity
+
+
+def _risk_inputs(desk, engine=None):
+    """Build server-owned, read-only inputs for the portfolio risk calculator."""
+    from core.data_fetcher import SECTOR_MAP
+
+    sector_map = {
+        str(symbol).upper().removesuffix(".NS"): sector
+        for symbol, sector in SECTOR_MAP.items()
+        if sector
+    }
+    quotes = engine.get_latest_quotes() if engine is not None else {}
+    quotes = quotes or {}
+    positions = []
+    latest_mark_time = None
+    for position in desk.positions:
+        snapshot = dict(position)
+        symbol = str(snapshot.get("symbol") or "").upper().removesuffix(".NS")
+        quote = quotes.get(symbol) or quotes.get(f"{symbol}.NS") or {}
+        if isinstance(quote, dict):
+            if quote.get("last_price") is not None:
+                snapshot["current_price"] = quote["last_price"]
+            mark_time = (
+                quote.get("last_trade_time")
+                or quote.get("provider_timestamp")
+                or quote.get("timestamp")
+            )
+            normalized_time = _normalize_quote_timestamp(mark_time)
+            if normalized_time:
+                snapshot["mark_timestamp"] = normalized_time
+                normalized_dt = datetime.fromisoformat(normalized_time)
+                if latest_mark_time is None or normalized_dt > latest_mark_time:
+                    latest_mark_time = normalized_dt
+            elif mark_time is not None:
+                # Keep the mark explicitly un-timestamped without forwarding
+                # the malformed provider value to the risk calculator.
+                snapshot["mark_timestamp"] = ""
+        positions.append(snapshot)
+    return {
+        "positions": positions,
+        "sector_map": sector_map,
+        "correlation_returns": getattr(desk, "correlation_returns", None),
+        "mark_freshness_seconds": 90.0,
+        "as_of": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 class CapitalRequest(BaseModel):
@@ -38,13 +137,20 @@ class CapitalRequest(BaseModel):
 
 @router.get("/capital")
 async def get_capital(auth: bool = Depends(verify_api_key)):
+    account = await repo.get_authoritative_account_state()
     summary = paper_desk.get_summary()
+    cash = float(account["cash"]) if account and account.get("cash") is not None else summary["cash"]
+    initial_capital = (
+        float(account["initial_capital"])
+        if account and account.get("initial_capital") is not None
+        else summary["initial_capital"]
+    )
     return {
         "status": "success",
         "data": {
-            "cash": summary["cash"],
-            "initial_capital": summary["initial_capital"],
-            "total_value": summary["total_portfolio_value"],
+            "cash": cash,
+            "initial_capital": initial_capital,
+            "total_value": cash + summary.get("current_value", 0.0),
             "unrealized_pnl": summary["unrealized_pnl"],
             "realized_pnl": summary["realized_pnl"],
         }
@@ -83,6 +189,13 @@ async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key))
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    account = await repo.get_authoritative_account_state()
+    if account:
+        paper_desk.sync_authoritative_account_state(
+            account["cash"],
+            account["initial_capital"],
+            current_equity=_current_paper_equity(paper_desk, account["cash"]),
+        )
 
     return {
         "status": "success",
@@ -113,11 +226,11 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
                     409,
                     f"Idempotency key '{req.idempotency_key}' already used with different order parameters",
                 )
-            summary = paper_desk.get_summary()
+            account = await repo.get_authoritative_account_state()
             return {
                 "status": "success",
                 "data": {
-                    "cash": summary["cash"],
+                    "cash": float(account["cash"]) if account else paper_desk.cash,
                     "duplicate": True,
                     "message": "Duplicate withdrawal ignored",
                 },
@@ -148,6 +261,13 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    account = await repo.get_authoritative_account_state()
+    if account:
+        paper_desk.sync_authoritative_account_state(
+            account["cash"],
+            account["initial_capital"],
+            current_equity=_current_paper_equity(paper_desk, account["cash"]),
+        )
 
     return {
         "status": "success",
@@ -168,21 +288,33 @@ async def reset_capital(
 ):
     prev_gen = getattr(paper_desk, "reset_generation", 0)
     try:
-        archive_file = paper_desk.archive_and_reset(
-            initial_capital,
+        account = await repo.reset_account(
+            initial_capital=initial_capital,
+            idempotency_key=idempotency_key,
+        )
+        duplicate = bool(account.pop("_reset_replayed", False))
+        archive_file = None if duplicate else paper_desk.archive_and_reset(
+            account["cash"],
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    paper_desk.sync_authoritative_account_state(
+        account["cash"],
+        account["initial_capital"],
+        current_equity=_current_paper_equity(paper_desk, account["cash"]),
+    )
+    paper_desk.reset_generation = int(account["reset_generation"])
+    paper_desk._save_state()
     summary = paper_desk.get_summary()
     new_gen = getattr(paper_desk, "reset_generation", prev_gen)
-    duplicate = bool(idempotency_key and new_gen == prev_gen)
+    duplicate = duplicate or bool(idempotency_key and new_gen == prev_gen)
     return {
         "status": "success",
         "data": {
             **summary,
             "archive_file": archive_file,
-            "reset_generation": new_gen,
+            "reset_generation": account["reset_generation"],
             "duplicate": duplicate,
         },
     }
@@ -334,7 +466,20 @@ async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Dep
     return {"status": "success", "data": {"equity": equity}}
 
 
-# Reuse existing portfolio endpoint
+def _risk_hwm_metadata(desk):
+    """Expose persisted HWM state without trusting caller-supplied inputs."""
+    hwm_at = getattr(desk, "equity_high_water_mark_at", None)
+    legacy_initialized = bool(
+        getattr(desk, "equity_high_water_mark_legacy_initialized", False)
+    )
+    persisted = bool(getattr(desk, "equity_high_water_mark_persisted", False))
+    if not legacy_initialized and getattr(desk, "equity_high_water_mark", None) is not None:
+        # Both HWM fields identify persisted desk state even if the scalar
+        # metadata was replaced independently.
+        persisted = persisted or hwm_at is not None
+    return hwm_at, persisted, legacy_initialized
+
+
 @router.get("/risk-summary")
 async def get_portfolio_risk_summary(
     account_id: str = Query("auto_trial"),
@@ -344,21 +489,42 @@ async def get_portfolio_risk_summary(
     from core.intraday.portfolio_risk import compute_portfolio_risk_summary
 
     if account_id == "auto_trial":
+        inputs = _risk_inputs(trial_desk, upstox_engine)
+        hwm_at, hwm_persisted, hwm_legacy_initialized = _risk_hwm_metadata(trial_desk)
         return compute_portfolio_risk_summary(
             account_id="auto_trial",
             cash=trial_desk.cash,
             initial_capital=trial_desk.initial_capital,
-            positions=trial_desk.positions,
+            positions=inputs["positions"],
             risk_config=trial_desk.risk_config,
-            as_of=trial_desk.last_scan,
+            sector_map=inputs["sector_map"],
+            high_water_equity=trial_desk.equity_high_water_mark,
+            high_water_equity_persisted=hwm_persisted,
+            high_water_equity_legacy_initialized=hwm_legacy_initialized,
+            equity_high_water_mark_at=hwm_at,
+            as_of=inputs["as_of"],
+            mark_freshness_seconds=inputs["mark_freshness_seconds"],
+            correlation_returns=inputs["correlation_returns"],
+            now=inputs["as_of"],
         )
     if account_id == "manual_desk":
+        inputs = _risk_inputs(paper_desk, upstox_engine)
+        hwm_at, hwm_persisted, hwm_legacy_initialized = _risk_hwm_metadata(paper_desk)
         return compute_portfolio_risk_summary(
             account_id="manual_desk",
             cash=paper_desk.cash,
             initial_capital=paper_desk.initial_capital,
-            positions=paper_desk.positions,
+            positions=inputs["positions"],
             risk_config={},
+            sector_map=inputs["sector_map"],
+            high_water_equity=paper_desk.equity_high_water_mark,
+            high_water_equity_persisted=hwm_persisted,
+            high_water_equity_legacy_initialized=hwm_legacy_initialized,
+            equity_high_water_mark_at=hwm_at,
+            as_of=inputs["as_of"],
+            mark_freshness_seconds=inputs["mark_freshness_seconds"],
+            correlation_returns=inputs["correlation_returns"],
+            now=inputs["as_of"],
         )
     raise HTTPException(400, f"Unsupported account_id: {account_id}")
 
@@ -447,7 +613,7 @@ async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
     return {"status": "success", "data": {"executed": executed}}
 
 # The review trial has its own ledger and never submits broker orders.
-trial_desk = PaperTrialDesk("data/paper_auto_trial.json")
+trial_desk = PaperTrialDesk("data/paper_auto_trial.json", db_key="paper_auto_trial")
 
 
 class TrialControl(BaseModel):
@@ -599,6 +765,101 @@ async def get_auto_trial_review(
     return trial_desk.review_history.review(session, strategy)
 
 
+class ManualTrialOrderRequest(BaseModel):
+    symbol: str
+    side: str
+    quantity: int
+    price: float
+    stop_loss: Optional[float] = None
+    target: Optional[float] = None
+    tag: Optional[str] = None
+
+
+class UpdatePositionLevelsRequest(BaseModel):
+    stop_loss: Optional[float] = None
+    target: Optional[float] = None
+
+
+@router.patch("/auto-trial/positions/{position_id}")
+async def update_auto_trial_position_levels(
+    position_id: str,
+    req: UpdatePositionLevelsRequest,
+    auth: bool = Depends(verify_api_key),
+):
+    """Update stop-loss and/or target for an OPEN paper auto-trial position."""
+    try:
+        updated = trial_desk.update_position_levels(
+            position_id,
+            stop_loss=req.stop_loss,
+            target=req.target,
+        )
+        return {"status": "success", "position": updated, "account": trial_desk.review()}
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.post("/auto-trial/order")
+async def place_manual_trial_order(
+    req: ManualTrialOrderRequest,
+    auth: bool = Depends(verify_api_key),
+):
+    """Place a manual paper BUY/SELL order against the unified auto-trial ledger."""
+    clean_symbol = req.symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+    side = req.side.upper().strip()
+    if not clean_symbol:
+        raise HTTPException(400, "Valid symbol is required")
+    if side not in ("BUY", "SELL"):
+        raise HTTPException(400, "side must be BUY or SELL")
+    if req.quantity <= 0:
+        raise HTTPException(400, "Quantity must be positive")
+    if not math.isfinite(req.price) or req.price <= 0:
+        raise HTTPException(400, "Valid price is required")
+
+    now_iso = datetime.now(IST).isoformat()
+    try:
+        if side == "BUY":
+            stop_loss = float(req.stop_loss) if req.stop_loss and req.stop_loss > 0 else round(req.price * 0.95, 2)
+            target = float(req.target) if req.target and req.target > 0 else round(req.price * 1.10, 2)
+            notes = (req.tag or "").strip() or "Manual order"
+            position = trial_desk.execute_buy(
+                clean_symbol,
+                int(req.quantity),
+                stop_loss,
+                target,
+                notes=notes,
+                entry_price=float(req.price),
+                entry_time=now_iso,
+                price_source="manual_order",
+                metadata={
+                    "session_day": now_iso[:10],
+                    "strategy": "manual",
+                    "signal_source": notes,
+                    "direction": "LONG",
+                    "product_type": "CNC",
+                },
+            )
+            return {"status": "success", "position": position, "account": trial_desk.review()}
+
+        # SELL: close matching open position quantity on the unified ledger
+        open_match = next(
+            (p for p in trial_desk.positions if p.get("status") == "OPEN" and p.get("symbol") == clean_symbol),
+            None,
+        )
+        if not open_match:
+            raise HTTPException(400, f"No open paper position found for {clean_symbol} to sell.")
+        closed = trial_desk.close_position(
+            open_match["id"],
+            exit_price=float(req.price),
+            reason="MANUAL_EXIT",
+            exit_time=now_iso,
+        )
+        return {"status": "success", "position": closed, "account": trial_desk.review()}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @router.put("/auto-trial")
 async def set_auto_trial(req: TrialControl, auth: bool = Depends(verify_api_key)):
     trial_desk.set_enabled(req.enabled)
@@ -731,7 +992,7 @@ async def get_market_regime_snapshot(
 
 
 class StrategyApproveRequest(BaseModel):
-    verified: bool = Field(...)
+    verified: Optional[bool] = None
     approved_by: Optional[str] = None
     activate_live: bool = False
     reason: Optional[str] = None
@@ -766,8 +1027,6 @@ async def approve_trial_strategy_endpoint(
 ):
     """Operator endpoint to explicitly approve a built-in trial strategy version."""
     auth_identity = getattr(request.state, "auth_identity", None)
-    if type(req.verified) is not bool:
-        raise HTTPException(422, "verified must be a strict boolean")
     try:
         approval = trial_desk.approve_trial_strategy(
             strategy_id,

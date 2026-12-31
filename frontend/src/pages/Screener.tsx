@@ -2,17 +2,16 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { formatStockSymbol } from '@/lib/stockSymbol';
-import { ResearchSortHeader, ResearchTableRegion, useResearchSort } from '@/features/research/researchTable';
+import { ResearchSortHeader, useResearchSort } from '@/features/research/researchTable';
 import { formatResearchVolume } from '@/features/research/format';
 import '@/features/research/research.css';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { useState, useCallback, useMemo } from 'react';
-import { Search, Filter, Clock, X, Download, TrendingUp } from 'lucide-react';
+import { Search, Filter, X, Download, TrendingUp, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Card, CardBody } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Table, TableHeader, TableRow, TableCell } from '@/components/ui/table';
-import { VirtualizedTable, type Column } from '@/components/ui/virtualized-table';
+import { TableHeader, TableRow, TableCell } from '@/components/ui/table';
 import { cn } from '@/components/ui/cn';
 
 interface StockData {
@@ -100,21 +99,20 @@ const SECTORS = [
 ];
 
 const SCREENER_SYMBOLS = [...new Set([
-    'RELIANCE', 'TCS', 'INFY', 'HDFCBANK', 'ICICIBANK', 'HINDUNILVR', 'ITC', 'SBIN',
-    'BHARTIARTL', 'KOTAKBANK', 'LT', 'AXISBANK', 'ASIANPAINT', 'MARUTI', 'SUNPHARMA',
-    'TITAN', 'ULTRACEMCO', 'WIPRO', 'NESTLEIND', 'POWERGRID', 'NTPC', 'TATAMOTORS',
-    'BAJFINANCE', 'HCLTECH', 'JSWSTEEL', 'ADANIENT', 'ONGC', 'COALINDIA', 'TATASTEEL',
-    'BAJAJFINSV', 'M&M', 'TECHM', 'GRASIM', 'DRREDDY', 'CIPLA', 'EICHERMOT', 'HEROMOTOCO',
-    'BRITANNIA', 'APOLLOHOSP', 'DIVISLAB', 'BPCL', 'HINDALCO', 'SHREECEM', 'UPL',
-    'TATACONSUM', 'INDUSINDBK', 'SBILIFE', 'HDFCLIFE', 'PIDILITIND', 'BERGEPAINT',
-    'GODREJCP', 'MARICO', 'COLPAL', 'DABUR', 'HAVELLS', 'VOLTAS', 'WHIRLPOOL', 'AMBUJACEM',
-    'ACC', 'ADANIPORTS', 'ADANIPOWER', 'ADANIGREEN', 'ADANITRANS', 'ADANITOTAL',
-    'BANKBARODA', 'BANKINDIA', 'CANBK', 'FEDERALBNK', 'IDFCFIRSTB', 'INDUSINDBK',
-    'PNB', 'UNIONBANK', 'YESBANK', 'ICICIPRULI', 'ICICIGI', 'HDFCAMC', 'NUVAMA',
-    'SBICARD', 'CHOLAFIN', 'MUTHOOTFIN', 'MANAPPURAM', 'BAJAJHLDNG', 'BAJAJAUTO',
-    'TVSMOTOR', 'EICHERMOT', 'HEROMOTOCO', 'BAJAJAUTO', 'ASHOKLEY', 'TATAMOTORS',
-    'M&M', 'MARUTI', 'TVSMOTOR', 'EICHERMOT', 'BALKRISIND', 'MRF', 'APOLLOTYRE',
-    'CEATLTD', 'JKTYRE', 'BOSCHLTD', 'MOTHERSUMI', 'SUNDRMFAST', 'SCHAEFFLER',
+  'RELIANCE', 'TCS', 'INFY', 'HDFCBANK', 'ICICIBANK', 'HINDUNILVR', 'ITC', 'SBIN',
+  'BHARTIARTL', 'KOTAKBANK', 'LT', 'AXISBANK', 'ASIANPAINT', 'MARUTI', 'SUNPHARMA',
+  'TITAN', 'ULTRACEMCO', 'WIPRO', 'NESTLEIND', 'POWERGRID', 'NTPC', 'TATAMOTORS',
+  'BAJFINANCE', 'HCLTECH', 'JSWSTEEL', 'ADANIENT', 'ONGC', 'COALINDIA', 'TATASTEEL',
+  'BAJAJFINSV', 'M&M', 'TECHM', 'GRASIM', 'DRREDDY', 'CIPLA', 'EICHERMOT', 'HEROMOTOCO',
+  'BRITANNIA', 'APOLLOHOSP', 'DIVISLAB', 'BPCL', 'HINDALCO', 'SHREECEM', 'UPL',
+  'TATACONSUM', 'INDUSINDBK', 'SBILIFE', 'HDFCLIFE', 'PIDILITIND', 'BERGEPAINT',
+  'GODREJCP', 'MARICO', 'COLPAL', 'DABUR', 'HAVELLS', 'VOLTAS', 'WHIRLPOOL', 'AMBUJACEM',
+  'ACC', 'ADANIPORTS', 'ADANIPOWER', 'ADANIGREEN', 'ADANITRANS', 'ADANITOTAL',
+  'BANKBARODA', 'BANKINDIA', 'CANBK', 'FEDERALBNK', 'IDFCFIRSTB',
+  'PNB', 'UNIONBANK', 'YESBANK', 'ICICIPRULI', 'ICICIGI', 'HDFCAMC', 'NUVAMA',
+  'SBICARD', 'CHOLAFIN', 'MUTHOOTFIN', 'MANAPPURAM', 'BAJAJHLDNG', 'BAJAJAUTO',
+  'TVSMOTOR', 'ASHOKLEY', 'BALKRISIND', 'MRF', 'APOLLOTYRE',
+  'CEATLTD', 'JKTYRE', 'BOSCHLTD', 'MOTHERSUMI', 'SUNDRMFAST', 'SCHAEFFLER',
 ])];
 
 const applyFilters = (data: StockData[], filters: FilterState): StockData[] => {
@@ -131,7 +129,6 @@ const applyFilters = (data: StockData[], filters: FilterState): StockData[] => {
     if (filters.sector && filters.sector !== 'All' && stock.sector !== filters.sector) {
       return false;
     }
-    // Apply preset filter logic
     if (filters.preset) {
       const preset = PRESET_FILTERS.find((p) => p.id === filters.preset);
       if (preset && !preset.apply(stock)) {
@@ -153,6 +150,23 @@ const getSignalVariant = (signal: string): 'success' | 'destructive' | 'warning'
   }
 };
 
+type SortColumn = {
+  key: keyof StockData | 'action';
+  header: string;
+  align: 'left' | 'right' | 'center';
+  sortable: boolean;
+};
+
+const TABLE_COLUMNS: SortColumn[] = [
+  { key: 'symbol', header: 'Symbol', align: 'left', sortable: true },
+  { key: 'ltp', header: 'Last price', align: 'right', sortable: true },
+  { key: 'changePercent', header: 'Change %', align: 'right', sortable: true },
+  { key: 'volume', header: 'Volume', align: 'right', sortable: true },
+  { key: 'signal', header: 'Signal', align: 'center', sortable: true },
+  { key: 'indicators', header: 'Setups', align: 'left', sortable: false },
+  { key: 'action', header: 'Chart', align: 'right', sortable: false },
+];
+
 export function Screener() {
   const navigate = useNavigate();
   const [filters, setFilters] = useState<FilterState>({
@@ -162,6 +176,7 @@ export function Screener() {
     sector: 'All',
     preset: null,
   });
+
   const quotes = useLiveQuotes(SCREENER_SYMBOLS);
   const eligible = useQuery({
     queryKey: ['paper-eligible-stocks'],
@@ -169,6 +184,7 @@ export function Screener() {
     staleTime: 30_000,
     refetchInterval: 60_000,
   });
+
   const eligibleMap = useMemo(() => {
     const map = new Map<string, { indicators: string[]; videoWatch: boolean }>();
     for (const row of eligible.data?.stocks ?? []) {
@@ -176,9 +192,11 @@ export function Screener() {
     }
     return map;
   }, [eligible.data]);
+
   const eligibleLabels = eligible.data?.labels ?? {};
   const isLoading = quotes.isPending;
   const error = quotes.isError ? 'Stock quotes unavailable' : null;
+
   const filteredData = useMemo(() => {
     const rows = Object.entries(quotes.data ?? {}).map(([symbol, quote]): StockData => {
       const clean = formatStockSymbol(symbol).toUpperCase();
@@ -198,9 +216,9 @@ export function Screener() {
   }, [filters, quotes.data, eligibleMap]);
 
   const summary = useMemo(() => ({
+    total: filteredData.length,
     gainers: filteredData.filter(s => s.changePercent > 0).length,
     losers: filteredData.filter(s => s.changePercent < 0).length,
-    bullish: filteredData.filter(s => s.signal === 'BULLISH').length,
     eligible: filteredData.filter(s => s.indicators.length > 0).length,
   }), [filteredData]);
 
@@ -224,7 +242,7 @@ export function Screener() {
     URL.revokeObjectURL(url);
   }, [filteredData]);
 
-  const sorting = useResearchSort<keyof StockData>('symbol');
+  const sorting = useResearchSort<keyof StockData>('changePercent');
   const sortedData = sorting.order(filteredData, (stock, key) => {
     const val = stock[key];
     if (Array.isArray(val)) return val.join(',');
@@ -250,340 +268,368 @@ export function Screener() {
     });
   }, []);
 
-  const columns = useMemo<Column<StockData>[]>(
-    () => [
-      { key: 'symbol', header: 'Symbol', width: 240, align: 'left', render: (item) => (
-        <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(item.symbol))}`)}
-            className="font-semibold text-foreground hover:text-primary transition-colors text-left"
-          >
-            {formatStockSymbol(item.symbol)}
-          </button>
-          {item.videoWatch && <Badge variant="default" size="sm">Video</Badge>}
-        </div>
-      )},
-      { key: 'ltp', header: 'Last price', width: 170, align: 'right', render: (item) => (
-        <span className="font-mono text-foreground">{formatQuotePrice(item.ltp)}</span>
-      )},
-      { key: 'changePercent', header: 'Change %', width: 150, align: 'right', render: (item) => (
-        <span className={cn('font-mono font-semibold', item.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
-          {formatQuoteChange(item.changePercent)}
-        </span>
-      )},
-      { key: 'volume', header: 'Volume', width: 140, align: 'right', render: (item) => (
-        <span className="font-mono text-muted-foreground">{formatResearchVolume(item.volume)}</span>
-      )},
-      { key: 'signal', header: 'Signal', width: 150, align: 'center', render: (item) => (
-        <Badge variant={getSignalVariant(item.signal)} size="sm" dot>
-          {item.signal}
-        </Badge>
-      )},
-      { key: 'sector', header: 'Sector', width: 170, align: 'left', render: (item) => (
-        <span className="text-sm text-muted-foreground hidden md:block">{item.sector}</span>
-      )},
-      { key: 'indicators', header: 'Setups', width: 180, align: 'left', render: (item) => (
-        item.indicators.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
-            {item.indicators.slice(0, 2).map(tag => (
-              <span key={tag} className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                {eligibleLabels[tag] ?? tag}
-              </span>
-            ))}
-          </div>
-        ) : <span className="text-xs text-muted-foreground">—</span>
-      )},
-      { key: 'action', header: 'Chart', width: 100, align: 'right', render: (item) => (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(item.symbol))}`)}
-        >
-          <TrendingUp className="h-3.5 w-3.5" />
-        </Button>
-      )},
-    ],
-    [navigate, eligibleLabels]
+  const openChart = useCallback((symbol: string) => {
+    navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(symbol))}`);
+  }, [navigate]);
+
+  const hasActiveFilters = Boolean(
+    filters.symbol || filters.minChangePercent || filters.minVolume || filters.sector !== 'All' || filters.preset
   );
 
-  const hasActiveFilters = filters.symbol || filters.minChangePercent || filters.minVolume || filters.sector !== 'All' || filters.preset;
-
-  const sortedColumns = columns.map(column => {
-    const key = column.key as keyof StockData;
-    const isSortable = key !== ('action' as keyof StockData) && key !== 'indicators';
-    return {
-      ...column,
-      sortable: isSortable,
-      sortDirection: isSortable && sorting.key === key ? sorting.direction === 'asc' ? 'ascending' as const : 'descending' as const : 'none' as const,
-      onSort: isSortable ? () => sorting.select(key, column.align === 'right' ? 'desc' : 'asc') : undefined,
-    };
-  });
-
-  // Consistent height for virtualized table (both loading and data states)
-  const VIRTUALIZED_TABLE_HEIGHT = 500;
-
   return (
-    <div className="research-workspace space-y-lg md:space-y-xl">
-      {/* Header with Title and Clear Filters */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
+    <div className="space-y-4 min-w-0">
+      {/* Header */}
+      <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">Stock Screener</h1>
-          <p className="text-sm text-muted-foreground mt-xs">Filter and screen stocks with preset strategies or custom criteria</p>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">Stock Screener</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            Filter tracked NSE stocks by preset strategies, price move, volume, or sector
+          </p>
         </div>
-        {hasActiveFilters && (
-          <Button variant="ghost" size="sm" onClick={handleClearFilters} className="mt-sm sm:mt-0">
-            <X className="h-4 w-4 mr-1" />
-            Clear Filters
-          </Button>
-        )}
-      </div>
-
-      {/* Preset Filter Chips */}
-      <Card className="card-dashboard p-5 space-y-3">
         <div className="flex items-center gap-2">
-          <Filter className="h-4 w-4 text-muted-foreground" />
-          <h2 className="text-sm font-semibold text-foreground">Preset Strategies</h2>
-        </div>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Preset filter strategies">
-          {PRESET_FILTERS.map((preset) => (
-            <Button
-              key={preset.id}
-              variant={filters.preset === preset.id ? 'primary' : 'outline'}
-              size="sm"
-              onClick={() => handlePresetSelect(preset.id)}
-              className="transition-colors"
-              aria-pressed={filters.preset === preset.id}
-            >
-              {preset.label}
+          {hasActiveFilters && (
+            <Button variant="ghost" size="sm" onClick={handleClearFilters}>
+              <X className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+              Clear filters
             </Button>
-          ))}
+          )}
+          <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={filteredData.length === 0}>
+            <Download className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+            Export CSV
+          </Button>
         </div>
-      </Card>
+      </header>
 
-      {/* Custom Filter Inputs */}
-      <Card className="card-dashboard p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <Search className="h-4 w-4 text-muted-foreground" />
-          <h2 className="text-sm font-semibold text-foreground">Custom Filters</h2>
+      {/* Summary metrics */}
+      <dl className="grid grid-cols-2 sm:grid-cols-4 border border-border rounded-xl bg-card overflow-hidden font-mono tabular-nums">
+        <div className="px-4 py-3">
+          <dt className="font-sans text-xs text-muted-foreground">Matches</dt>
+          <dd className="text-lg font-semibold text-foreground mt-0.5">{summary.total}</dd>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
-          {/* Symbol Search */}
-          <div>
-            <label htmlFor="symbol-search" className="block text-xs font-medium text-muted-foreground mb-1.5">
-              Symbol
-            </label>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+        <div className="px-4 py-3 border-l border-border">
+          <dt className="font-sans text-xs text-muted-foreground">Gainers</dt>
+          <dd className="text-lg font-semibold text-bullish mt-0.5">{summary.gainers}</dd>
+        </div>
+        <div className="px-4 py-3 border-t sm:border-t-0 sm:border-l border-border">
+          <dt className="font-sans text-xs text-muted-foreground">Losers</dt>
+          <dd className="text-lg font-semibold text-bearish mt-0.5">{summary.losers}</dd>
+        </div>
+        <div className="px-4 py-3 border-t border-l sm:border-t-0 border-border">
+          <dt className="font-sans text-xs text-muted-foreground">Eligible setups</dt>
+          <dd className="text-lg font-semibold text-primary mt-0.5">{summary.eligible}</dd>
+        </div>
+      </dl>
+
+      {/* Unified Filter Panel */}
+      <Card className="border border-border rounded-xl bg-card">
+        <CardBody className="p-4 space-y-3.5">
+          {/* Presets */}
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Preset strategies</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Preset filter strategies">
+              {PRESET_FILTERS.map((preset) => {
+                const active = filters.preset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handlePresetSelect(preset.id)}
+                    aria-pressed={active}
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                      active
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-background/60 text-muted-foreground hover:text-foreground hover:border-foreground/30'
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-border/60 pt-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            {/* Symbol Search */}
+            <div>
+              <label htmlFor="symbol-search" className="block text-xs font-medium text-muted-foreground mb-1">
+                Symbol
+              </label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                <input
+                  id="symbol-search"
+                  type="text"
+                  placeholder="Search symbol…"
+                  value={filters.symbol}
+                  onChange={(e) => handleFilterChange('symbol', e.target.value)}
+                  className="input-base h-9 text-sm w-full"
+                  style={{ paddingLeft: '2rem' }}
+                  aria-label="Search by symbol"
+                />
+              </div>
+            </div>
+
+            {/* Min Change % */}
+            <div>
+              <label htmlFor="min-change" className="block text-xs font-medium text-muted-foreground mb-1">
+                Min Change %
+              </label>
               <input
-                id="symbol-search"
-                type="text"
-                placeholder="Search symbol…"
-                value={filters.symbol}
-                onChange={(e) => handleFilterChange('symbol', e.target.value)}
-                className="input-base"
-                style={{ paddingLeft: '2.25rem' }}
-                aria-label="Search by symbol"
+                id="min-change"
+                type="number"
+                step="0.1"
+                placeholder="e.g., 2.5"
+                value={filters.minChangePercent}
+                onChange={(e) => handleFilterChange('minChangePercent', e.target.value)}
+                className="input-base h-9 text-sm w-full font-mono tabular-nums"
+                aria-label="Minimum change percentage"
               />
             </div>
-          </div>
 
-          {/* Min Change % */}
-          <div>
-            <label htmlFor="min-change" className="block text-xs font-medium text-muted-foreground mb-1.5">
-              Min Change %
-            </label>
-            <input
-              id="min-change"
-              type="number"
-              step="0.1"
-              placeholder="e.g., 2.5"
-              value={filters.minChangePercent}
-              onChange={(e) => handleFilterChange('minChangePercent', e.target.value)}
-              className="input-base"
-              aria-label="Minimum change percentage"
-            />
-          </div>
+            {/* Min Volume */}
+            <div>
+              <label htmlFor="min-volume" className="block text-xs font-medium text-muted-foreground mb-1">
+                Min Volume
+              </label>
+              <input
+                id="min-volume"
+                type="number"
+                step="1000"
+                placeholder="e.g., 100000"
+                value={filters.minVolume}
+                onChange={(e) => handleFilterChange('minVolume', e.target.value)}
+                className="input-base h-9 text-sm w-full font-mono tabular-nums"
+                aria-label="Minimum volume"
+              />
+            </div>
 
-          {/* Min Volume */}
-          <div>
-            <label htmlFor="min-volume" className="block text-xs font-medium text-muted-foreground mb-1.5">
-              Min Volume
-            </label>
-            <input
-              id="min-volume"
-              type="number"
-              step="1000"
-              placeholder="e.g., 100000"
-              value={filters.minVolume}
-              onChange={(e) => handleFilterChange('minVolume', e.target.value)}
-              className="input-base"
-              aria-label="Minimum volume"
-            />
+            {/* Sector Select */}
+            <div>
+              <label htmlFor="sector-select" className="block text-xs font-medium text-muted-foreground mb-1">
+                Sector
+              </label>
+              <select
+                id="sector-select"
+                value={filters.sector}
+                onChange={(e) => handleFilterChange('sector', e.target.value)}
+                className="input-base h-9 text-sm w-full bg-background"
+                aria-label="Filter by sector"
+              >
+                {SECTORS.map((sector) => (
+                  <option key={sector} value={sector}>
+                    {sector}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-
-          {/* Sector Select */}
-          <div>
-            <label htmlFor="sector-select" className="block text-xs font-medium text-muted-foreground mb-1.5">
-              Sector
-            </label>
-            <select
-              id="sector-select"
-              value={filters.sector}
-              onChange={(e) => handleFilterChange('sector', e.target.value)}
-              className="input-base bg-background"
-              aria-label="Filter by sector"
-            >
-              {SECTORS.map((sector) => (
-                <option key={sector} value={sector}>
-                  {sector}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+        </CardBody>
       </Card>
 
-      {/* Results Table */}
-      <Card className="card-dashboard overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-border">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold text-foreground">
-                Results ({filteredData.length} stocks)
-              </h2>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded-full bg-success/10 px-2.5 py-0.5 font-medium text-bullish">
-                Gainers {summary.gainers}
-              </span>
-              <span className="rounded-full bg-destructive/10 px-2.5 py-0.5 font-medium text-bearish">
-                Losers {summary.losers}
-              </span>
-              <span className="rounded-full bg-primary/10 px-2.5 py-0.5 font-medium text-primary">
-                Eligible {summary.eligible}
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {isLoading && (
-              <span className="flex items-center gap-xs text-xs text-muted-foreground">
-                <span className="animate-spin h-4 w-4 border-2 border-primary border-t-transparent rounded-full" aria-hidden="true" />
-                Loading...
-              </span>
-            )}
-            <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={filteredData.length === 0}>
-              <Download className="h-3.5 w-3.5" />
-              Export CSV
-            </Button>
-          </div>
+      {/* Results */}
+      <Card className="border border-border rounded-xl bg-card overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-border bg-muted/20">
+          <h2 className="text-sm font-semibold text-foreground">
+            Results <span className="font-normal text-muted-foreground">({sortedData.length})</span>
+          </h2>
+          {quotes.isFetching && !isLoading && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+              Updating
+            </span>
+          )}
         </div>
+
         <CardBody className="p-0">
           {error ? (
-            <div className="flex flex-col items-center justify-center py-12 px-lg text-center">
-              <div className="text-destructive mb-sm" role="alert">
-                <svg className="h-10 w-10 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-              </div>
-              <p className="text-foreground mb-md">{error}</p>
+            <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+              <AlertTriangle className="h-9 w-9 text-destructive mb-2" aria-hidden="true" />
+              <p className="text-sm font-medium text-foreground mb-3" role="alert">{error}</p>
               <Button variant="outline" size="sm" onClick={() => void quotes.refetch()}>
                 Retry
               </Button>
             </div>
           ) : isLoading ? (
-            <VirtualizedTable
-              items={[]}
-              columns={columns}
-              rowHeight={48}
-              height={VIRTUALIZED_TABLE_HEIGHT}
-              loading
-              loadingSkeletonCount={10}
-              stickyHeader
-            />
-          ) : filteredData.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 px-lg text-center">
-              <Search className="h-12 w-12 text-muted-foreground/50 mb-md" aria-hidden="true" />
-              <p className="text-muted-foreground">No stocks match your filters</p>
-              <p className="text-xs text-muted-foreground/70 mt-xs">Try adjusting your filter criteria</p>
+            <div className="divide-y divide-border/50" role="status" aria-label="Loading stocks">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <div key={i} className="flex items-center justify-between gap-4 px-4 py-3 animate-pulse">
+                  <div className="space-y-1.5">
+                    <div className="h-3.5 w-24 rounded bg-muted" />
+                    <div className="h-2.5 w-32 rounded bg-muted/70" />
+                  </div>
+                  <div className="h-3.5 w-16 rounded bg-muted" />
+                  <div className="h-3.5 w-14 rounded bg-muted" />
+                  <div className="hidden md:block h-5 w-20 rounded-full bg-muted" />
+                </div>
+              ))}
             </div>
-          ) : filteredData.length > 50 ? (
-            <div className="overflow-x-auto">
-              <VirtualizedTable
-                items={sortedData}
-                columns={sortedColumns}
-                rowHeight={48}
-                height={VIRTUALIZED_TABLE_HEIGHT}
-                overscan={5}
-                stickyHeader
-                getRowKey={(item) => item.symbol}
-              />
+          ) : sortedData.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+              <Search className="h-10 w-10 text-muted-foreground/40 mb-2" aria-hidden="true" />
+              <p className="text-sm font-medium text-foreground">No stocks match your filters</p>
+              <p className="text-xs text-muted-foreground mt-1">Try loosening your criteria or clearing filters.</p>
+              {hasActiveFilters && (
+                <Button variant="outline" size="sm" className="mt-3" onClick={handleClearFilters}>
+                  Clear filters
+                </Button>
+              )}
             </div>
           ) : (
-            <ResearchTableRegion label="Screener results, scroll for more columns">
-              <Table className="table-base" aria-label="Screener results">
-                <TableHeader>
-                  <TableRow>
-                    {columns.map(column => {
-                      const key = column.key as keyof StockData;
-                      return <ResearchSortHeader key={key} numeric={column.align === 'right'}
-                        direction={sorting.key === key ? sorting.direction : undefined}
-                        onSort={() => sorting.select(key, column.align === 'right' ? 'desc' : 'asc')}>{column.header}</ResearchSortHeader>;
-                    })}
-                  </TableRow>
-                </TableHeader>
-                <tbody>
-                  {sortedData.map((stock) => (
-                    <TableRow key={stock.symbol} hover>
-                      <TableCell className="font-semibold text-foreground px-lg py-md">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(stock.symbol))}`)}
-                            className="hover:text-primary transition-colors text-left"
+            <>
+              {/* Desktop table — single consistent view, sticky header, zero horizontal scroll */}
+              <div className="hidden md:block max-h-[580px] overflow-y-auto">
+                <table className="w-full text-sm border-collapse" aria-label="Screener results">
+                  <TableHeader className="sticky top-0 z-10 bg-card border-b border-border shadow-[0_1px_0_0_var(--color-border)]">
+                    <TableRow>
+                      {TABLE_COLUMNS.map((col) =>
+                        col.sortable ? (
+                          <ResearchSortHeader
+                            key={col.key}
+                            numeric={col.align === 'right'}
+                            direction={sorting.key === col.key ? sorting.direction : undefined}
+                            onSort={() => sorting.select(col.key as keyof StockData, col.align === 'right' ? 'desc' : 'asc')}
                           >
-                            {formatStockSymbol(stock.symbol)}
-                          </button>
-                          {stock.videoWatch && <Badge variant="default" size="sm">Video</Badge>}
-                        </div>
-                      </TableCell>
-                      <TableCell className="font-mono text-foreground text-right px-lg py-md">{formatQuotePrice(stock.ltp)}</TableCell>
-                      <TableCell className={cn('font-mono font-semibold text-right px-lg py-md', stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
-                        {formatQuoteChange(stock.changePercent)}
-                      </TableCell>
-                      <TableCell className="font-mono text-muted-foreground text-right px-lg py-md">{formatResearchVolume(stock.volume)}</TableCell>
-                      <TableCell className="px-lg py-md text-center">
-                        <Badge variant={getSignalVariant(stock.signal)} size="sm" dot>
-                          {stock.signal}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-sm text-muted-foreground px-lg py-md">{stock.sector}</TableCell>
-                      <TableCell className="px-lg py-md">
-                        {stock.indicators.length > 0 ? (
-                          <div className="flex flex-wrap gap-1">
-                            {stock.indicators.slice(0, 2).map(tag => (
-                              <span key={tag} className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                                {eligibleLabels[tag] ?? tag}
-                              </span>
-                            ))}
-                          </div>
-                        ) : <span className="text-xs text-muted-foreground">—</span>}
-                      </TableCell>
-                      <TableCell className="px-lg py-md text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => navigate(`/chart?symbol=${encodeURIComponent(formatStockSymbol(stock.symbol))}`)}
-                        >
-                          <TrendingUp className="h-3.5 w-3.5" />
-                        </Button>
-                      </TableCell>
+                            {col.header}
+                          </ResearchSortHeader>
+                        ) : (
+                          <th
+                            key={col.key}
+                            scope="col"
+                            className={cn(
+                              'px-3 py-2.5 text-xs font-medium text-muted-foreground whitespace-nowrap',
+                              col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
+                            )}
+                          >
+                            {col.header}
+                          </th>
+                        )
+                      )}
                     </TableRow>
-                  ))}
-                </tbody>
-              </Table>
-            </ResearchTableRegion>
+                  </TableHeader>
+                  <tbody className="divide-y divide-border/50">
+                    {sortedData.map((stock) => (
+                      <TableRow key={stock.symbol} hover className="transition-colors">
+                        <TableCell className="px-3 py-2.5 align-middle min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openChart(stock.symbol)}
+                              className="font-semibold font-mono text-foreground hover:text-primary transition-colors text-left"
+                            >
+                              {formatStockSymbol(stock.symbol)}
+                            </button>
+                            {stock.videoWatch && <Badge variant="default" size="sm">Video</Badge>}
+                          </div>
+                          <p className="text-xs text-muted-foreground truncate max-w-[180px]">{stock.sector}</p>
+                        </TableCell>
+                        <TableCell className="px-3 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap text-foreground">
+                          {formatQuotePrice(stock.ltp)}
+                        </TableCell>
+                        <TableCell
+                          className={cn(
+                            'px-3 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap font-semibold',
+                            stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish'
+                          )}
+                        >
+                          {formatQuoteChange(stock.changePercent)}
+                        </TableCell>
+                        <TableCell className="px-3 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap text-muted-foreground">
+                          {formatResearchVolume(stock.volume)}
+                        </TableCell>
+                        <TableCell className="px-3 py-2.5 align-middle text-center whitespace-nowrap">
+                          <Badge variant={getSignalVariant(stock.signal)} size="sm" dot>
+                            {stock.signal}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="px-3 py-2.5 align-middle">
+                          {stock.indicators.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {stock.indicators.slice(0, 2).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary whitespace-nowrap"
+                                >
+                                  {eligibleLabels[tag] ?? tag}
+                                </span>
+                              ))}
+                              {stock.indicators.length > 2 && (
+                                <span className="text-[10px] text-muted-foreground">+{stock.indicators.length - 2}</span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="px-3 py-2.5 align-middle text-right whitespace-nowrap">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            aria-label={`Open ${formatStockSymbol(stock.symbol)} chart`}
+                            title="Open chart"
+                            onClick={() => openChart(stock.symbol)}
+                          >
+                            <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile card list — zero horizontal scroll */}
+              <ul className="md:hidden divide-y divide-border/50" aria-label="Screener results">
+                {sortedData.map((stock) => (
+                  <li key={stock.symbol}>
+                    <button
+                      type="button"
+                      onClick={() => openChart(stock.symbol)}
+                      className="w-full text-left px-3.5 py-3 hover:bg-muted/20 transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold font-mono text-sm text-foreground">
+                              {formatStockSymbol(stock.symbol)}
+                            </span>
+                            <Badge variant={getSignalVariant(stock.signal)} size="sm" dot>
+                              {stock.signal}
+                            </Badge>
+                            {stock.videoWatch && <Badge variant="default" size="sm">Video</Badge>}
+                          </div>
+                          <p className="text-xs text-muted-foreground truncate mt-0.5">
+                            {stock.sector} · Vol {formatResearchVolume(stock.volume)}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 font-mono tabular-nums">
+                          <div className="text-sm font-semibold text-foreground">{formatQuotePrice(stock.ltp)}</div>
+                          <div className={cn('text-xs font-semibold', stock.changePercent >= 0 ? 'text-bullish' : 'text-bearish')}>
+                            {formatQuoteChange(stock.changePercent)}
+                          </div>
+                        </div>
+                      </div>
+                      {stock.indicators.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {stock.indicators.slice(0, 3).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+                            >
+                              {eligibleLabels[tag] ?? tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </CardBody>
       </Card>

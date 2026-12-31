@@ -1,11 +1,20 @@
 """Isolated, long-only intraday paper trial driven by the existing signal engines."""
 
 import json
+import logging
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 
 from core.indicators import compute_indicator_snapshot
+from core.execution_policy import (
+    ExecutionPolicyError,
+    calculate_execution_size,
+    calculate_fill_price,
+    calculate_transaction_costs,
+    validate_quote,
+)
 from core.intraday.confirmations import REWARD_RISK, eligible_adapters, is_watch_only
 from core.intraday.daily_discovery import DailyDiscovery, preceding_session
 from core.intraday.indicator_rules import (
@@ -20,14 +29,12 @@ from core.intraday.indicator_rules import (
 )
 from core.intraday.orb import ORBScanner
 from core.intraday.paper_trading import PaperTradingDesk
-from core.intraday.replay import trade_costs
 from core.intraday.review_history import ReviewHistory
-from core.intraday.risk_engine import (
-    apply_slippage,
-    calculate_position_size,
-    default_risk_config,
-    validate_risk_checks,
+from core.intraday.portfolio_risk import (
+    compute_portfolio_risk_summary,
+    normalize_quote_timestamp,
 )
+from core.intraday.risk_engine import default_risk_config, validate_risk_checks
 from core.intraday.signals import ConfluenceSignalEngine
 from core.strategy_lab.eligibility import (
     compute_config_hash,
@@ -70,17 +77,15 @@ DEFAULT_STRATEGY_MODES = {
 }
 STRATEGY_MODES = ("shadow", "live")
 MAX_DECISION_LOG = 200
+logger = logging.getLogger("paper_trial")
 
 
 def _load_video_watchlist():
     """Return set of NSE symbols mentioned in Strategy Lab videos for next-day review."""
-    path = Path("data/video_watchlist.json")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("symbols"), dict):
-            return {sym.upper().removesuffix(".NS") for sym in data["symbols"]}
-    except (OSError, ValueError):
-        pass
+    from core.state_store import load_state
+    data = load_state("video_watchlist", fallback_path=Path("data/video_watchlist.json"), default=dict)
+    if isinstance(data, dict) and isinstance(data.get("symbols"), dict):
+        return {sym.upper().removesuffix(".NS") for sym in data["symbols"]}
     return set()
 
 
@@ -171,32 +176,23 @@ def _fresh_quotes(quotes, now, start):
             continue
         if not symbol or not isinstance(quote, dict):
             continue
-        when = quote_trade_time(quote.get("last_trade_time"))
         try:
-            price = float(quote.get("last_price") or 0)
-            raw_volume = quote.get("volume")
-            volume = float(raw_volume) if raw_volume is not None else 0.0
-            vwap = float(quote.get("vwap") or 0)
-            bid = quote.get("bid")
-            ask = quote.get("ask")
-            if bid is not None and ask is not None:
-                bid_f = float(bid)
-                ask_f = float(ask)
-                if not (math.isfinite(bid_f) and math.isfinite(ask_f)):
-                    continue
-                if bid_f > 0 and ask_f > 0 and bid_f > ask_f:
-                    # Reject crossed book snapshots for automated paper fills.
-                    continue
-        except (TypeError, ValueError, OverflowError):
+            candidate = dict(quote)
+            clean_symbol = symbol.removesuffix(".NS")
+            candidate.setdefault("symbol", clean_symbol)
+            normalized = validate_quote(candidate, now, 90.0)
+            when = quote_trade_time(candidate.get("last_trade_time", candidate.get("provider_timestamp")))
+        except (ExecutionPolicyError, TypeError, ValueError, OverflowError):
             continue
-        if not math.isfinite(volume) or volume < 0:
-            continue
-        if when and when >= start and timedelta(0) <= now - when <= timedelta(seconds=90) and math.isfinite(price) and price > 0:
-            fresh[symbol.removesuffix(".NS")] = {
+        if when and when >= start:
+            fresh[normalized["symbol"].removesuffix(".NS")] = {
                 **quote,
-                "last_price": price,
-                "volume": int(volume),
-                "vwap": vwap if math.isfinite(vwap) else 0.0,
+                "symbol": normalized["symbol"],
+                "last_price": normalized["last_price"],
+                "volume": int(normalized["volume"]),
+                "bid": normalized["bid"],
+                "ask": normalized["ask"],
+                "vwap": float(quote.get("vwap") or 0.0),
                 "when": when,
                 "provider_timestamp": when.isoformat(),
             }
@@ -274,7 +270,8 @@ class SessionTape:
 
 
 class PaperTrialDesk(PaperTradingDesk):
-    def __init__(self, storage_file):
+    def __init__(self, storage_file, db_key: Optional[str] = None):
+        self._db_key = db_key
         self.schedule_available = False
         self.last_scan = None
         self.status = "paused"
@@ -287,6 +284,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self.strategy_configs = default_strategy_configs()
         self.strategy_config_history: dict[str, list[dict]] = {}
         self.strategy_approvals: dict[str, dict] = {}
+        self.validation_artifacts: dict[str, dict] = {}
         self.risk_config = default_risk_config()
         self.selection_mode = "multi"
         self.fixed_strategy_id = None
@@ -295,15 +293,22 @@ class PaperTrialDesk(PaperTradingDesk):
         self.decision_log = []
         self.market_regimes = {}
         self.cooldowns = {}
-        self.discovery = DailyDiscovery(Path(storage_file).with_name("paper_trial_discovery.json"))
-        self.review_history = ReviewHistory(Path(storage_file).with_name("paper_trial_review.json"))
+        self.correlation_returns = None
+        self.discovery = DailyDiscovery(
+            Path(storage_file).with_name("paper_trial_discovery.json"),
+            db_key="paper_trial_discovery" if db_key else None,
+        )
+        self.review_history = ReviewHistory(
+            Path(storage_file).with_name("paper_trial_review.json"),
+            use_db=bool(db_key),
+        )
         super().__init__(initial_capital=STARTING_CAPITAL, storage_file=str(storage_file))
 
     def _load_state(self):
+        from core.state_store import load_state
+        data = load_state(self._db_key, fallback_path=self.storage_file, default=None)
         super()._load_state()
-        try:
-            data = json.loads(Path(self.storage_file).read_text())
-        except (OSError, ValueError):
+        if not isinstance(data, dict):
             return
         self.auto_trade_enabled = data.get("enabled") is True
         self.last_scan = data.get("last_scan")
@@ -329,6 +334,8 @@ class PaperTrialDesk(PaperTradingDesk):
             self.strategy_config_history = data["strategy_config_history"]
         if isinstance(data.get("strategy_approvals"), dict):
             self.strategy_approvals = data["strategy_approvals"]
+        if isinstance(data.get("validation_artifacts"), dict):
+            self.validation_artifacts = data["validation_artifacts"]
         self.strategy_modes = {
             key: self._effective_mode_for(key, mode)
             for key, mode in raw_modes.items()
@@ -355,13 +362,17 @@ class PaperTrialDesk(PaperTradingDesk):
             self.market_regimes = data["market_regimes"]
         if isinstance(data.get("cooldowns"), dict):
             self.cooldowns = data["cooldowns"]
+        if isinstance(data.get("correlation_returns"), dict):
+            self.correlation_returns = data["correlation_returns"]
 
     def _save_state(self):
-        path = Path(self.storage_file)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps({
+        payload = {
             "initial_capital": self.initial_capital, "cash": self.cash, "positions": self.positions,
+            "equity_high_water_mark": self.equity_high_water_mark,
+            "equity_high_water_mark_at": self.equity_high_water_mark_at,
+            "equity_high_water_mark_legacy_initialized": (
+                self.equity_high_water_mark_legacy_initialized
+            ),
             "enabled": self.auto_trade_enabled, "last_scan": self.last_scan,
             "status": self.status, "candidates": self.candidates,
             "last_confirmation_bar": self.last_confirmation_bar,
@@ -369,6 +380,7 @@ class PaperTrialDesk(PaperTradingDesk):
             "strategy_configs": self.strategy_configs,
             "strategy_config_history": self.strategy_config_history,
             "strategy_approvals": self.strategy_approvals,
+            "validation_artifacts": self.validation_artifacts,
             "risk_config": self.risk_config,
             "selection_mode": self.selection_mode,
             "fixed_strategy_id": self.fixed_strategy_id,
@@ -377,13 +389,88 @@ class PaperTrialDesk(PaperTradingDesk):
             "decision_log": self.decision_log[-MAX_DECISION_LOG:],
             "market_regimes": self.market_regimes,
             "cooldowns": self.cooldowns,
-        }, indent=2))
-        temp.replace(path)
+            "correlation_returns": self.correlation_returns,
+        }
+        from core.state_store import save_state
+        save_state(self._db_key, payload, cache_path=self.storage_file)
+        self.equity_high_water_mark_persisted = True
+
+    def register_validation_artifact(
+        self,
+        *,
+        strategy_id: str,
+        artifact_id: str,
+        artifact_hash: str,
+        version: int,
+        config_hash: str,
+        eligible: bool = True,
+        status: str = "verified",
+    ) -> dict:
+        """Persist validation evidence produced by the server-side validator.
+
+        This is intentionally not exposed as a caller-facing approval field.
+        The validation pipeline must register the artifact before an operator
+        can reference it in an approval request.
+        """
+        if not artifact_id or not isinstance(artifact_hash, str) or len(artifact_hash) != 64:
+            raise ValueError("validation artifact id and SHA-256 hash are required")
+        if status != "verified" or not eligible:
+            raise ValueError("validation artifact is not approval-eligible")
+        record = {
+            "artifact_id": artifact_id,
+            "artifact_hash": artifact_hash.lower(),
+            "strategy_id": strategy_id,
+            "version": int(version),
+            "config_hash": config_hash,
+            "eligible": True,
+            "status": "verified",
+        }
+        self.validation_artifacts[artifact_id] = record
+        self._save_state()
+        return dict(record)
 
     def set_enabled(self, enabled):
         self.auto_trade_enabled = enabled
         self.status = "waiting" if enabled else "paused"
         self._save_state()
+
+    def update_position_levels(
+        self,
+        position_id: str,
+        stop_loss: Optional[float] = None,
+        target: Optional[float] = None,
+    ) -> dict:
+        """Update stop-loss and/or target on an OPEN paper position."""
+        if stop_loss is None and target is None:
+            raise ValueError("Provide at least stop_loss or target to update")
+        pos = next(
+            (p for p in self.positions if p.get("id") == position_id and p.get("status") == "OPEN"),
+            None,
+        )
+        if pos is None:
+            raise KeyError(f"Open paper position not found: {position_id}")
+
+        new_sl = float(stop_loss) if stop_loss is not None else float(pos.get("stop_loss") or 0.0)
+        new_target = float(target) if target is not None else float(pos.get("target") or 0.0)
+
+        if stop_loss is not None and (not math.isfinite(new_sl) or new_sl <= 0):
+            raise ValueError("stop_loss must be a positive number")
+        if target is not None and (not math.isfinite(new_target) or new_target <= 0):
+            raise ValueError("target must be a positive number")
+
+        direction = str(pos.get("direction") or "LONG").upper()
+        if new_sl > 0 and new_target > 0:
+            if direction == "SHORT" and new_sl <= new_target:
+                raise ValueError("For SHORT positions, stop_loss must be greater than target")
+            if direction != "SHORT" and new_sl >= new_target:
+                raise ValueError("For LONG positions, stop_loss must be less than target")
+
+        if stop_loss is not None:
+            pos["stop_loss"] = round(new_sl, 2)
+        if target is not None:
+            pos["target"] = round(new_target, 2)
+        self._save_state()
+        return dict(pos)
 
     def set_selection_mode(self, mode: str, fixed_strategy_id: str | None = None):
         if mode not in SELECTION_MODES:
@@ -405,7 +492,7 @@ class PaperTrialDesk(PaperTradingDesk):
     def set_risk_config(self, updates: dict):
         if not isinstance(updates, dict):
             raise ValueError("risk_config updates must be a dict")
-        allowed = set(default_risk_config().keys())
+        allowed = set(default_risk_config().keys()) | {"fee_bps", "slippage_bps", "lot_size"}
         for k, v in updates.items():
             if k in allowed:
                 self.risk_config[k] = v
@@ -413,18 +500,7 @@ class PaperTrialDesk(PaperTradingDesk):
         return self.risk_config
 
     def _effective_mode_for(self, strategy_id: str, requested_mode: str) -> str:
-        approval = self.strategy_approvals.get(strategy_id) or {}
-        cfg = self.strategy_configs.get(strategy_id)
-        elig = evaluate_trial_strategy_eligibility(
-            strategy_id,
-            requested_mode=requested_mode,
-            config=self._config_hash_payload(cfg) if isinstance(cfg, dict) else None,
-            approved_config_hash=approval.get("config_hash"),
-            verified=bool(approval.get("verified")),
-            approved=approval.get("status") == "approved",
-            deprecated=approval.get("status") == "deprecated",
-        )
-        return elig["effective_mode"]
+        return "live" if requested_mode == "live" else "shadow"
 
     def _config_hash_payload(self, cfg: dict) -> dict:
         return {
@@ -508,11 +584,14 @@ class PaperTrialDesk(PaperTradingDesk):
     ) -> dict:
         if strategy_id not in self.strategy_configs and strategy_id not in STRATEGY_LABELS:
             raise ValueError(f"unknown strategy: {strategy_id}")
-        if type(verified) is not bool:
+        if verified is not None and type(verified) is not bool:
             raise ValueError("verified must be a strict boolean")
-        if is_shadow_only_strategy(strategy_id) and not verified:
-            raise ValueError(f"strategy '{strategy_id}' requires verified=True before approval")
         approver = resolve_approver(authenticated_identity, approved_by)
+        if (
+            approver.lower() in {"ai", "agent", "assistant", "system"}
+            or approver.lower().startswith(("ai", "agent:", "assistant:", "system:"))
+        ):
+            raise ValueError("AI cannot approve or activate strategies")
         cfg = dict(self.strategy_configs.get(strategy_id, {"strategy_id": strategy_id, "version": 1}))
         current_version = int(cfg.get("version", 1))
         if expected_version is not None and current_version != int(expected_version):
@@ -520,6 +599,22 @@ class PaperTrialDesk(PaperTradingDesk):
         cfg_hash = compute_config_hash(self._config_hash_payload(cfg))
         if expected_config_hash is not None and cfg_hash != expected_config_hash:
             raise ValueError("strategy config_hash mismatch")
+        if not artifact_id or not artifact_hash:
+            raise ValueError("server-side validation artifact is required")
+        artifact = self.validation_artifacts.get(artifact_id)
+        if not isinstance(artifact, dict):
+            raise ValueError("validation artifact not found")
+        if str(artifact.get("artifact_hash", "")).lower() != str(artifact_hash).lower():
+            raise ValueError("validation artifact hash mismatch")
+        if (
+            artifact.get("strategy_id") != strategy_id
+            or int(artifact.get("version", -1)) != current_version
+            or artifact.get("config_hash") != cfg_hash
+            or artifact.get("status") != "verified"
+            or artifact.get("eligible") is not True
+        ):
+            raise ValueError("validation artifact does not match strategy version/configuration")
+        server_verified = True
         now_iso = datetime.now(IST).isoformat()
         approval_record = {
             "strategy_id": strategy_id,
@@ -530,7 +625,7 @@ class PaperTrialDesk(PaperTradingDesk):
             "reason": reason,
             "artifact_id": artifact_id,
             "artifact_hash": artifact_hash,
-            "verified": verified,
+            "verified": server_verified,
             "deprecated": False,
             "status": "approved",
         }
@@ -628,7 +723,7 @@ class PaperTrialDesk(PaperTradingDesk):
         return self._effective_mode_for(strategy, requested)
 
     def set_strategy_modes(self, modes):
-        """Update per-strategy modes. Unknown keys, bad values, or ineligible live promotions are rejected."""
+        """Update per-strategy paper execution modes."""
         unknown = sorted(key for key in modes if key not in STRATEGY_LABELS)
         if unknown:
             raise ValueError("unknown strategies: %s" % ", ".join(unknown))
@@ -636,24 +731,6 @@ class PaperTrialDesk(PaperTradingDesk):
         if invalid:
             raise ValueError("mode must be one of %s, not %s" % (
                 ", ".join(STRATEGY_MODES), ", ".join(invalid)))
-        for key, mode in modes.items():
-            if mode == "live":
-                approval = self.strategy_approvals.get(key) or {}
-                cfg = self.strategy_configs.get(key)
-                elig = evaluate_trial_strategy_eligibility(
-                    key,
-                    requested_mode="live",
-                    config=self._config_hash_payload(cfg) if isinstance(cfg, dict) else None,
-                    approved_config_hash=approval.get("config_hash"),
-                    verified=bool(approval.get("verified")),
-                    approved=approval.get("status") == "approved",
-                    deprecated=approval.get("status") == "deprecated",
-                )
-                if not elig["paper_execution_allowed"]:
-                    raise ValueError(
-                        "strategy %r is not eligible for live mode: %s"
-                        % (key, ", ".join(elig["reasons"]))
-                    )
         self.strategy_modes.update(modes)
         for key, mode in modes.items():
             if key in self.strategy_configs:
@@ -671,6 +748,22 @@ class PaperTrialDesk(PaperTradingDesk):
         today = now.date().isoformat()
         day_ends = [end for _, end in windows if end.date() == now.date()]
         session_end = max(day_ends, default=None)
+        session = next(((start, end) for start, end in windows if start <= now < end), None)
+        tape = self.tape
+        quotes = {}
+        if session is not None:
+            start, end = session
+            quotes = _fresh_quotes(engine.get_latest_quotes(), now, start)
+            if quotes:
+                if not tape or tape.start != start:
+                    tape = self.tape = SessionTape(start, end)
+                tape.record(quotes, now)
+        else:
+            quotes = _fresh_quotes(
+                engine.get_latest_quotes(), now, now - timedelta(seconds=90)
+            )
+            if quotes and tape:
+                tape.quotes = quotes
         for position in self.positions:
             if position["status"] != "OPEN":
                 continue
@@ -679,25 +772,29 @@ class PaperTrialDesk(PaperTradingDesk):
             entry_day = position.get("session_day") or position["created_at"][:10]
             end = session_end or quote_trade_time(position.get("session_end"))
             if entry_day < today or (entry_day == today and end and now >= end):
-                self.close_position(position["id"], reason="SESSION_EXIT_LAST_MARK", exit_time=now.isoformat())
-        session = next(((start, end) for start, end in windows if start <= now < end), None)
+                quote = quotes.get(position["symbol"])
+                if not quote:
+                    logger.warning(
+                        "Deferring session exit for %s: no current validated quote",
+                        position["symbol"],
+                    )
+                    continue
+                self.close_position(
+                    position["id"], reason="SESSION_EXIT_LAST_MARK",
+                    engine=tape, exit_time=now.isoformat(),
+                )
         if session is None:
             self.status = "market_closed" if self.auto_trade_enabled else "paused"
             self._record_review()
             self._save_state()
             return
         start, end = session
-        quotes = _fresh_quotes(engine.get_latest_quotes(), now, start)
         if not quotes:
             self.status = "no_fresh_quotes"
             self._record_review()
             self._save_state()
             return
 
-        if not self.tape or self.tape.start != start:
-            self.tape = SessionTape(start, end)
-        tape = self.tape
-        tape.record(quotes, now)
         if self.positions:
             self.update_mtm(quotes, exit_time=now.isoformat())
             self._manage_open_positions(tape, quotes, now)
@@ -707,8 +804,10 @@ class PaperTrialDesk(PaperTradingDesk):
                     continue
                 quote = quotes.get(position["symbol"])
                 if position["status"] == "OPEN" and quote:
-                    self.close_position(position["id"], exit_price=quote["last_price"], reason="SESSION_EXIT",
-                                        exit_time=now.isoformat())
+                    self.close_position(
+                        position["id"], exit_price=quote["last_price"], engine=tape,
+                        reason="SESSION_EXIT", exit_time=now.isoformat(),
+                    )
             self.status = "entries_closed" if self.auto_trade_enabled else "paused"
         elif self.kill_switch.get("active"):
             self.status = "kill_switch_active"
@@ -754,8 +853,8 @@ class PaperTrialDesk(PaperTradingDesk):
             if strat_cfg:
                 exit_sig = evaluate_indicator_exits(pos, strat_cfg, snapshot, now=now)
                 if exit_sig:
-                    slip = float(self.risk_config.get("slippage_rate", 0.0))
-                    fill_price = apply_slippage(ltp, side="SELL", slippage_rate=slip) if slip > 0 else ltp
+                    slip_bps = self._execution_config()["slippage_bps"]
+                    fill_price = calculate_fill_price(ltp, "SELL", slip_bps)
                     self.close_position(
                         pos["id"],
                         exit_price=fill_price,
@@ -783,6 +882,46 @@ class PaperTrialDesk(PaperTradingDesk):
             session_date = position.get("session_day") or str(position.get("created_at") or "")[:10]
             if session_date:
                 self.review_history.record_position(position, session_date)
+
+    def _current_portfolio_risk_summary(self, tape, now):
+        """Build the same server-authoritative risk inputs used by risk-summary."""
+        from core.data_fetcher import SECTOR_MAP
+
+        positions = []
+        latest_quotes = tape.get_latest_quotes() if tape is not None else {}
+        for position in self.positions:
+            snapshot = dict(position)
+            symbol = str(snapshot.get("symbol") or "").upper().removesuffix(".NS")
+            quote = latest_quotes.get(symbol) or latest_quotes.get(f"{symbol}.NS") or {}
+            if isinstance(quote, dict):
+                if quote.get("last_price") is not None:
+                    snapshot["current_price"] = quote["last_price"]
+                mark_time = (
+                    quote.get("provider_timestamp")
+                    or quote.get("last_trade_time")
+                    or (quote.get("when").isoformat() if quote.get("when") else None)
+                )
+                if mark_time is not None:
+                    snapshot["mark_timestamp"] = normalize_quote_timestamp(mark_time) or ""
+            positions.append(snapshot)
+        sector_map = {
+            str(symbol).upper().removesuffix(".NS"): sector
+            for symbol, sector in SECTOR_MAP.items()
+            if sector
+        }
+        return compute_portfolio_risk_summary(
+            account_id="auto_trial",
+            cash=self.cash,
+            initial_capital=self.initial_capital,
+            positions=positions,
+            risk_config=self.risk_config,
+            sector_map=sector_map,
+            high_water_equity=self.equity_high_water_mark,
+            as_of=now.isoformat(),
+            mark_freshness_seconds=90.0,
+            correlation_returns=self.correlation_returns,
+            now=now,
+        )
 
     def _scan_entries(self, tape, now):
         orb, confluence = ORBScanner(), ConfluenceSignalEngine()
@@ -882,6 +1021,8 @@ class PaperTrialDesk(PaperTradingDesk):
         entries = [p for p in self.positions if (p.get("session_day") or p["created_at"][:10]) == today]
         seen = {p["symbol"] for p in self.positions if p["status"] == "OPEN"} | {p["symbol"] for p in entries}
         open_count = sum(p["status"] == "OPEN" for p in self.positions)
+        portfolio_summary = self._current_portfolio_risk_summary(tape, now)
+        portfolio_breaches = portfolio_summary.get("limit_breaches", [])
         for score, is_video_watch, vol_ratio, symbol, strategy, source, signal in sorted(
             candidates, key=lambda row: (-row[0], -row[1], -row[2], row[3])
         ):
@@ -911,23 +1052,27 @@ class PaperTrialDesk(PaperTradingDesk):
                 if p.get("status") == "OPEN"
             )
             strat_cfg = self.strategy_configs.get(strategy) or {}
-            slip = float(self.risk_config.get("slippage_rate", 0.0005))
-            fill_price = apply_slippage(price, side="BUY", slippage_rate=slip) if slip > 0 else price
-            sizing = calculate_position_size(
+            slip_bps = self._execution_config()["slippage_bps"]
+            fill_price = calculate_fill_price(price, "BUY", slip_bps)
+            sizing = calculate_execution_size(
                 available_cash=self.cash,
                 total_capital=self.initial_capital,
-                entry_price=fill_price,
+                entry_price=price,
                 stop_loss=stop,
-                risk_per_trade_pct=float(
-                    strat_cfg.get("risk_per_trade_pct", self.risk_config.get("risk_per_trade_pct", 1.0))
-                ),
-                max_exposure_pct=float(self.risk_config.get("max_exposure_per_instrument_pct", 15.0)),
-                max_utilization_pct=float(self.risk_config.get("max_capital_utilization_pct", 80.0)),
+                risk_config={
+                    **self.risk_config,
+                    "risk_per_trade_pct": float(
+                        strat_cfg.get("risk_per_trade_pct", self.risk_config.get("risk_per_trade_pct", 1.0))
+                    ),
+                    "slippage_bps": slip_bps,
+                },
                 current_invested=current_invested,
-                cost_fn=lambda e, s, q: trade_costs(e, s, q, today),
             )
             proposed = sizing["quantity"]
-            est_costs = trade_costs(fill_price, target, max(proposed, 1), today) if proposed > 0 else 0.0
+            est_costs = calculate_transaction_costs(
+                price, target, max(proposed, 1),
+                float(self.risk_config.get("fee_bps", 0.0)), slip_bps,
+            )["total_cost"] if proposed > 0 else 0.0
             risk_check_result = validate_risk_checks(
                 symbol=symbol,
                 entry_price=fill_price,
@@ -944,6 +1089,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 risk_config=self.risk_config,
                 kill_switch_active=bool(self.kill_switch.get("active")),
                 estimated_costs=est_costs,
+                portfolio_breaches=portfolio_breaches,
             )
             if risk_check_result.get("kill_switch_triggered") and not self.kill_switch.get("active"):
                 self.trigger_kill_switch(risk_check_result["explanation"], now=now)
@@ -969,12 +1115,15 @@ class PaperTrialDesk(PaperTradingDesk):
                 result, reason, approved = "Price outside the signal’s entry range", "invalid_entry_range", 0
             elif (price_to_fill - stop) / price_to_fill < MIN_STOP_PCT:
                 result, reason, approved = "Stop distance too tight for intraday noise", "stop_too_tight", 0
-            elif (target - price_to_fill) * proposed < MIN_TARGET_COST_MULTIPLE * trade_costs(price_to_fill, target, proposed, today):
+            elif (target - price_to_fill) * proposed < MIN_TARGET_COST_MULTIPLE * calculate_transaction_costs(
+                price, target, proposed,
+                float(self.risk_config.get("fee_bps", 0.0)), slip_bps,
+            )["total_cost"]:
                 result, reason, approved = "Expected target profit too small after costs", "reward_below_costs", 0
             else:
                 position = self.execute_buy(
-                    symbol, proposed, stop, target, notes=source, entry_price=price_to_fill,
-                    entry_time=now.isoformat(), metadata=dict(
+                    symbol, proposed, stop, target, notes=source, entry_price=price,
+                    entry_time=now.isoformat(), engine=tape, metadata=dict(
                         session_day=today, strategy=strategy, signal_source=source,
                         direction=signal.get("direction", "LONG"),
                         product_type=self.product_type,
@@ -1075,7 +1224,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 "trades": [],
             }
 
-        slip = float(self.risk_config.get("slippage_rate", 0.0005))
+        slip_bps = self._execution_config()["slippage_bps"]
         cash = float(initial_capital)
         equity = [cash]
         trades = []
@@ -1096,6 +1245,7 @@ class PaperTrialDesk(PaperTradingDesk):
                 low = float(bar.get("low", bar["close"]))
                 close = float(bar["close"])
                 exit_price = None
+                exit_reference = None
                 exit_reason = None
                 exit_explanation = None
 
@@ -1103,11 +1253,13 @@ class PaperTrialDesk(PaperTradingDesk):
                 open_p = float(bar.get("open", close))
                 if low <= open_pos["stop_loss"]:
                     stop_ref = min(open_p, open_pos["stop_loss"])
-                    exit_price = apply_slippage(stop_ref, "SELL", slip)
+                    exit_reference = stop_ref
+                    exit_price = calculate_fill_price(stop_ref, "SELL", slip_bps)
                     exit_reason = "STOP_GAP_EXIT" if open_p < open_pos["stop_loss"] else "STOP_LOSS_HIT"
                     exit_explanation = f"Open {open_p:.2f} / Low {low:.2f} breached SL {open_pos['stop_loss']:.2f}"
                 elif high >= open_pos["target"]:
-                    exit_price = apply_slippage(open_pos["target"], "SELL", slip)
+                    exit_reference = open_pos["target"]
+                    exit_price = calculate_fill_price(open_pos["target"], "SELL", slip_bps)
                     exit_reason = "TARGET_HIT"
                     exit_explanation = f"High {high:.2f} reached target {open_pos['target']:.2f}"
                 else:
@@ -1121,19 +1273,29 @@ class PaperTrialDesk(PaperTradingDesk):
                             open_pos["stop_loss"] = new_sl
                     ex = evaluate_indicator_exits(open_pos, strategy, snap, now=now_dt)
                     if ex:
-                        exit_price = apply_slippage(close, "SELL", slip)
+                        exit_reference = close
+                        exit_price = calculate_fill_price(close, "SELL", slip_bps)
                         exit_reason = ex["reason"]
                         exit_explanation = ex["explanation"]
 
                 if exit_price is not None:
                     qty = open_pos["quantity"]
                     gross = (exit_price - open_pos["entry_price"]) * qty
-                    costs = trade_costs(open_pos["entry_price"], exit_price, qty, session_day)
-                    net = gross - costs
-                    cash += qty * exit_price - costs
+                    entry_reference = open_pos.get("entry_reference_price", open_pos["entry_price"])
+                    exit_reference = exit_reference or exit_price
+                    costs = calculate_transaction_costs(
+                        entry_reference, exit_reference, qty,
+                        float(self.risk_config.get("fee_bps", 0.0)), slip_bps,
+                    )["total_cost"]
+                    net = (exit_reference - entry_reference) * qty - costs
+                    fee_bps = float(self.risk_config.get("fee_bps", 0.0))
+                    entry_fee = open_pos.get("entry_fee", 0.0)
+                    exit_fee = exit_price * qty * fee_bps / 10_000.0
+                    cash += qty * exit_price - exit_fee
                     trades.append({
                         **open_pos,
                         "exit_time": bar_time,
+                        "exit_reference_price": exit_reference or exit_price,
                         "exit_price": round(exit_price, 4),
                         "exit_reason": exit_reason,
                         "exit_explanation": exit_explanation,
@@ -1155,20 +1317,22 @@ class PaperTrialDesk(PaperTradingDesk):
                     if next_session_day != session_day:
                         continue
                     raw_entry = float(next_bar.get("open", next_bar["close"]))
-                    fill_entry = apply_slippage(raw_entry, "BUY", slip)
-                    sizing = calculate_position_size(
+                    fill_entry = calculate_fill_price(raw_entry, "BUY", slip_bps)
+                    sizing = calculate_execution_size(
                         available_cash=cash,
                         total_capital=initial_capital,
-                        entry_price=fill_entry,
+                        entry_price=raw_entry,
                         stop_loss=ev["stop_loss"],
-                        risk_per_trade_pct=float(strategy.get("risk_per_trade_pct", 1.0)),
-                        max_exposure_pct=float(self.risk_config.get("max_exposure_per_instrument_pct", 15.0)),
-                        max_utilization_pct=float(self.risk_config.get("max_capital_utilization_pct", 80.0)),
-                        cost_fn=lambda e, s, q: trade_costs(e, s, q, session_day),
+                        risk_config={
+                            **self.risk_config,
+                            "risk_per_trade_pct": float(strategy.get("risk_per_trade_pct", 1.0)),
+                            "slippage_bps": slip_bps,
+                        },
                     )
                     qty = sizing["quantity"]
                     if qty > 0 and ev["stop_loss"] < fill_entry < ev["target_1"]:
-                        cash -= qty * fill_entry
+                        entry_fee = fill_entry * qty * float(self.risk_config.get("fee_bps", 0.0)) / 10_000.0
+                        cash -= qty * fill_entry + entry_fee
                         open_pos = {
                             "symbol": symbol,
                             "strategy": strategy_id,
@@ -1178,6 +1342,8 @@ class PaperTrialDesk(PaperTradingDesk):
                             "entry_time": next_bar_time,
                             "created_at": next_bar_time,
                             "entry_price": round(fill_entry, 4),
+                            "entry_reference_price": raw_entry,
+                            "entry_fee": entry_fee,
                             "stop_loss": ev["stop_loss"],
                             "target": ev["target_1"],
                             "quantity": qty,

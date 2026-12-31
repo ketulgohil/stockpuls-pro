@@ -332,11 +332,21 @@ export function Backtest() {
             <h2 className="text-sm font-semibold">{equityLabel}</h2>
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={equity}>
+                <AreaChart data={equity} margin={{ top: 8, right: 32, left: 0, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                  <XAxis dataKey="date" minTickGap={26} />
-                  <YAxis domain={['auto', 'auto']} tickFormatter={value => Number(value).toLocaleString('en-IN')} />
-                  <Tooltip formatter={value => [currency(Number(value)), 'Equity']} />
+                  <XAxis dataKey="date" minTickGap={32} tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }} />
+                  <YAxis domain={['auto', 'auto']} tick={{ fill: 'var(--color-muted-foreground)', fontSize: 11 }} tickFormatter={value => Number(value).toLocaleString('en-IN')} />
+                  <Tooltip
+                    formatter={value => [currency(Number(value)), 'Equity']}
+                    contentStyle={{
+                      backgroundColor: 'var(--color-card)',
+                      borderColor: 'var(--color-border)',
+                      color: 'var(--color-foreground)',
+                      borderRadius: 8,
+                    }}
+                    labelStyle={{ color: 'var(--color-muted-foreground)' }}
+                    itemStyle={{ color: 'var(--color-foreground)' }}
+                  />
                   <Area dataKey="equity" type="linear" stroke="var(--color-primary)" fill="var(--color-primary)" fillOpacity={0.12} isAnimationActive={false} />
                 </AreaChart>
               </ResponsiveContainer>

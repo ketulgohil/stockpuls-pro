@@ -257,11 +257,22 @@ export function Portfolio() {
         </div>
         <div className="flex items-center gap-sm flex-wrap">
           <TradeModeBadge mode="marked" />
-          <Button size="sm" onClick={() => { setAddOpen(v => !v); setAddError(''); }}>
+          <Button size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => {
+            setAddOpen(v => {
+              const next = !v;
+              if (next) {
+                requestAnimationFrame(() => {
+                  document.getElementById('portfolio-add-holding')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                });
+              }
+              return next;
+            });
+            setAddError('');
+          }}>
             <Plus className="h-4 w-4" />
             Add holding
           </Button>
-          <Button variant="outline" size="sm" onClick={fetchData} disabled={isLoading}>
+          <Button variant="outline" size="sm" className="min-h-[44px] sm:min-h-0" onClick={fetchData} disabled={isLoading}>
             <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
             Refresh
           </Button>
@@ -292,13 +303,13 @@ export function Portfolio() {
         )}
       </div>}
       {addOpen && (
-        <Card className="card-dashboard">
+        <Card id="portfolio-add-holding" className="card-dashboard">
           <CardHeader className="p-0 pb-md px-lg">
             <CardTitle className="text-base font-semibold">Add Holding</CardTitle>
           </CardHeader>
           <CardBody className="p-0 px-lg pb-lg pt-0">
-            <form onSubmit={handleAddSubmit} className="flex flex-wrap items-end gap-3">
-              <div className="w-40">
+            <form onSubmit={handleAddSubmit} className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-end gap-3">
+              <div className="w-full sm:w-40">
                 <Input
                   label="Symbol (e.g. RELIANCE)"
                   placeholder="RELIANCE"
@@ -307,7 +318,7 @@ export function Portfolio() {
                   required
                 />
               </div>
-              <div className="w-28">
+              <div className="w-full sm:w-28">
                 <Input
                   label="Quantity"
                   type="number"
@@ -319,7 +330,7 @@ export function Portfolio() {
                   required
                 />
               </div>
-              <div className="w-36">
+              <div className="w-full sm:w-36">
                 <Input
                   label="Buy Price (₹)"
                   type="number"
@@ -332,10 +343,10 @@ export function Portfolio() {
                 />
               </div>
               <div className="flex items-center gap-2">
-                <Button type="submit" size="sm" disabled={addHoldingMutation.isPending}>
+                <Button type="submit" size="sm" className="min-h-[44px] sm:min-h-0" disabled={addHoldingMutation.isPending}>
                   {addHoldingMutation.isPending ? 'Adding…' : 'Save holding'}
                 </Button>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setAddOpen(false)}>
+                <Button type="button" variant="ghost" size="sm" className="min-h-[44px] sm:min-h-0" onClick={() => setAddOpen(false)}>
                   Cancel
                 </Button>
               </div>

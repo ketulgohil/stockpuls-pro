@@ -49,16 +49,51 @@ const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
   tools: () => import('@/pages/Tools'),
 };
 
-// Create lazy components for non-eager pages
+const CHUNK_RELOAD_KEY = 'stockpulse_chunk_reload';
+
+function isChunkLoadError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    /Failed to fetch dynamically imported module/i.test(message) ||
+    /Loading chunk [\w-]+ failed/i.test(message) ||
+    /Importing a module script failed/i.test(message)
+  );
+}
+
+// Create lazy components for non-eager pages with one-time reload on stale chunk errors
 const lazyComponents: Record<string, ComponentType> = {};
 
 Object.entries(lazyPages).forEach(([key, loader]) => {
   lazyComponents[key] = lazy(() =>
-    loader().then((m) => {
-      const componentName = key.charAt(0).toUpperCase() + key.slice(1).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
-      const moduleExports = m as Record<string, ComponentType>;
-      return { default: m.default || moduleExports[componentName] };
-    })
+    loader()
+      .then((m) => {
+        try {
+          sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+        } catch {
+          // Ignore storage errors in restricted browsing contexts.
+        }
+        const componentName = key.charAt(0).toUpperCase() + key.slice(1).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+        const moduleExports = m as Record<string, ComponentType>;
+        return { default: m.default || moduleExports[componentName] };
+      })
+      .catch((error) => {
+        if (isChunkLoadError(error) && typeof window !== 'undefined') {
+          let alreadyReloaded = false;
+          try {
+            alreadyReloaded = sessionStorage.getItem(CHUNK_RELOAD_KEY) === '1';
+            if (!alreadyReloaded) {
+              sessionStorage.setItem(CHUNK_RELOAD_KEY, '1');
+            }
+          } catch {
+            alreadyReloaded = false;
+          }
+          if (!alreadyReloaded) {
+            window.location.reload();
+            return new Promise<{ default: ComponentType }>(() => {});
+          }
+        }
+        throw error;
+      })
   );
 });
 

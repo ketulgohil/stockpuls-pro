@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 load_dotenv()  # Load .env BEFORE other modules that read env vars (e.g. upstox_engine)
 
 import logging
+import os
 import sys
 
 class JSONFormatter(logging.Formatter):
@@ -179,7 +180,9 @@ _WORKER_TASK_NAMES = (
     "paper_trial_backfill_task",
     "paper_telegram_task",
     "strategy_lab_inbox_task",
-    "strategy_lab_telegram_task",
+    "telegram_bot_task",
+    "telegram_digest_task",
+    "alerts_monitor_task",
 )
 
 
@@ -193,8 +196,11 @@ async def _start_background_workers():
     app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
     from core.strategy_lab.inbox_watcher import inbox_watcher_loop
     app.state.strategy_lab_inbox_task = asyncio.create_task(inbox_watcher_loop())
-    from core.strategy_lab.telegram_inbox import telegram_inbox_loop
-    app.state.strategy_lab_telegram_task = asyncio.create_task(telegram_inbox_loop())
+    from core.telegram_bot import telegram_bot_loop
+    app.state.telegram_bot_task = asyncio.create_task(telegram_bot_loop())
+    from core.telegram_digest import telegram_digest_loop
+    app.state.telegram_digest_task = asyncio.create_task(telegram_digest_loop())
+    app.state.alerts_monitor_task = asyncio.create_task(alerts.alert_monitor_loop())
     if upstox_engine.client.is_authenticated:
         upstox_engine.start()
         print(f"📡 Upstox live engine started ({len(upstox_engine.symbols)} symbols)")
@@ -494,7 +500,7 @@ async def _fetch_candles(
 ):
     """Fetch historical candles for a symbol."""
     try:
-        from core.upstox_data import get_stock_data
+        from core.data_fetcher import get_stock_data
         import pandas as pd
         import datetime
 
@@ -947,6 +953,21 @@ def spa_fallback(full_path: str):
     dist_root = FRONTEND_DIST.resolve()
     candidate = (dist_root / full_path).resolve()
     if full_path and candidate.is_file() and candidate.is_relative_to(dist_root):
+        if full_path == "sw.js":
+            return FileResponse(
+                str(candidate),
+                media_type="application/javascript",
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "Service-Worker-Allowed": "/",
+                },
+            )
+        if full_path == "manifest.json":
+            return FileResponse(
+                str(candidate),
+                media_type="application/manifest+json",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
         return FileResponse(str(candidate))
     index_file = dist_root / "index.html"
     if index_file.is_file():

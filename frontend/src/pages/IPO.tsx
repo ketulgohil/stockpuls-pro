@@ -230,6 +230,11 @@ function IssueRow({ issue }: { issue: Issue }) {
         {issue.min_investment != null && <span className="ipo-note">₹{money.format(issue.min_investment)}</span>}
       </td>
       <td role="cell">
+        <span className="ipo-mobile-label">Issue size</span>
+        <span className="ipo-value">{assessment?.issue_size_cr != null ? `₹${money.format(assessment.issue_size_cr)} Cr` : '—'}</span>
+        {issue.issue_size != null && issue.issue_size > 0 && <span className="ipo-note">{money.format(issue.issue_size)} shares</span>}
+      </td>
+      <td role="cell">
         <span className="ipo-mobile-label">GMP / est. listing</span>
         <span className={cn('ipo-value', gmpTone)}>
           {issue.gmp === undefined ? '—' : `${issue.gmp > 0 ? '+' : issue.gmp < 0 ? '-' : ''}₹${money.format(Math.abs(issue.gmp))}`}
@@ -277,7 +282,7 @@ function IssueRow({ issue }: { issue: Issue }) {
       </td>
     </tr>
     <tr id={detailsId} className="ipo-details-row" role="row" hidden={!expanded}>
-      <td role="cell" colSpan={8}>
+      <td role="cell" colSpan={9}>
         {expanded && (
           <div className="space-y-3">
             {assessment?.reasons && assessment.reasons.length > 0 && (
@@ -421,7 +426,7 @@ export function IPO() {
             <div className="ipo-table-region" role="region" aria-label="IPO comparison" tabIndex={0}>
               <table className="ipo-table" role="table" aria-label="IPO issues">
                 <thead role="rowgroup"><tr role="row">
-                  {['Company', 'Status', 'Application window', 'Price band', 'Lot / min. investment', 'GMP / est. listing', 'Subscription', 'Verdict'].map(label =>
+                  {['Company', 'Status', 'Application window', 'Price band', 'Lot / min. investment', 'Issue size', 'GMP / est. listing', 'Subscription', 'Verdict'].map(label =>
                     <th key={label} scope="col" role="columnheader">{label}</th>)}
                 </tr></thead>
                 <tbody role="rowgroup">{filtered.map(issue =>

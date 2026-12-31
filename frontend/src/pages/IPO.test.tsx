@@ -82,6 +82,7 @@ describe('IPO page Downstox data rendering', () => {
     await screen.findByText('Mehta Hitech Industries Limited');
     expect(screen.getByText('KFIN Technologies Limited')).toBeInTheDocument();
     expect(screen.getByText('60 shares')).toBeInTheDocument();
+    expect(screen.getByText('63,96,000 shares')).toBeInTheDocument();
     expect(screen.getByText('₹14,400')).toBeInTheDocument();
     expect(screen.getByText('2.4x')).toBeInTheDocument();
 
@@ -234,8 +235,10 @@ describe('IPO page Downstox data rendering', () => {
     expect(screen.getByText(/RII 4.3x/)).toBeInTheDocument();
     expect(screen.getByText('Watch · 43')).toBeInTheDocument();
     expect(screen.getByText('91% Fresh · 9% OFS')).toBeInTheDocument();
+    expect(screen.getByText('₹134.6 Cr')).toBeInTheDocument();
     expect(screen.getByText('Pending')).toBeInTheDocument();
     expect(screen.getByText('69% Fresh · 31% OFS')).toBeInTheDocument();
+    expect(screen.getByText('₹435 Cr')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Show details for Krishna Buildspace Limited' }));
     expect(screen.getByText('Why Watch? (43/90 · Demand & structure score)')).toBeInTheDocument();

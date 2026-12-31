@@ -43,6 +43,9 @@ TIMEFRAME_SECONDS: Dict[str, int] = {
     "1d": 86400,
     "day": 86400,
 }
+IST = timezone(timedelta(hours=5, minutes=30))
+SESSION_START_SECONDS = 9 * 60 * 60 + 15 * 60
+SESSION_END_SECONDS = 15 * 60 * 60 + 30 * 60
 
 IndicatorEngine = Callable[[List[Dict[str, Any]], Optional[Dict[str, Any]]], Dict[str, Any]]
 
@@ -224,47 +227,68 @@ def analyze_bar_coverage(
         seen_days = {dt.date() for dt in dts if _is_trading_day(dt.date(), holiday_dates)}
         gap_count = max(0, len(trading_days) - len(seen_days))
     else:
-        # Intraday bars: group by trading date so overnight, weekend, and holiday spans
-        # are excluded from expected_bars and gap_count.
-        by_day: Dict[date, List[datetime]] = {}
-        for dt in dts:
-            d = dt.date()
-            if not _is_trading_day(d, holiday_dates):
-                continue
-            by_day.setdefault(d, []).append(dt)
-
-        expected_bars = 0
-        gap_count = 0
-        per_day_counts: List[int] = []
-        for day_dts in by_day.values():
-            day_dts_sorted = sorted(day_dts)
-            if len(day_dts_sorted) == 1:
-                expected_bars += 1
-                per_day_counts.append(1)
-                continue
-            span = (day_dts_sorted[-1] - day_dts_sorted[0]).total_seconds()
-            day_expected = max(1, int(round(span / step_seconds)) + 1)
-            expected_bars += day_expected
-            per_day_counts.append(day_expected)
-            for prev_dt, cur_dt in zip(day_dts_sorted, day_dts_sorted[1:]):
-                delta = (cur_dt - prev_dt).total_seconds()
-                if delta > step_seconds * 1.5:
-                    gap_count += max(1, int(round(delta / step_seconds)) - 1)
-        if range_start and range_end:
+        # Intraday coverage is measured against the exchange session, not the
+        # observed first/last candle. This prevents a truncated provider
+        # response from redefining the expected range as complete.
+        has_requested_range = bool(range_start and range_end)
+        if has_requested_range:
+            session_dts: List[datetime] = []
+            for dt in dts:
+                local_dt = dt.astimezone(IST) if dt.tzinfo else dt.replace(tzinfo=IST)
+                seconds = (
+                    local_dt.hour * 60 * 60
+                    + local_dt.minute * 60
+                    + local_dt.second
+                )
+                if (
+                    _is_trading_day(local_dt.date(), holiday_dates)
+                    and SESSION_START_SECONDS <= seconds < SESSION_END_SECONDS
+                ):
+                    session_dts.append(local_dt)
+            bar_count = len(session_dts)
+        else:
+            session_dts = dts
+        if has_requested_range:
             start_d = date.fromisoformat(str(range_start)[:10])
             end_d = date.fromisoformat(str(range_end)[:10])
-            missing_days = 0
-            cur = start_d
-            while cur <= end_d:
-                if _is_trading_day(cur, holiday_dates) and cur not in by_day:
-                    missing_days += 1
-                cur += timedelta(days=1)
-            if missing_days > 0:
-                typical_day_bars = max(per_day_counts) if per_day_counts else 1
-                expected_bars += missing_days * typical_day_bars
-                gap_count += missing_days * typical_day_bars
-        if expected_bars == 0:
-            expected_bars = 1
+        elif session_dts:
+            start_d = session_dts[0].date()
+            end_d = session_dts[-1].date()
+        else:
+            start_d = dts[0].date()
+            end_d = dts[-1].date()
+
+        trading_days = []
+        cur = start_d
+        while cur <= end_d:
+            if _is_trading_day(cur, holiday_dates):
+                trading_days.append(cur)
+            cur += timedelta(days=1)
+
+        if has_requested_range:
+            expected_per_day = max(
+                1, (SESSION_END_SECONDS - SESSION_START_SECONDS) // step_seconds
+            )
+            expected_bars = max(1, len(trading_days) * expected_per_day)
+            gap_count = max(0, expected_bars - bar_count)
+        else:
+            # Preserve observed-window behavior for local fixture/backtest
+            # callers that did not provide an authoritative requested range.
+            by_day: Dict[date, List[datetime]] = {}
+            for dt in dts:
+                by_day.setdefault(dt.date(), []).append(dt)
+            expected_bars = 0
+            gap_count = 0
+            for day_dts in by_day.values():
+                day_dts_sorted = sorted(day_dts)
+                span = (day_dts_sorted[-1] - day_dts_sorted[0]).total_seconds()
+                day_expected = max(1, int(round(span / step_seconds)) + 1)
+                expected_bars += day_expected
+                for prev_dt, cur_dt in zip(day_dts_sorted, day_dts_sorted[1:]):
+                    delta = (cur_dt - prev_dt).total_seconds()
+                    if delta > step_seconds * 1.5:
+                        gap_count += max(1, int(round(delta / step_seconds)) - 1)
+            expected_bars = max(1, expected_bars)
 
     coverage_ratio = min(1.0, bar_count / expected_bars)
     sufficient = coverage_ratio >= float(min_coverage_ratio)

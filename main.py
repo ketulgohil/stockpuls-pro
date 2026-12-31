@@ -61,8 +61,9 @@ from core.portfolio_recommendations import daily_portfolio_recommendation_loop
 from starlette.requests import Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import event
-from core.cache import metrics_snapshot, record_db_query
+from core.cache import metrics_snapshot, record_db_query, record_db_result_bytes
 from db.database import async_engine, sync_engine
+from db.models import AppStateRecord
 
 app = FastAPI(
     title="Indian Stock Market Analysis Platform",
@@ -76,6 +77,17 @@ app = FastAPI(
 @event.listens_for(sync_engine, "after_cursor_execute")
 def count_db_query(conn, cursor, statement, parameters, context, executemany):
     record_db_query("sqlalchemy")
+
+
+@event.listens_for(AppStateRecord, "load")
+def estimate_app_state_result_bytes(record, context):
+    # Read only the loaded column; deferred columns must not issue a query for telemetry.
+    if context is None:
+        return
+    payload = vars(record).get("payload_json")
+    if payload is not None:
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        record_db_result_bytes(len(encoded.encode("utf-8", errors="backslashreplace")))
 
 
 _metrics_data = {

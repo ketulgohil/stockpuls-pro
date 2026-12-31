@@ -41,9 +41,15 @@ def _record_cache_metric(name: str) -> None:
 
 
 def record_db_query(_operation: str, result_bytes: int = 0) -> None:
-    """Count a query and an optional caller-supplied byte estimate, without labels."""
+    """Count a query not already observed by an engine listener."""
     with _metrics_lock:
         db_metrics["queries"] += 1
+        db_metrics["result_bytes"] += max(0, result_bytes)
+
+
+def record_db_result_bytes(result_bytes: int) -> None:
+    """Report an estimate for a materialized result without recounting its query."""
+    with _metrics_lock:
         db_metrics["result_bytes"] += max(0, result_bytes)
 
 
@@ -56,6 +62,24 @@ def metrics_snapshot() -> tuple[dict[str, int], dict[str, int]]:
 # ---------------------------------------------------------------------------
 REDIS_URL = os.getenv("REDIS_URL") or os.getenv("CACHE_REDIS_URL")
 DEFAULT_TTL = 300  # 5 minutes
+_EPOCH_TTL = 300
+_GET_WRITE_EPOCH = """
+local epoch = redis.call('GET', KEYS[1])
+if epoch then return epoch end
+local now = redis.call('TIME')
+epoch = ARGV[1] .. ':' .. now[1] .. ':' .. now[2]
+redis.call('SET', KEYS[1], epoch, 'EX', ARGV[2])
+return epoch
+"""
+_FENCED_SET = """
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+"""
+_FENCED_DELETE = """
+redis.call('DEL', KEYS[2])
+return redis.call('DEL', KEYS[1])
+"""
 
 
 def _positive_env(name: str, default: float) -> float:
@@ -165,33 +189,50 @@ class RedisCache:
             logger.warning("Redis GET failed; using local fallback")
             return False, None
 
-    async def set(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
+    async def set(
+        self, key: str, value: Any, ttl: Optional[int] = None, *,
+        epoch_key: Optional[str] = None, is_current: Optional[Callable[[], bool]] = None,
+    ) -> Optional[bool]:
+        """Return None if fenced, False if unavailable, or True if committed."""
         if not await self._ensure_connected():
             return False
         try:
-            await self._client.set(key, json.dumps(value), ex=ttl or self.default_ttl)
+            client = self._client
+            encoded = json.dumps(value)
+            if epoch_key is not None:
+                epoch = await client.eval(_GET_WRITE_EPOCH, 1, epoch_key, uuid4().hex, _EPOCH_TTL)
+                if is_current is not None and not is_current():
+                    return None
+                written = await client.eval(_FENCED_SET, 2, key, epoch_key, epoch, encoded, ttl or self.default_ttl)
+                return True if written else None
+            await client.set(key, encoded, ex=ttl or self.default_ttl)
             return True
         except Exception:
             await self._disconnect()
             logger.warning("Redis SET failed; using local fallback")
             return False
 
-    async def delete(self, key: str) -> bool:
+    async def delete(self, key: str, *, epoch_key: Optional[str] = None) -> bool:
         if not await self._ensure_connected():
             return False
         try:
-            await self._client.delete(key)
+            if epoch_key is not None:
+                await self._client.eval(_FENCED_DELETE, 2, key, epoch_key)
+            else:
+                await self._client.delete(key)
             return True
         except Exception:
             await self._disconnect()
             logger.warning("Redis DELETE failed; local entries invalidated")
             return False
 
-    async def clear_prefix(self, prefix: str) -> bool:
+    async def clear_prefix(self, prefix: str, *, epoch_key: Optional[str] = None) -> bool:
         """Delete only keys matching ``prefix*`` via SCAN (avoids global FLUSHDB)."""
         if not await self._ensure_connected():
             return False
         try:
+            if epoch_key is not None:
+                await self._client.delete(epoch_key)
             cursor = 0
             while True:
                 cursor, keys = await self._client.scan(cursor=cursor, match=_prefix_pattern(prefix), count=200)
@@ -304,8 +345,12 @@ class Cache:
         self._flights: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task] = {}
         self._versions: WeakValueDictionary[str, _KeyVersion] = WeakValueDictionary()
         self._invalidation_sequence = 0
+        self._clear_generation = 0
+        self._overflow_sequence = 0
         self._pending: dict[str, int] = {}
         self._block_shared = False
+        # This scoped metadata key sits outside the namespace's data scan prefix.
+        self._epoch_key = f"{self._key('')}\0cache-write-epoch"
         self._sync_lock = threading.RLock()
         self._sync_client = None
         self._sync_next_connect_at = 0.0
@@ -380,6 +425,7 @@ class Cache:
                 self._pending[cache_key] = self._invalidation_sequence
             else:
                 # Never drop a tombstone and then trust the stale shared entry.
+                self._overflow_sequence = self._invalidation_sequence
                 self._block_shared = True
             return self._invalidation_sequence, removed
 
@@ -405,15 +451,20 @@ class Cache:
         _record_cache_metric("hits" if value is not None else "misses")
         return value
 
-    def _write_result(self, cache_key: str, version: _KeyVersion, written: bool, value: Any, ttl: Optional[int]) -> bool:
+    def _write_result(
+        self, cache_key: str, version: _KeyVersion, written: Optional[bool], value: Any, ttl: Optional[int],
+    ) -> None:
         with self._state_lock:
-            if self._versions.get(cache_key) is not version:
-                return False
+            if written is None or self._versions.get(cache_key) is not version:
+                return
             if written:
                 self._memory.delete(cache_key)
             elif os.getenv("CACHE_FALLBACK_ENABLED", "true").lower() == "true":
                 self._memory.set(cache_key, value, ttl)
-            return True
+
+    def _can_write_shared(self, cache_key: str, version: _KeyVersion) -> bool:
+        with self._state_lock:
+            return not self._block_shared and self._versions.get(cache_key) is version
 
     def _current_version(self, cache_key: str) -> _KeyVersion:
         """Caller holds the state lock."""
@@ -436,7 +487,7 @@ class Cache:
 
     def _invalidate_redis_sync(self, client, cache_key: str, version: int) -> tuple[bool, bool]:
         try:
-            removed = bool(client.delete(cache_key))
+            removed = bool(client.eval(_FENCED_DELETE, 2, cache_key, self._epoch_key))
         except Exception:
             self._sync_failure(client)
             return False, False
@@ -468,11 +519,15 @@ class Cache:
         written = False
         if client is not None and (pending is None or self._invalidate_redis_sync(client, cache_key, pending)[0]):
             try:
-                written = bool(client.set(cache_key, json.dumps(value), ex=self.ttl))
+                encoded = json.dumps(value)
+                epoch = client.eval(_GET_WRITE_EPOCH, 1, self._epoch_key, uuid4().hex, _EPOCH_TTL)
+                if not self._can_write_shared(cache_key, version):
+                    return
+                committed = client.eval(_FENCED_SET, 2, cache_key, self._epoch_key, epoch, encoded, self.ttl)
+                written = True if committed else None
             except Exception:
                 self._sync_failure(client)
-        if not self._write_result(cache_key, version, written, value, None) and written:
-            self.invalidate_sync(key)
+        self._write_result(cache_key, version, written, value, None)
 
     def invalidate_sync(self, key: str) -> bool:
         """Invalidate immediately using native sync Redis, even from a running loop."""
@@ -487,33 +542,34 @@ class Cache:
     def delete(self, key: str) -> bool:
         return self.invalidate_sync(key)
 
-    def _begin_clear(self) -> int:
+    def _begin_clear(self) -> tuple[int, int]:
         with self._state_lock:
-            self._invalidation_sequence += 1
+            self._clear_generation += 1
             self._versions.clear()
             self._flights.clear()
             self._memory.clear()
             if self.namespace:
                 self._block_shared = True
-            return self._invalidation_sequence
+            return self._clear_generation, self._invalidation_sequence
 
-    def _finish_clear(self, version: int) -> None:
+    def _finish_clear(self, generation: int, pending_cutoff: int) -> None:
         with self._state_lock:
-            if self._invalidation_sequence == version:
-                self._block_shared = False
-                self._pending.clear()
+            if self._clear_generation == generation:
+                self._pending = {key: seq for key, seq in self._pending.items() if seq > pending_cutoff}
+                self._block_shared = self._overflow_sequence > pending_cutoff
 
     def clear(self):
-        version = self._begin_clear()
+        generation, pending_cutoff = self._begin_clear()
         client = self._sync_redis() if self.namespace else None
         if client is not None:
             try:
+                client.delete(self._epoch_key)
                 for key in client.scan_iter(match=_prefix_pattern(f"{self._key('')}:"), count=200):
                     client.delete(key)
             except Exception:
                 self._sync_failure(client)
             else:
-                self._finish_clear(version)
+                self._finish_clear(generation, pending_cutoff)
 
     def cleanup(self):
         self._memory.cleanup()
@@ -540,9 +596,14 @@ class Cache:
             return
         written = False
         if not blocked and (pending is None or await self._invalidate_redis_async(cache_key, pending)):
-            written = await self._redis.set(cache_key, value, ttl or self.ttl)
-        if not self._write_result(cache_key, current, written, value, ttl) and written:
-            await self.invalidate_async(key)
+            if isinstance(self._redis, RedisCache):
+                written = await self._redis.set(
+                    cache_key, value, ttl or self.ttl, epoch_key=self._epoch_key,
+                    is_current=lambda: self._can_write_shared(cache_key, current),
+                )
+            else:
+                written = await self._redis.set(cache_key, value, ttl or self.ttl)
+        self._write_result(cache_key, current, written, value, ttl)
 
     async def aget_or_set(self, key: str, fetch: Callable[[], Any], ttl: Optional[int] = None) -> Any:
         """Coalesce concurrent misses for one process; never cache failed fetches."""
@@ -574,7 +635,10 @@ class Cache:
         return await asyncio.shield(task)
 
     async def _invalidate_redis_async(self, cache_key: str, version: int) -> bool:
-        deleted = await self._redis.delete(cache_key)
+        if isinstance(self._redis, RedisCache):
+            deleted = await self._redis.delete(cache_key, epoch_key=self._epoch_key)
+        else:
+            deleted = await self._redis.delete(cache_key)
         if not deleted and (isinstance(self._redis, RedisCache) or not getattr(self._redis, "_connected", False)):
             return False
         ready = self._finish_invalidation(cache_key, version)
@@ -591,10 +655,15 @@ class Cache:
         return await self.invalidate_async(key)
 
     async def aclear(self):
-        version = self._begin_clear()
+        generation, pending_cutoff = self._begin_clear()
         if self.namespace and hasattr(self._redis, "clear_prefix"):
-            if await self._redis.clear_prefix(f"{self._key('')}:"):
-                self._finish_clear(version)
+            prefix = f"{self._key('')}:"
+            if isinstance(self._redis, RedisCache):
+                cleared = await self._redis.clear_prefix(prefix, epoch_key=self._epoch_key)
+            else:
+                cleared = await self._redis.clear_prefix(prefix)
+            if cleared:
+                self._finish_clear(generation, pending_cutoff)
         else:
             logger.warning("Cache.aclear() without namespace clears local memory only; refusing global Redis flush.")
 

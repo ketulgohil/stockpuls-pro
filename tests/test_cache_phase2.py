@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import threading
+from concurrent.futures import ThreadPoolExecutor
+import json
+from threading import Barrier
 
 import pytest
 
-from core.cache import Cache, MemoryCache, cache_metrics, db_metrics, record_db_query
+from core.cache import Cache, MemoryCache, RedisCache, cache_metrics, db_metrics, record_db_query
 
 
 class ConnectedRedis:
@@ -52,8 +54,10 @@ async def test_reconnect_does_not_resurrect_invalidated_memory():
 
 def test_memory_cache_is_thread_safe():
     cache = MemoryCache(ttl_seconds=60, max_size=32)
+    start = Barrier(8)
 
     def writer(offset):
+        start.wait(timeout=5)
         for index in range(500):
             key = f"{(index + offset) % 64}"
             cache.set(key, index)
@@ -61,11 +65,8 @@ def test_memory_cache_is_thread_safe():
             if index % 7 == 0:
                 cache.delete(key)
 
-    threads = [threading.Thread(target=writer, args=(offset,)) for offset in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(writer, range(8)))
 
     assert len(cache.cache) <= 32
 
@@ -189,7 +190,7 @@ async def test_sync_invalidation_in_event_loop_uses_native_redis(monkeypatch):
     deleted, published = [], []
 
     class SyncRedis:
-        def delete(self, key):
+        def eval(self, script, numkeys, key, *_args):
             deleted.append(key)
             return 1
 
@@ -219,3 +220,143 @@ async def test_metrics_endpoint_reports_counts_without_db_label():
     assert f"db_result_bytes_total {db_metrics['result_bytes']}\n" in body
     assert "cache_redis_hits_total " in body
     assert "private-query-name" not in body
+
+
+@pytest.mark.asyncio
+async def test_invalidation_fences_a_redis_set_already_in_flight():
+    class PausedClient:
+        def __init__(self):
+            self.values = {}
+            self.started = asyncio.Event()
+            self.execute = asyncio.Event()
+            self.executed = asyncio.Event()
+            self.reply = asyncio.Event()
+
+        async def get(self, key):
+            return self.values.get(key)
+
+        async def set(self, key, value, **kwargs):
+            return await self.write(key, value)
+
+        async def delete(self, key):
+            return int(self.values.pop(key, None) is not None)
+
+        async def publish(self, channel, message):
+            return 0
+
+        async def eval(self, script, numkeys, *args):
+            if numkeys == 1:
+                epoch_key, new_epoch, _ttl = args
+                return self.values.setdefault(epoch_key, new_epoch)
+            key, epoch_key, *write_args = args
+            if not write_args:
+                self.values.pop(epoch_key, None)
+                return await self.delete(key)
+            epoch, value, _ttl = write_args
+            return await self.write(key, value, (epoch_key, epoch))
+
+        async def write(self, key, value, guard=None):
+            paused = value == '"stale"'
+            if paused:
+                self.started.set()
+                await self.execute.wait()
+            allowed = guard is None or self.values.get(guard[0]) == guard[1]
+            if allowed:
+                self.values[key] = value
+            if paused:
+                self.executed.set()
+                await self.reply.wait()
+            return int(allowed)
+
+    client = PausedClient()
+    cache = Cache(namespace="phase2")
+    cache._redis = RedisCache()
+    cache._redis._client = client
+
+    async def connected():
+        return True
+
+    cache._redis._ensure_connected = connected
+    old = asyncio.create_task(cache.aset("key", "stale"))
+    try:
+        await asyncio.wait_for(client.started.wait(), 1)
+        await cache.invalidate_async("key")
+        await cache.aset("key", "fresh")
+        client.execute.set()
+        await asyncio.wait_for(client.executed.wait(), 1)
+        assert await cache.aget("key") == "fresh"
+    finally:
+        client.execute.set()
+        client.reply.set()
+        await old
+    assert await cache.aget("key") == "fresh"
+
+
+@pytest.mark.asyncio
+async def test_successful_clear_reenables_redis_and_retains_a_newer_failed_delete():
+    class PausedClear(ConnectedRedis):
+        def __init__(self):
+            super().__init__()
+            self.scanned = asyncio.Event()
+            self.finish = asyncio.Event()
+            self.fail_delete = False
+
+        async def clear_prefix(self, prefix):
+            await super().clear_prefix(prefix)
+            self.scanned.set()
+            await self.finish.wait()
+            return True
+
+        async def delete(self, key):
+            if self.fail_delete:
+                self._connected = False
+                return False
+            return await super().delete(key)
+
+    cache = Cache(namespace="phase2")
+    backend = cache._redis = PausedClear()
+    clear = asyncio.create_task(cache.aclear())
+    try:
+        await asyncio.wait_for(backend.scanned.wait(), 1)
+        backend.values[cache._key("stale")] = "written during scan"
+        backend.fail_delete = True
+        await cache.invalidate_async("stale")
+    finally:
+        backend.finish.set()
+        await clear
+
+    backend._connected = True
+    backend.fail_delete = False
+    backend.values[cache._key("fresh")] = "redis value"
+    assert await cache.aget("fresh") == "redis value"
+    assert await cache.aget("stale") is None
+    assert cache._key("stale") not in backend.values
+
+
+def test_application_state_read_records_bytes_without_counting_query_twice(monkeypatch):
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    from core.state_store import load_state
+    from db import database
+    from db.models import AppStateRecord
+    from main import count_db_query
+
+    engine = create_engine("sqlite://")
+    try:
+        AppStateRecord.__table__.create(engine)
+        session_factory = sessionmaker(engine)
+        monkeypatch.setattr(database, "sync_session_factory", session_factory)
+        monkeypatch.setenv("STOCKPULSE_STATE_STORE", "db")
+        payload = {"label": "café", "count": 3}
+        with session_factory.begin() as session:
+            session.add(AppStateRecord(namespace="data_json", key="phase2", payload_json=payload))
+        event.listen(engine, "after_cursor_execute", count_db_query)
+
+        before = dict(db_metrics)
+        assert load_state("phase2") == payload
+        assert db_metrics["queries"] - before["queries"] == 1
+        estimated_bytes = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+        assert db_metrics["result_bytes"] - before["result_bytes"] == estimated_bytes
+    finally:
+        engine.dispose()

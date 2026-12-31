@@ -124,6 +124,76 @@ def test_neon_provider_parsing_and_safe_fallbacks(monkeypatch):
     assert NeonQuotaMonitor().snapshot(refresh=True)["quota_bytes"] == 999
 
 
+def test_neon_provider_retains_sample_after_refresh_failure_and_keeps_policy_conservative(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("NEON_API_KEY", "test-key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "project-1")
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    responses = iter([{"public_network_transfer_bytes": 950},
+                      RuntimeError("provider unavailable")])
+
+    def fetcher(**_kwargs):
+        value = next(responses)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monitor = db_usage.NeonQuotaMonitor(fetcher=fetcher)
+    assert monitor.snapshot(refresh=True)["provider_bytes"] == 950
+    retained = monitor.snapshot(refresh=True)
+    assert retained["provider_bytes"] == 950
+    assert retained["stale"] is True
+    assert retained["error"] == "provider_unavailable"
+    with monitor.lock:
+        db_usage._neon_monitor.cached = monitor.cached
+        db_usage._neon_monitor.cached_at = monitor.cached_at
+    assert db_usage.conservation_policy()["level"] == "suspend_optional"
+
+
+def test_neon_provider_expiry_does_not_discard_last_known_sample(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("NEON_API_KEY", "test-key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "project-1")
+    monkeypatch.setenv("NEON_QUOTA_REFRESH_SECONDS", "10")
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    clock = [100.0]
+    monkeypatch.setattr(db_usage.time, "monotonic", lambda: clock[0])
+    monitor = db_usage.NeonQuotaMonitor(
+        fetcher=lambda **_kwargs: {"public_network_transfer_bytes": 950}
+    )
+    assert monitor.snapshot(refresh=True)["provider_bytes"] == 950
+    monitor.fetcher = lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("offline"))
+    clock[0] = 111.0
+    retained = monitor.snapshot()
+    assert retained["provider_bytes"] == 950
+    assert retained["stale"] is True
+
+
+def test_neon_provider_successful_refresh_replaces_and_persists_observation(tmp_path, monkeypatch):
+    path = tmp_path / "usage.json"
+    monkeypatch.setenv("DB_USAGE_PATH", str(path))
+    monkeypatch.setenv("NEON_API_KEY", "test-key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "project-1")
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    observed = iter([{"public_network_transfer_bytes": 950},
+                     {"public_network_transfer_bytes": 975}])
+    monitor = db_usage.NeonQuotaMonitor(fetcher=lambda **_kwargs: next(observed))
+    first = monitor.snapshot(refresh=True)
+    second = monitor.snapshot(refresh=True)
+    assert second["provider_bytes"] == 975
+    assert second["observed_at"] != first["observed_at"]
+    assert json.loads(path.read_text())["neon_provider"]["provider_bytes"] == 975
+
+
 @pytest.mark.asyncio
 async def test_metrics_endpoint_exposes_request_and_durable_usage(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))

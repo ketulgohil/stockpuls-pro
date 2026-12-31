@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 
 from core import upstox_data
+from core.cache import Cache, cached, record_db_query, record_db_result_bytes
 from core.chart_alert_rules import CHART_RULE_TYPES, INDICATOR_TRANSITIONS, indicator_sample, transition
 from core.trader_core import (
     IST,
@@ -41,6 +42,13 @@ from api.advanced import send_telegram_message
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 logger = logging.getLogger(__name__)
+
+# Conservation mode
+_CONSERVATION_MODE = os.getenv("CACHE_CONSERVATION_MODE", "false").lower() == "true"
+
+# Cache instances
+_alert_rules_cache = Cache(ttl_seconds=30, namespace="alert-rules")  # Per-user, short TTL
+_alert_clock_cache = Cache(ttl_seconds=10, namespace="alert-clock")  # Very short for clock
 
 PRICE_RULE_TYPES = {
     "above",
@@ -248,8 +256,8 @@ def _alert_id(symbol, atype, price, at):
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
 
-@router.get("/clock")
-def alert_clock():
+@cached(_alert_clock_cache)
+def _alert_clock_cached():
     """NSE market clock: open/closed, session phase, IST time."""
     now = datetime.datetime.now(IST)
     cal = get_default_calendar()
@@ -277,6 +285,13 @@ def alert_clock():
         "mis_square_off": MIS_SQUARE_OFF + " IST",
         "next_open": next_open,
     }
+
+
+@router.get("/clock")
+def alert_clock():
+    if _CONSERVATION_MODE:
+        return _alert_clock_cached.__wrapped__()  # type: ignore[attr-defined]
+    return _alert_clock_cached()
 
 
 @router.post("/quote/{symbol}")
@@ -384,10 +399,18 @@ def add_alert_rule(rule: AlertRule, auth: bool = Depends(verify_api_key)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@cached(_alert_rules_cache)
+def _list_alert_rules_cached():
+    """List all alert rules."""
+    return _load_json(ALERTS_FILE, {"rules": []})
+
+
 @router.get("/rules")
 def list_alert_rules(auth: bool = Depends(verify_api_key)):
     """List all alert rules."""
-    return _load_json(ALERTS_FILE, {"rules": []})
+    if _CONSERVATION_MODE:
+        return _list_alert_rules_cached.__wrapped__()  # type: ignore[attr-defined]
+    return _list_alert_rules_cached()
 
 
 @router.get("/rules/audit")

@@ -2,6 +2,7 @@ from datetime import datetime
 
 import pandas as pd
 
+from core.cache import record_db_query, record_db_result_bytes
 from core.data_fetcher import get_stock_data
 from core.execution_policy import DEFAULT_FEE_BPS, DEFAULT_SLIPPAGE_BPS
 from core.indicators import rsi, macd, sma
@@ -16,6 +17,8 @@ SLIPPAGE_BPS = DEFAULT_SLIPPAGE_BPS
 
 def _completed_prices(symbol, period):
     frame = get_stock_data(symbol, period=period)
+    if frame is not None and not frame.empty:
+        record_db_query("get_stock_data", result_bytes=len(frame.to_json().encode()) if hasattr(frame, 'to_json') else 0)
     if frame is None or frame.empty or "Close" not in frame:
         return pd.DataFrame()
     completed = last_completed_session(datetime.now(IST))

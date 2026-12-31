@@ -11,16 +11,28 @@ Endpoints:
 
 from __future__ import annotations
 
+import json
+import os
+
 from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 from typing import Any, Optional
 
+from core.cache import Cache, cached, record_db_query, record_db_result_bytes
 from core.exceptions import ExternalServiceError, StockPulseError
 from core.trader_core.dashboard.aggregator import DashboardAggregator
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 _aggregator = DashboardAggregator(offline=False, demo=False)
+
+# Conservation mode
+_CONSERVATION_MODE = os.getenv("CACHE_CONSERVATION_MODE", "false").lower() == "true"
+
+# Cache instances
+_macro_cache = Cache(ttl_seconds=30, namespace="dashboard-macro")
+_signals_cache = Cache(ttl_seconds=60, namespace="dashboard-signals")
+_stock_detail_cache = Cache(ttl_seconds=60, namespace="dashboard-stock-detail")
 
 
 class MacroOverviewResponse(BaseModel):
@@ -120,6 +132,13 @@ class StockDetailResponse(BaseModel):
     }
 
 
+@cached(_macro_cache)
+def _dashboard_macro_cached():
+    result = _aggregator.get_macro_overview()
+    record_db_query("dashboard_macro", result_bytes=len(json.dumps(result, separators=(",", ":"))))
+    return result
+
+
 @router.get(
     "/macro",
     response_model=MacroOverviewResponse,
@@ -131,11 +150,20 @@ class StockDetailResponse(BaseModel):
 def dashboard_macro():
     """Market overview with indices, breadth, and session status."""
     try:
-        return _aggregator.get_macro_overview()
+        if _CONSERVATION_MODE:
+            return _dashboard_macro_cached.__wrapped__()  # type: ignore[attr-defined]
+        return _dashboard_macro_cached()
     except StockPulseError:
         raise
     except Exception as e:
         raise ExternalServiceError("DashboardAggregator", str(e), original_error=e)
+
+
+@cached(_signals_cache)
+def _dashboard_signals_cached():
+    result = {"signals": _aggregator.get_signals()}
+    record_db_query("dashboard_signals", result_bytes=len(json.dumps(result, separators=(",", ":"))))
+    return result
 
 
 @router.get(
@@ -149,11 +177,24 @@ def dashboard_macro():
 def dashboard_signals():
     """Confluence signals for all watchlist symbols."""
     try:
-        return {"signals": _aggregator.get_signals()}
+        if _CONSERVATION_MODE:
+            return _dashboard_signals_cached.__wrapped__()  # type: ignore[attr-defined]
+        return _dashboard_signals_cached()
     except StockPulseError:
         raise
     except Exception as e:
         raise ExternalServiceError("DashboardAggregator", str(e), original_error=e)
+
+
+def _stock_detail_key(symbol: str) -> str:
+    return f"stock_detail:{symbol.upper()}"
+
+
+@cached(_stock_detail_cache)
+def _dashboard_stock_cached(symbol: str):
+    result = _aggregator.get_stock_detail(symbol)
+    record_db_query("dashboard_stock_detail", result_bytes=len(json.dumps(result, separators=(",", ":"))))
+    return result
 
 
 @router.get(
@@ -167,7 +208,9 @@ def dashboard_signals():
 def dashboard_stock(symbol: str):
     """Deep-dive stock detail with technicals, fundamentals, and candles."""
     try:
-        return _aggregator.get_stock_detail(symbol)
+        if _CONSERVATION_MODE:
+            return _dashboard_stock_cached.__wrapped__(symbol)  # type: ignore[attr-defined]
+        return _dashboard_stock_cached(symbol)
     except StockPulseError:
         raise
     except Exception as e:

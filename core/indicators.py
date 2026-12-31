@@ -2,6 +2,8 @@ import pandas as pd
 import numpy as np
 from typing import Optional
 
+from core.cache import record_db_query
+
 
 def sma(series: pd.Series, length: int) -> pd.Series:
     return series.rolling(window=length).mean()
@@ -490,6 +492,7 @@ def compute_indicator_snapshot(
     df = _candles_to_df(candles)
     if df.empty:
         return {"valid": False, "bar_count": 0}
+    record_db_query("compute_indicator_snapshot", result_bytes=len(str(candles).encode()))
 
     close = df["Close"]
     high = df["High"]

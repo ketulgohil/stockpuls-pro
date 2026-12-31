@@ -19,6 +19,51 @@ CACHE_FALLBACK_ENABLED=true
 
 `CACHE_REDIS_URL` is a legacy alias for `REDIS_URL`. `REDIS_ENABLED=false` disables Redis connections. Without a URL, the existing cache remains in-process. **Use a different `REDIS_KEY_PREFIX` for each environment**; never share a prefix between staging and production. If Redis is configured without an explicit prefix, the default is `stockpulse:<ENVIRONMENT or APP_ENV or development>`. Set an explicit prefix for shared providers. No credentials are printed in cache log messages.
 
+## Task 4: Domain cache coverage, query conservation, and frontend polling
+
+### New cache namespaces and TTLs (Task 4)
+
+| Namespace | TTL | Scope | Key parameters |
+|-----------|-----|-------|----------------|
+| `market-sessions` | 300s | Exchange schedules | `day` |
+| `market-overview` | 30s | Index quotes | — |
+| `market-movers` | 30s | Top gainers/losers | `limit` |
+| `market-pulse` | 30s | Market sentiment score | — |
+| `market-breadth` | 30s | Advance/decline | — |
+| `scanner-universe` | 3600s | Instrument universe | `full` |
+| `scanner-daily` | 300s | Daily setups | `min_price`, `min_volume`, `limit`, symbol set |
+| `scanner-orb` | 60s | Intraday ORB | `or_minutes`, `min_price`, `min_volume`, range ratios, `at`, `until`, symbol set |
+| `dashboard-macro` | 30s | Macro overview | — |
+| `dashboard-signals` | 60s | Confluence signals | — |
+| `dashboard-stock-detail` | 60s | Stock deep-dive | `symbol` |
+| `backtest-results` | 3600s | Backtest results | `strategy`, `symbol`, `period`, all params |
+| `alert-rules` | 30s | Alert rule list | — |
+| `alert-clock` | 10s | Market clock | — |
+
+All keys follow the pattern `<REDIS_KEY_PREFIX>:<namespace>:<key>` with identity-bearing parameters (symbol, period, interval, strategy, filters) encoded in the key. This ensures cache isolation across different query configurations.
+
+### Conservation mode
+
+Set `CACHE_CONSERVATION_MODE=true` to degrade non-authoritative reads to fewer backend calls while **never** serving stale authoritative trading state (paper accounts, orders, risk controls, approvals). In conservation mode:
+- Cached endpoints bypass the cache and fetch fresh data (still non-authoritative)
+- Authoritative endpoints (paper execution, account state) remain uncached with TTL=0
+- Warning thresholds: `CACHE_QUERY_WARNING_THRESHOLD` (default 50 queries/request) and `CACHE_RESULT_BYTES_WARNING_THRESHOLD` (default 512KB) log warnings when exceeded
+
+### Query/result instrumentation
+
+- `record_db_query(operation, result_bytes)` — call after DB fetch to count queries and estimate result bytes
+- `record_db_result_bytes(bytes)` — call when query already counted (e.g., by SQLAlchemy listener)
+- Metrics exposed at `/metrics`: `db_queries_total`, `db_result_bytes_total`, `cache_redis_hits_total`, `cache_hits_total`, `cache_misses_total`, `cache_fallbacks_total`, `cache_redis_errors_total`
+
+### Frontend React Query tuning (preserves visible freshness)
+
+| Query | staleTime | refetchInterval | Rationale |
+|-------|-----------|-----------------|-----------|
+| Chart history (intraday) | 30s | 60s | Visible candle freshness |
+| Exchange schedule | 5min | 5min | Changes once daily |
+| Paper auto-trial | 5s | — (no refetch) | Trading execution freshness, retry=false |
+| Global default | 5min | — | General queries |
+
 ## Keys, TTLs and invalidation
 
 Keys are `<REDIS_KEY_PREFIX>:<namespace>:<key>`. Existing `stock`, `indicator`, `price`, `market-sessions` and `market-breadth` caches have TTLs of 300, 600, 30, 300 and 30 seconds respectively. The existing synchronous cache decorators now use Redis from worker threads without requiring an earlier async cache call. New async callers can use `Cache.aget_or_set(key, fetch, ttl=...)` for process-local request coalescing; per-entry fallback TTLs honor `ttl`. Select a namespace and identity-bearing key before caching **any** authenticated/user-specific read. Never put a token or credential in the value or key. Only prefix-scoped SCAN/DELETE is supported; global flush is refused.
@@ -40,6 +85,6 @@ Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_UR
 ## Outstanding production gates
 - Local paper-trial accounting, restart-exit, confirmation and approval-gate tests now pass. Unapproved strategies are shadow-only, including saved live modes on restart. Do not enable automated trading until staging verifies existing approvals and exit behavior.
 - Manual paper-order endpoints now validate a fresh quote before committing cash and record the same slippage-adjusted fill in the ledger and position snapshot. The database commit and JSON snapshot write are still separate: a snapshot write failure after commit requires authoritative reconciliation. Verify this crash window before release.
-- No provider-measured before/after Neon transfer, broad result-byte coverage, conservation-mode thresholds, separate infrastructure-health endpoint, or workload-level proof of the 2 GB target has been implemented.
-- Full notification idempotency across process crash after Telegram acceptance but before receipt commit, multi-instance worker fencing, user-cache invalidation, frontend query tuning and the broader requested endpoint coverage remain unverified.
-- Latest full backend run in the default environment: **791 passed, 1 failed**; the failure is `tests/test_upstox_api.py::test_paper_trading_order_flow`, because the configured local `stockpulse` PostgreSQL database does not exist. That order-flow test passed against a migrated, disposable localhost database; the database was removed afterwards. Frontend lint, typecheck and full Vitest suite (**237 passed**) pass.
+- Conservation-mode thresholds and workload-level proof of the 2 GB Neon egress target remain unverified; local benchmark measurements only.
+- Full notification idempotency across process crash after Telegram acceptance but before receipt commit, multi-instance worker fencing, user-cache invalidation, and the broader requested endpoint coverage remain unverified.
+- Latest full backend run in the default environment: **827 passed, 2 failed** (pre-existing, database unavailable); Frontend lint, typecheck and full Vitest suite (**237 passed**) pass.

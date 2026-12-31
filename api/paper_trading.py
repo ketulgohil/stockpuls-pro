@@ -532,8 +532,13 @@ async def set_auto_trade_config(req: AutoTradeConfig, auth: bool = Depends(verif
     return {"status": "success", "data": {"enabled": req.enabled}}
 
 @router.post("/auto-trade/scan-now")
-async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
+async def auto_trade_scan_now(
+    scan_id: Optional[str] = Query(None, min_length=1, max_length=128),
+    auth: bool = Depends(verify_api_key),
+):
     """Manually trigger auto-trade scan."""
+    if scan_id is None:
+        scan_id = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     account = await repo.load_manual_account(for_execution=True)
     paper_desk.project_account(account)
     if not account.get("auto_trade_enabled", False):
@@ -546,7 +551,7 @@ async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
         }
         await execute_paper_order(PaperOrderRequest(**payload), auth)
 
-    executed = await paper_desk.auto_trade_scan(upstox_engine, execute=execute)
+    executed = await paper_desk.auto_trade_scan(upstox_engine, execute=execute, scan_id=scan_id)
     return {"status": "success", "data": {"executed": executed}}
 
 # The review trial has its own ledger and never submits broker orders.

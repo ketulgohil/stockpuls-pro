@@ -716,12 +716,16 @@ class PaperTradingDesk:
         config = self.auto_trade_config
         quotes = engine.get_latest_quotes()
         if scan_id is None:
-            engine_time = getattr(engine, "now", None)
-            if engine_time is not None:
-                scan_id = engine_time.isoformat() if hasattr(engine_time, "isoformat") else str(engine_time)
-            else:
-                metadata = engine.metadata() if callable(getattr(engine, "metadata", None)) else {}
-                scan_id = metadata.get("session_date") or datetime.now(timezone.utc).date().isoformat()
+            metadata = engine.metadata() if callable(getattr(engine, "metadata", None)) else {}
+            scan_id = (
+                getattr(engine, "scan_id", None)
+                or metadata.get("scan_id")
+                or metadata.get("scan_timestamp")
+                or datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            )
+        scan_id = str(scan_id).strip()
+        if not scan_id:
+            raise ValueError("scan_id must not be empty")
 
         # Check current open positions count
         open_positions = [p for p in self.positions if p["status"] == "OPEN"]
@@ -805,7 +809,8 @@ class PaperTradingDesk:
                 self.execute_buy(**request, engine=engine)
             else:
                 request["idempotency_key"] = auto_trade_idempotency_key(
-                    scan_id or datetime.now(timezone.utc).date().isoformat(), symbol, "BUY", signal,
+                    scan_id or datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                    symbol, "BUY", signal,
                 )
                 await execute(**request)
             return {"symbol": symbol, "qty": qty, "sl": sl, "target": target, "entry": ltp}

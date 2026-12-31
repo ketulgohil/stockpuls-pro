@@ -292,6 +292,14 @@ authoritative; Redis is optional and is not a source of truth.
 - **Live Redis:** **not verified: no isolated live Redis available.** Neither
   `REDIS_URL` nor legacy `CACHE_REDIS_URL` was configured. No Redis endpoint
   was contacted, and no Redis keys were read or deleted.
+- **UTC rollover Lua reconciliation (2026-12-31):** `venv/bin/python -m
+  pytest -q tests/test_db_usage_stabilization.py --disable-warnings
+  --tb=short` — **48 passed**. Full backend suite with the disposable
+  PostgreSQL test URL and Redis URLs disabled — **978 passed** (warnings
+  suppressed in the verification output).
+  Tests cover same-month and cross-month rollovers, single-key argument/result
+  handling, and journal replay after restart. Redis behavior was exercised
+  through an in-memory `eval` test double; live Lua execution was not verified.
 - **Safety boundary:** no production Redis/database connection, paid
   provisioning, production environment change, Redis flush, deployment, merge,
   or paper-execution/approval bypass was performed. No state was cleared to

@@ -99,17 +99,17 @@ class UsageTracker:
     _REDIS_RECONCILE_AND_INCREMENT = """
 local fields = {'queries', 'result_bytes', 'requests'}
 local result = {}
-local operation = ARGV[13] or ''
+local operation = ARGV[2 * #KEYS * #fields + 1] or ''
 local apply_delta = true
 if operation ~= '' then
   apply_delta = redis.call('HSETNX', KEYS[1], '__db_usage_op:' .. operation, '1') == 1
 end
-for period = 1, 2 do
-  for field = 1, 3 do
-    local index = (period - 1) * 3 + field
+for period = 1, #KEYS do
+  for field = 1, #fields do
+    local index = (period - 1) * #fields + field
     local current = tonumber(redis.call('HGET', KEYS[period], fields[field]) or '0')
     local checkpoint = tonumber(ARGV[index])
-    local delta = tonumber(ARGV[6 + index])
+    local delta = tonumber(ARGV[#KEYS * #fields + index])
     local value = math.max(current, checkpoint)
     if apply_delta then
       value = value + delta
@@ -199,8 +199,8 @@ return result
         else:
             values = [int(value) for value in result]
             totals = [
-                dict(zip(self._FIELDS, values[index:index + 3]))
-                for index in (0, 3)
+                dict(zip(self._FIELDS, values[index:index + len(self._FIELDS)]))
+                for index in range(0, len(values), len(self._FIELDS))
             ]
         for (period, key), entry in zip(periods, totals):
             self.data[period][key] = {field: int(entry[field]) for field in self._FIELDS}

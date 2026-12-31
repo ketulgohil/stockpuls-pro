@@ -857,6 +857,116 @@ def test_shutdown_flush_and_utc_rollover_persist_all_pending_periods(tmp_path):
     assert persisted["monthly"]["2026-07"]["queries"] == 2
 
 
+class _RolloverRedis:
+    """Model the dynamic argument layout while requiring a dynamic Lua script."""
+
+    def __init__(self):
+        self.values = {}
+        self.operations = set()
+        self.calls = []
+        self.offline = False
+
+    def eval(self, script, numkeys, *args):
+        if self.offline:
+            raise ConnectionError("Redis offline")
+        assert "for period = 1, #KEYS do" in script
+        assert "ARGV[2 * #KEYS * #fields + 1]" in script
+        assert "ARGV[#KEYS * #fields + index]" in script
+        keys = args[:numkeys]
+        width = 3 * numkeys
+        checkpoints = args[numkeys:numkeys + width]
+        increments = args[numkeys + width:numkeys + 2 * width]
+        operation = args[numkeys + 2 * width]
+        assert len(args) == numkeys + 2 * width + 1
+        apply = not operation or operation not in self.operations
+        if operation:
+            self.operations.add(operation)
+        result = []
+        for position, key in enumerate(keys):
+            values = self.values.setdefault(key, {})
+            for field_index, field in enumerate(("queries", "result_bytes", "requests")):
+                index = position * 3 + field_index
+                values[field] = max(
+                    values.get(field, 0), int(checkpoints[index])
+                ) + (int(increments[index]) if apply else 0)
+                result.append(values[field])
+        self.calls.append((numkeys, operation))
+        return result
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected_months"),
+    [
+        (datetime(2026, 6, 7, 23, 59, tzinfo=timezone.utc),
+         datetime(2026, 6, 8, 0, 1, tzinfo=timezone.utc), {"2026-06": 5}),
+        (datetime(2026, 6, 30, 23, 59, tzinfo=timezone.utc),
+         datetime(2026, 7, 1, 0, 1, tzinfo=timezone.utc),
+         {"2026-06": 3, "2026-07": 2}),
+    ],
+)
+def test_redis_pending_rollover_with_single_key_batch(
+    tmp_path, before, after, expected_months
+):
+    from core import db_usage
+
+    redis = _RolloverRedis()
+    current = [before]
+    tracker = db_usage.UsageTracker(
+        path=str(tmp_path / "usage.json"), clock=lambda: current[0],
+        redis_client=redis,
+    )
+    tracker.record_local(queries=3)
+    current[0] = after
+    tracker.record_local(queries=2)
+    tracker.flush()
+    day_before, day_after = before.strftime("%Y-%m-%d"), after.strftime("%Y-%m-%d")
+    assert redis.values[tracker._redis_key("daily", day_before)]["queries"] == 3
+    assert redis.values[tracker._redis_key("daily", day_after)]["queries"] == 2
+    for month, expected in expected_months.items():
+        assert redis.values[tracker._redis_key("monthly", month)]["queries"] == expected
+    if before.month == after.month:
+        assert any(count == 1 and operation for count, operation in redis.calls)
+
+
+@pytest.mark.parametrize(
+    ("before_day", "after_day", "monthly"),
+    [
+        ("2026-06-07", "2026-06-08", {"2026-06": 5}),
+        ("2026-06-30", "2026-07-01", {"2026-06": 3, "2026-07": 2}),
+    ],
+)
+def test_replay_persisted_rollover_journal(tmp_path, before_day, after_day, monthly):
+    from core import db_usage
+
+    before = datetime.fromisoformat(before_day + "T23:59:00+00:00")
+    after = datetime.fromisoformat(after_day + "T00:01:00+00:00")
+    current = [before]
+    path = tmp_path / "usage.json"
+    redis = _RolloverRedis()
+    redis.offline = True
+    offline = db_usage.UsageTracker(
+        path=str(path), clock=lambda: current[0], redis_client=redis,
+    )
+    offline.record_local(queries=3)
+    current[0] = after
+    offline.record_local(queries=2)
+    offline.flush()
+    journal = json.loads(path.read_text())["_usage_operations"]
+    if before.month == after.month:
+        assert any(len(operation["periods"]) == 1 for operation in journal.values())
+    redis.offline = False
+    recovered = db_usage.UsageTracker(
+        path=str(path), clock=lambda: current[0], redis_client=redis,
+    )
+    recovered.flush()
+    recovered.flush()
+    assert redis.values[recovered._redis_key("daily", before_day)]["queries"] == 3
+    assert redis.values[recovered._redis_key("daily", after_day)]["queries"] == 2
+    for month, expected in monthly.items():
+        assert redis.values[recovered._redis_key("monthly", month)]["queries"] == expected
+    assert not json.loads(path.read_text()).get("_usage_operations")
+
+
 def test_concurrent_trackers_keep_daily_and_monthly_totals(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
     from core import db_usage

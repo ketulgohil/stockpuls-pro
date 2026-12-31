@@ -115,6 +115,26 @@ def metrics_snapshot() -> tuple[dict[str, int], dict[str, int]]:
 # ---------------------------------------------------------------------------
 REDIS_URL = os.getenv("REDIS_URL") or os.getenv("CACHE_REDIS_URL")
 DEFAULT_TTL = 300  # 5 minutes
+DEFAULT_MAX_TTL_SECONDS = 3600
+NAMESPACE_MAX_TTL_SECONDS = {
+    "stock": 3600,
+    "indicator": 3600,
+    "price": 300,
+    "market-sessions": 3600,
+    "market-overview": 300,
+    "market-movers": 300,
+    "market-pulse": 300,
+    "market-breadth": 300,
+    "dashboard-macro": 300,
+    "dashboard-signals": 600,
+    "dashboard-stock-detail": 600,
+    "scanner-universe": 86400,
+    "scanner-daily": 1800,
+    "scanner-orb": 300,
+    "alert-rules": 300,
+    "alert-clock": 60,
+    "backtest-results": 86400,
+}
 _EPOCH_TTL = 300
 _GET_WRITE_EPOCH = """
 local epoch = redis.call('GET', KEYS[1])
@@ -141,6 +161,33 @@ def _positive_env(name: str, default: float) -> float:
         return value if 0 < value < 300 else default
     except ValueError:
         return default
+
+
+def _max_ttl_env_name(namespace: str) -> str:
+    normalized = "".join(char if char.isalnum() else "_" for char in namespace.upper())
+    return f"CACHE_MAX_TTL_{normalized}"
+
+
+def _resolve_max_ttl(namespace: str, explicit: Optional[int] = None) -> int:
+    """Resolve per-namespace max TTL: explicit arg > env override > namespace default."""
+    if explicit is not None:
+        try:
+            value = int(explicit)
+            if value > 0:
+                return value
+        except (TypeError, ValueError):
+            pass
+    if namespace:
+        for env_name in (_max_ttl_env_name(namespace), f"CACHE_MAX_TTL_{namespace.upper()}"):
+            raw = os.getenv(env_name)
+            if raw:
+                try:
+                    value = int(float(raw))
+                    if value > 0:
+                        return value
+                except (TypeError, ValueError):
+                    pass
+    return int(NAMESPACE_MAX_TTL_SECONDS.get(namespace, DEFAULT_MAX_TTL_SECONDS))
 
 
 def _prefix_pattern(prefix: str) -> str:
@@ -242,9 +289,26 @@ class RedisCache:
             logger.warning("Redis GET failed; using local fallback")
             return False, None
 
+    async def capture_write_epoch(self, epoch_key: str) -> tuple[bool, Optional[str]]:
+        """Capture the namespace write epoch before source retrieval."""
+        if not await self._ensure_connected():
+            return False, None
+        try:
+            epoch = await self._client.eval(
+                _GET_WRITE_EPOCH, 1, epoch_key, uuid4().hex, _EPOCH_TTL,
+            )
+            if not isinstance(epoch, str) or not epoch:
+                return False, None
+            return True, epoch
+        except Exception:
+            await self._disconnect()
+            logger.warning("Redis epoch capture failed; using local fallback")
+            return False, None
+
     async def set(
         self, key: str, value: Any, ttl: Optional[int] = None, *,
-        epoch_key: Optional[str] = None, is_current: Optional[Callable[[], bool]] = None,
+        epoch_key: Optional[str] = None, epoch: Optional[str] = None,
+        is_current: Optional[Callable[[], bool]] = None,
     ) -> Optional[bool]:
         """Return None if fenced, False if unavailable, or True if committed."""
         if not await self._ensure_connected():
@@ -253,7 +317,8 @@ class RedisCache:
             client = self._client
             encoded = json.dumps(value)
             if epoch_key is not None:
-                epoch = await client.eval(_GET_WRITE_EPOCH, 1, epoch_key, uuid4().hex, _EPOCH_TTL)
+                if epoch is None:
+                    return None
                 if is_current is not None and not is_current():
                     return None
                 written = await client.eval(_FENCED_SET, 2, key, epoch_key, epoch, encoded, ttl or self.default_ttl)
@@ -616,20 +681,47 @@ class _KeyVersion:
     """An identity token retained only while an operation uses this version."""
 
 
+class _FillGeneration:
+    """A cache fill generation captured before source-data retrieval."""
+
+    __slots__ = ("cache_key", "version", "clear_generation", "epoch", "shared_allowed")
+
+    def __init__(
+        self,
+        cache_key: str,
+        version: _KeyVersion,
+        clear_generation: int,
+        epoch: Optional[str],
+        shared_allowed: bool,
+    ):
+        self.cache_key = cache_key
+        self.version = version
+        self.clear_generation = clear_generation
+        self.epoch = epoch
+        self.shared_allowed = shared_allowed
+
+
 class Cache:
     """
     Unified cache that uses Redis when available, otherwise falls back to memory.
     Provides both sync (for legacy) and async (for FastAPI) interfaces.
     """
 
-    def __init__(self, ttl_seconds: int = DEFAULT_TTL, namespace: str = "", max_size: int = 10_000):
+    def __init__(
+        self,
+        ttl_seconds: int = DEFAULT_TTL,
+        namespace: str = "",
+        max_size: int = 10_000,
+        max_ttl_seconds: Optional[int] = None,
+    ):
         self.ttl = ttl_seconds
         self.namespace = namespace
+        self.max_ttl_seconds = _resolve_max_ttl(namespace, max_ttl_seconds)
         configured_prefix = os.getenv("REDIS_KEY_PREFIX", "").strip(":")
         environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
         self.key_prefix = configured_prefix or (f"stockpulse:{environment}" if REDIS_URL else "")
         self._redis = RedisCache(default_ttl=ttl_seconds)
-        self._memory = MemoryCache(ttl_seconds=ttl_seconds, max_size=max_size)
+        self._memory = MemoryCache(ttl_seconds=self._effective_ttl(ttl_seconds), max_size=max_size)
         self._state_lock = threading.RLock()
         self._flights: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task] = {}
         self._versions: WeakValueDictionary[str, _KeyVersion] = WeakValueDictionary()
@@ -648,11 +740,17 @@ class Cache:
         return ":".join(part for part in (self.key_prefix, self.namespace, key) if part)
 
     def _effective_ttl(self, ttl: Optional[int] = None) -> Optional[int]:
-        """Return the bounded TTL; conservation mode extends TTLs instead of bypassing cache."""
+        """Return the bounded TTL; conservation mode extends but never exceeds namespace max."""
         base = self.ttl if ttl is None else ttl
-        if base is None or base <= 0 or not _conservation_mode_enabled():
+        if base is None or base <= 0:
             return base
-        return max(int(base), int(round(base * _conservation_ttl_multiplier())))
+        effective = int(base)
+        if _conservation_mode_enabled():
+            effective = max(effective, int(round(base * _conservation_ttl_multiplier())))
+        max_ttl = getattr(self, "max_ttl_seconds", None)
+        if max_ttl is not None and max_ttl > 0:
+            effective = min(effective, int(max_ttl))
+        return effective
 
     def notification_channel(self, event: str) -> str:
         if not self.namespace:
@@ -749,9 +847,12 @@ class Cache:
 
     def _write_result(
         self, cache_key: str, version: _KeyVersion, written: Optional[bool], value: Any, ttl: Optional[int],
+        clear_generation: Optional[int] = None,
     ) -> None:
         with self._state_lock:
             if written is None or self._versions.get(cache_key) is not version:
+                return
+            if clear_generation is not None and self._clear_generation != clear_generation:
                 return
             if written:
                 self._memory.delete(cache_key)
@@ -772,6 +873,82 @@ class Cache:
     def _shared_state(self, cache_key: str) -> tuple[_KeyVersion, bool, Optional[int]]:
         with self._state_lock:
             return self._current_version(cache_key), self._block_shared, self._pending.get(cache_key)
+
+    def _generation_is_current_locked(self, generation: _FillGeneration) -> bool:
+        return (
+            self._clear_generation == generation.clear_generation
+            and self._versions.get(generation.cache_key) is generation.version
+        )
+
+    def _backend_uses_epoch(self) -> bool:
+        return isinstance(self._redis, RedisCache) or callable(getattr(self._redis, "eval", None))
+
+    async def capture_generation(self, key: str) -> _FillGeneration:
+        """Capture local version + Redis write epoch BEFORE source retrieval."""
+        cache_key = self._key(key)
+        with self._state_lock:
+            blocked = self._block_shared
+            pending = self._pending.get(cache_key)
+        if pending is not None and not blocked:
+            await self._invalidate_redis_async(cache_key, pending)
+        with self._state_lock:
+            version = self._current_version(cache_key)
+            clear_generation = self._clear_generation
+            blocked = self._block_shared
+            pending = self._pending.get(cache_key)
+        shared_allowed = not blocked and pending is None
+        epoch = None
+        if shared_allowed and isinstance(self._redis, RedisCache):
+            shared_allowed, epoch = await self._redis.capture_write_epoch(self._epoch_key)
+        elif shared_allowed and self._backend_uses_epoch():
+            try:
+                captured = await self._redis.eval(
+                    _GET_WRITE_EPOCH, 1, self._epoch_key, uuid4().hex, _EPOCH_TTL,
+                )
+            except Exception:
+                _record_cache_metric("redis_errors")
+                shared_allowed = False
+            else:
+                if isinstance(captured, str) and captured:
+                    epoch = captured
+                else:
+                    shared_allowed = False
+        return _FillGeneration(cache_key, version, clear_generation, epoch, shared_allowed)
+
+    def capture_generation_sync(self, key: str) -> _FillGeneration:
+        """Capture local version + sync Redis write epoch BEFORE source retrieval."""
+        cache_key = self._key(key)
+        with self._state_lock:
+            blocked = self._block_shared
+            pending = self._pending.get(cache_key)
+        if pending is not None and not blocked:
+            client = self._sync_redis()
+            if client is not None:
+                self._invalidate_redis_sync(client, cache_key, pending)
+        with self._state_lock:
+            version = self._current_version(cache_key)
+            clear_generation = self._clear_generation
+            blocked = self._block_shared
+            pending = self._pending.get(cache_key)
+        shared_allowed = not blocked and pending is None
+        epoch = None
+        if shared_allowed:
+            client = self._sync_redis()
+            if client is None:
+                shared_allowed = False
+            else:
+                try:
+                    epoch = client.eval(
+                        _GET_WRITE_EPOCH, 1, self._epoch_key, uuid4().hex, _EPOCH_TTL,
+                    )
+                    if not isinstance(epoch, str) or not epoch:
+                        shared_allowed = False
+                        epoch = None
+                except Exception:
+                    self._sync_failure(client)
+                    shared_allowed = False
+                    epoch = None
+        return _FillGeneration(cache_key, version, clear_generation, epoch, shared_allowed)
 
     def _publish_invalidation_sync(self, client, cache_key: str) -> None:
         if self.namespace:
@@ -808,23 +985,40 @@ class Cache:
                 self._sync_failure(client)
         return self._read_result(cache_key, version, False)
 
-    def set(self, key: str, value: Any):
+    def set(self, key: str, value: Any, *, generation: Optional[_FillGeneration] = None):
         cache_key = self._key(key)
-        version, blocked, pending = self._shared_state(cache_key)
-        client = None if blocked else self._sync_redis()
+        if generation is None:
+            generation = self.capture_generation_sync(key)
+        if generation.cache_key != cache_key:
+            return
+        with self._state_lock:
+            if not self._generation_is_current_locked(generation):
+                return
+            blocked = self._block_shared
+            pending = self._pending.get(cache_key)
+        version = generation.version
         written = False
         effective_ttl = self._effective_ttl()
-        if client is not None and (pending is None or self._invalidate_redis_sync(client, cache_key, pending)[0]):
-            try:
-                encoded = json.dumps(value)
-                epoch = client.eval(_GET_WRITE_EPOCH, 1, self._epoch_key, uuid4().hex, _EPOCH_TTL)
-                if not self._can_write_shared(cache_key, version):
-                    return
-                committed = client.eval(_FENCED_SET, 2, cache_key, self._epoch_key, epoch, encoded, effective_ttl)
-                written = True if committed else None
-            except Exception:
-                self._sync_failure(client)
-        self._write_result(cache_key, version, written, value, effective_ttl)
+        if generation.shared_allowed and not blocked and pending is None:
+            client = self._sync_redis()
+            if client is not None:
+                try:
+                    encoded = json.dumps(value)
+                    with self._state_lock:
+                        if not self._generation_is_current_locked(generation):
+                            return
+                    if not self._can_write_shared(cache_key, version):
+                        return
+                    committed = client.eval(
+                        _FENCED_SET, 2, cache_key, self._epoch_key,
+                        generation.epoch, encoded, effective_ttl,
+                    )
+                    written = True if committed else None
+                except Exception:
+                    self._sync_failure(client)
+        self._write_result(
+            cache_key, version, written, value, effective_ttl, generation.clear_generation,
+        )
 
     def invalidate_sync(self, key: str) -> bool:
         """Invalidate immediately using native sync Redis, even from a running loop."""
@@ -879,29 +1073,66 @@ class Cache:
                 available, value = await self._redis.lookup(cache_key)
             else:
                 value = await self._redis.get(cache_key)
+                if self._backend_uses_epoch() and isinstance(value, str):
+                    try:
+                        value = json.loads(value)
+                    except (TypeError, ValueError):
+                        pass
                 available = value is not None or getattr(self._redis, "_connected", False)
             return self._read_result(cache_key, version, available, value)
         return self._read_result(cache_key, version, False)
 
-    async def aset(self, key: str, value: Any, ttl: Optional[int] = None):
-        await self._aset(key, value, ttl)
+    async def aset(
+        self, key: str, value: Any, ttl: Optional[int] = None, *,
+        generation: Optional[_FillGeneration] = None,
+    ):
+        await self._aset(key, value, ttl, generation=generation)
 
-    async def _aset(self, key: str, value: Any, ttl: Optional[int], version: Optional[_KeyVersion] = None):
+    async def _aset(
+        self, key: str, value: Any, ttl: Optional[int],
+        version: Optional[_KeyVersion] = None,
+        generation: Optional[_FillGeneration] = None,
+    ):
         cache_key = self._key(key)
-        current, blocked, pending = self._shared_state(cache_key)
-        if version is not None and version is not current:
+        if generation is None:
+            generation = await self.capture_generation(key)
+        if generation.cache_key != cache_key:
             return
+        with self._state_lock:
+            if not self._generation_is_current_locked(generation):
+                return
+            if version is not None and version is not generation.version:
+                return
+            blocked = self._block_shared
+            pending = self._pending.get(cache_key)
+        current = generation.version
         written = False
         effective_ttl = self._effective_ttl(ttl or self.ttl)
-        if not blocked and (pending is None or await self._invalidate_redis_async(cache_key, pending)):
+        if generation.shared_allowed and not blocked and pending is None:
             if isinstance(self._redis, RedisCache):
                 written = await self._redis.set(
                     cache_key, value, effective_ttl, epoch_key=self._epoch_key,
+                    epoch=generation.epoch,
                     is_current=lambda: self._can_write_shared(cache_key, current),
                 )
+            elif self._backend_uses_epoch():
+                try:
+                    if not self._can_write_shared(cache_key, current):
+                        return
+                    committed = await self._redis.eval(
+                        _FENCED_SET, 2, cache_key, self._epoch_key,
+                        generation.epoch, json.dumps(value), effective_ttl,
+                    )
+                    written = True if committed else None
+                except Exception:
+                    _record_cache_metric("redis_errors")
+                    logger.warning("Redis SET failed; using local fallback")
+                    written = False
             else:
                 written = await self._redis.set(cache_key, value, effective_ttl)
-        self._write_result(cache_key, current, written, value, effective_ttl)
+        self._write_result(
+            cache_key, current, written, value, effective_ttl, generation.clear_generation,
+        )
 
     async def aget_or_set(self, key: str, fetch: Callable[[], Any], ttl: Optional[int] = None) -> Any:
         """Coalesce concurrent misses for one process; never cache failed fetches."""
@@ -910,13 +1141,14 @@ class Cache:
             return value
         flight = (asyncio.get_running_loop(), self._key(key))
 
-        async def fill(version: _KeyVersion):
+        async def fill():
             cached_value = await self.aget(key)
             if cached_value is not None:
                 return cached_value
+            generation = await self.capture_generation(key)
             result = await fetch()
             if result is not None:
-                await self._aset(key, result, ttl, version)
+                await self._aset(key, result, ttl, generation=generation)
             return result
 
         def remove(done: asyncio.Task):
@@ -927,7 +1159,7 @@ class Cache:
         with self._state_lock:
             task = self._flights.get(flight)
             if task is None:
-                task = asyncio.create_task(fill(self._current_version(flight[1])))
+                task = asyncio.create_task(fill())
                 self._flights[flight] = task
                 task.add_done_callback(remove)
         return await asyncio.shield(task)
@@ -935,13 +1167,29 @@ class Cache:
     async def _invalidate_redis_async(self, cache_key: str, version: int) -> bool:
         if isinstance(self._redis, RedisCache):
             deleted = await self._redis.delete(cache_key, epoch_key=self._epoch_key)
+        elif self._backend_uses_epoch():
+            try:
+                await self._redis.eval(_FENCED_DELETE, 2, cache_key, self._epoch_key)
+                deleted = True
+            except Exception:
+                _record_cache_metric("redis_errors")
+                logger.warning("Redis DELETE failed; local entries invalidated")
+                deleted = False
         else:
             deleted = await self._redis.delete(cache_key)
-        if not deleted and (isinstance(self._redis, RedisCache) or not getattr(self._redis, "_connected", False)):
+        if not deleted and (self._backend_uses_epoch() or not getattr(self._redis, "_connected", False)):
             return False
         ready = self._finish_invalidation(cache_key, version)
-        if self.namespace and hasattr(self._redis, "publish_invalidation"):
-            await self._redis.publish_invalidation(self.notification_channel("invalidate"), self._invalidation_message(cache_key))
+        if self.namespace:
+            publisher = getattr(self._redis, "publish_invalidation", None)
+            if callable(publisher):
+                await publisher(self.notification_channel("invalidate"), self._invalidation_message(cache_key))
+            else:
+                publish = getattr(self._redis, "publish", None)
+                if callable(publish):
+                    result = publish(self.notification_channel("invalidate"), self._invalidation_message(cache_key))
+                    if asyncio.iscoroutine(result):
+                        await result
         return ready
 
     async def invalidate_async(self, key: str) -> bool:
@@ -959,6 +1207,15 @@ class Cache:
             if isinstance(self._redis, RedisCache):
                 cleared = await self._redis.clear_prefix(prefix, epoch_key=self._epoch_key)
             else:
+                if self._backend_uses_epoch():
+                    delete = getattr(self._redis, "delete", None)
+                    if callable(delete):
+                        try:
+                            result = delete(self._epoch_key)
+                            if asyncio.iscoroutine(result):
+                                await result
+                        except Exception:
+                            _record_cache_metric("redis_errors")
                 cleared = await self._redis.clear_prefix(prefix)
             if cleared:
                 self._finish_clear(generation, pending_cutoff)
@@ -989,9 +1246,10 @@ def cached(cache_instance: Cache):
             result = cache_instance.get(key)
             if result is not None:
                 return result
+            generation = cache_instance.capture_generation_sync(key)
             result = func(*args, **kwargs)
             if result is not None:
-                cache_instance.set(key, result)
+                cache_instance.set(key, result, generation=generation)
             return result
         return wrapper
     return decorator
@@ -1006,9 +1264,10 @@ def async_cached(cache_instance: Cache):
             result = await cache_instance.aget(key)
             if result is not None:
                 return result
+            generation = await cache_instance.capture_generation(key)
             result = await func(*args, **kwargs)
             if result is not None:
-                await cache_instance.aset(key, result)
+                await cache_instance.aset(key, result, generation=generation)
             return result
         return wrapper
     return decorator

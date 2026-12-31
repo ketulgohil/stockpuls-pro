@@ -269,27 +269,12 @@ authoritative; Redis is optional and is not a source of truth.
   tests/test_paper_idempotency_stabilization.py` — **63 passed, 118
   warnings**. The disposable PostgreSQL fixture was available and the scan
   replay regression executed.
-- **Full backend suite:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local
-  disposable PostgreSQL> venv/bin/python -m pytest -q` — **945 passed, 12
-  failed, 631 warnings**. The latest run's exact failures:
-  `tests/test_paper_trading_accounting.py::test_apply_capital_movement_authoritative_db_and_reconcile`,
-  `::test_apply_capital_movement_uses_authoritative_db_account_state`,
-  `::test_concurrent_competing_withdrawals_prevent_overspending`,
-  `::test_derived_snapshot_failure_does_not_abort_committed_movement`,
-  `::test_trade_cash_movements_preserve_authoritative_balance`,
-  `::test_reset_replaces_authoritative_balance_not_stale_desk_balance`;
-  `tests/test_upstox_api.py::test_paper_portfolio_endpoint`,
-  `::test_paper_trading_order_flow`,
-  `::test_paper_order_rejects_missing_quote_without_committing_cash`,
-  `::test_paper_order_ledger_uses_validated_fill_price`,
-  `::test_paper_close_rejects_missing_quote_without_committing_cash`,
-  `::test_paper_close_ledger_uses_validated_fill_price`. Failure tracebacks
-  observed paper execution suspension for `manual_desk` (including
-  `ExecutionSuspendedError` / HTTP 503). The run did not establish whether
-  suspension state existed before these tests or when/how it arose; root cause
-  is not independently established. These failures are not characterized as
-  environmental and the backend suite is not green. No state was cleared to
-  force a pass; the latest full-suite result remains non-green.
+ - **Full backend suite:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local
+   disposable PostgreSQL> venv/bin/python -m pytest -q` — **957 passed, 630
+   warnings**. Paper-trading tests now create a unique disposable schema per
+   test and use temporary local state/deny-marker paths. Dedicated suspension,
+   reconciliation, restart-recovery, and approval-gate tests remain on their
+   explicit isolation fixture.
 - **Frontend:** `npm --prefix frontend test -- --run` — **244 passed (50
   files)**; `npm run typecheck` — passed; `npm run lint` — passed with zero
   ESLint warnings. Vitest emitted existing test stderr about table markup and

@@ -55,6 +55,8 @@ def test_worker_retries_unconfirmed_exit_without_resending_confirmed_fill(settin
             raise telegram.TelegramError("Rate limited", retry_after=45)
 
     monkeypatch.setattr(telegram, "send_telegram", sender)
+    monkeypatch.setattr(paper_telegram, "_migrate_legacy_outbox", lambda *_args: False)
+    monkeypatch.setattr(paper_telegram, "_drain_durable_outbox", lambda *_args: (0, None))
     assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 45
     assert len(telegram.read_json(receipts)["sent"]) == 1
 
@@ -100,9 +102,14 @@ def test_worker_idle_polls_use_outbox_not_full_ledger(settings, monkeypatch):
         "chat_id": "-100",
         "paper_trades_since": "2026-12-07T05:00:00+00:00",
     })
-    telegram.write_json(ledger, {"positions": []})
+    telegram.write_json(ledger, {"positions": [{
+        "id": "legacy", "symbol": "OLD", "quantity": 1, "entry_price": 10,
+        "created_at": "2026-12-07T10:35:00+05:30", "closed_at": None, "status": "OPEN",
+    }]})
     sent = []
     monkeypatch.setattr(telegram, "send_telegram", lambda credentials, text: sent.append(text))
+    monkeypatch.setattr(telegram, "send_paper_message",
+                        lambda credentials, config, text: sent.append(text))
 
     loaded = []
     original = paper_telegram._load_document
@@ -113,16 +120,44 @@ def test_worker_idle_polls_use_outbox_not_full_ledger(settings, monkeypatch):
         return original(path, default)
 
     monkeypatch.setattr(paper_telegram, "_load_document", count_ledger)
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
+    class Outbox:
+        def __init__(self):
+            self.entries = []
+
+        def enqueue_many(self, entries):
+            self.entries.extend(entries)
+
+        def claim(self, **_kwargs):
+            rows = [{**entry, "id": entry["idempotency_key"], "claim_token": "test"}
+                    for entry in self.entries]
+            self.entries.clear()
+            return rows
+
+        def mark_dispatched(self, *_args, **_kwargs):
+            return True
+
+    repo = Outbox()
+
+    def migrate_once(path, since):
+        if not repo.entries and not getattr(migrate_once, "done", False):
+            migrate_once.done = True
+            positions = paper_telegram._load_document(path, dict)["positions"]
+            repo.enqueue_many(paper_telegram.build_paper_telegram_outbox_events(path, positions))
+        return True
+
+    monkeypatch.setattr(paper_telegram, "_migrate_legacy_outbox", migrate_once)
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
+    assert loaded == [str(ledger)]
+    assert len(sent) == 1 and "OLD" in sent[0]
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert loaded == [str(ledger)]
 
     ledger.write_text('{"positions": [{"id": "new", "symbol": "NEW", "quantity": 1, '
                       '"entry_price": 10, "created_at": "2026-12-07T10:35:00+05:30", '
                       '"closed_at": null, "status": "OPEN"}]}')
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
-    assert loaded == [str(ledger), str(ledger)]
-    assert len(sent) == 1 and "Paper buy filled" in sent[0]
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
+    assert loaded == [str(ledger)]
+    assert len(sent) == 1 and "OLD" in sent[0] and "NEW" not in sent[0]
 
 
 def test_published_outbox_delivers_without_reading_full_ledger(settings, monkeypatch):
@@ -140,6 +175,8 @@ def test_published_outbox_delivers_without_reading_full_ledger(settings, monkeyp
     }])
     sent = []
     monkeypatch.setattr(telegram, "send_telegram", lambda credentials, text: sent.append(text))
+    monkeypatch.setattr(paper_telegram, "_migrate_legacy_outbox", lambda *_args: False)
+    monkeypatch.setattr(paper_telegram, "_drain_durable_outbox", lambda *_args: (0, None))
     original = paper_telegram._load_document
 
     def forbid_ledger(path, default):

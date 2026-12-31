@@ -141,6 +141,18 @@ Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_UR
 - Before production: test an isolated staging namespace/open Redis, verify backend tests and trade invariants, compare equivalent API workloads and provider-measured Neon usage, verify Redis error/fallback counters at `/metrics` using the operator `X-API-Key` header, and have an operator confirm the provider credential rotation.
 - Cost basis: no paid services were provisioned or pricing changed. Local benchmark evidence shows 100% reduction in measured DB result bytes on healthy cached derived reads (e.g., 4,026,000 → 0 DB bytes per 200 dashboard-signal reads); Redis traffic moves roughly the cached payload size plus command overhead to Redis. This is a local estimate only; confirm production Neon egress/cost from provider billing after staging.
 
+### Task 8 follow-up verification (2026-12-31)
+
+- Paper Telegram contract tests: **31 passed** across `test_paper_telegram.py`,
+  `test_paper_telegram_phase2.py`, and `test_paper_telegram_stabilization.py`.
+  The migration regression verifies one legacy-ledger read and delivery, idle
+  subsequent polls without rereading, and no resend after a later legacy write.
+  File-only fallback remains covered by stabilization tests.
+- Full backend suite with the disposable PostgreSQL environment: **925 passed,
+  1 failed, 343 warnings**. The only failure is the known baseline
+  `TestSentinelAPI::test_trigger_routine_valid` (`503 != 200`); no paper Telegram
+  failures remain.
+
 ## Redis/Neon stabilization — Task 8 evidence (2026-12-31)
 
 ### Regression map

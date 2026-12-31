@@ -352,7 +352,7 @@ def test_redis_failure_preserves_pending_event(outbox_db, monkeypatch):
     delay = paper_telegram.deliver_paper_telegram(
         ledger, receipts, outbox=Repo(),
     )
-    assert delay == 5
+    assert delay == 60
     assert len(delivered) == 1 and "INFY" in delivered[0] and "Paper buy filled" in delivered[0]
 
     with outbox_db.sync_factory() as session:
@@ -360,7 +360,7 @@ def test_redis_failure_preserves_pending_event(outbox_db, monkeypatch):
         assert row.status == "DISPATCHED" and row.dispatched_at is not None
 
     # Restart / repeated delivery never resends a confirmed event.
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=Repo()) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=Repo()) == 60
     assert len(delivered) == 1
 
 
@@ -377,7 +377,7 @@ def test_durable_delivery_respects_opt_in_rate_limit_and_receipt_dedupe(outbox_d
     telegram.write_json(telegram.CONFIG_PATH, {"bot_token": "123:abc", "chat_id": "-100"})
     sent = []
     monkeypatch.setattr(telegram, "send_telegram", lambda creds, text, **kw: sent.append(text))
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert sent == []
     assert repo.fetch_pending() != []
 
@@ -396,7 +396,7 @@ def test_durable_delivery_respects_opt_in_rate_limit_and_receipt_dedupe(outbox_d
 
     # Retry delivers once; a receipt saved before crash also suppresses re-send.
     monkeypatch.setattr(telegram, "send_telegram", lambda creds, text, **kw: sent.append(text))
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert len(sent) == 1 and "HDFCBANK" in sent[0]
 
     # Second durable row for the same event_id deduplicated by idempotency_key;
@@ -408,7 +408,7 @@ def test_durable_delivery_respects_opt_in_rate_limit_and_receipt_dedupe(outbox_d
         row.status = "PENDING"
         row.dispatched_at = None
         session.commit()
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert len(sent) == 1  # not resent because receipt already recorded event_id
     assert _status_of(outbox_db.sync_factory, row_id) == "DISPATCHED"
 
@@ -460,11 +460,11 @@ def test_legacy_bootstrap_and_durable_outbox_coexist_without_duplicate_send(outb
 
     sent = []
     monkeypatch.setattr(telegram, "send_telegram", lambda creds, text, **kw: sent.append(text))
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert len(sent) == 1 and "SBIN" in sent[0]
     assert event_id in telegram.read_json(receipts)["sent"]
     assert repo.fetch_pending() == []
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert len(sent) == 1
 
 
@@ -512,7 +512,7 @@ async def test_paper_telegram_loop_wakes_immediately_and_uses_fallback(outbox_db
         assert count_after_idle == 0
         assert len(delivered) == 1 and "LT" in delivered[0]
         assert wakeup.waits, "loop must wait on wakeup rather than plain sleep"
-        assert all(t >= 5 for _ch, t in wakeup.waits)
+        assert all(t == 60 for _ch, t in wakeup.waits)
     finally:
         task.cancel()
         try:
@@ -586,11 +586,11 @@ def test_paper_trial_close_enqueues_exit_event_once_and_delivers_both_in_order(o
 
     delivered = []
     monkeypatch.setattr(telegram, "send_telegram", lambda creds, text, **kw: delivered.append(text))
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert len(delivered) == 2
     assert "Paper buy filled" in delivered[0] and "Paper position closed" in delivered[1]
     assert repo.count_pending() == 0
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=repo) == 60
     assert len(delivered) == 2
 
 

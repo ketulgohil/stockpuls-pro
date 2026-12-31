@@ -58,8 +58,8 @@ def test_worker_retries_unconfirmed_exit_without_resending_confirmed_fill(settin
     assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 45
     assert len(telegram.read_json(receipts)["sent"]) == 1
 
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 5
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
     assert len(sent) == 3
     assert "Paper buy filled" in sent[0] and "10:35:00 IST" in sent[0]
     assert sent[1] == sent[2] and "stop loss hit" in sent[2] and "₹-24.00" in sent[2]
@@ -113,14 +113,14 @@ def test_worker_idle_polls_use_outbox_not_full_ledger(settings, monkeypatch):
         return original(path, default)
 
     monkeypatch.setattr(paper_telegram, "_load_document", count_ledger)
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 5
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
     assert loaded == [str(ledger)]
 
     ledger.write_text('{"positions": [{"id": "new", "symbol": "NEW", "quantity": 1, '
                       '"entry_price": 10, "created_at": "2026-12-07T10:35:00+05:30", '
                       '"closed_at": null, "status": "OPEN"}]}')
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
     assert loaded == [str(ledger), str(ledger)]
     assert len(sent) == 1 and "Paper buy filled" in sent[0]
 
@@ -147,7 +147,7 @@ def test_published_outbox_delivers_without_reading_full_ledger(settings, monkeyp
         return original(path, default)
 
     monkeypatch.setattr(paper_telegram, "_load_document", forbid_ledger)
-    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 5
+    assert paper_telegram.deliver_paper_telegram(ledger, receipts) == 60
     assert len(sent) == 1 and "TEST" in sent[0]
 
 

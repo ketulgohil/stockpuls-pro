@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
 import logging
+import os
 from pathlib import Path
 import threading
 import time
@@ -18,6 +19,14 @@ _STATE_STEMS = {"paper_auto_trial", "paper_telegram_receipts", "paper_telegram_o
 PAPER_TELEGRAM_EVENT_NAME = "paper.telegram.trade"
 PAPER_TELEGRAM_WAKEUP_TOPIC = "paper-telegram"
 _PAPER_CLAIM_LEASE_SECONDS = 60.0
+_PAPER_TELEGRAM_MIGRATION_NAMESPACE = "paper_telegram_migrations"
+
+
+def _idle_delay():
+    try:
+        return max(1, int(os.getenv("PAPER_TELEGRAM_IDLE_POLL_SECONDS", "60")))
+    except (TypeError, ValueError):
+        return 60
 
 
 def paper_telegram_wakeup_channel() -> str:
@@ -329,13 +338,61 @@ def _drain_durable_outbox(ledger_path, receipts_path, config, since, credentials
     return delivered_count, None
 
 
+def _migrate_legacy_outbox(ledger_path, since):
+    """Import legacy events and a durable marker in one PostgreSQL transaction."""
+    from core import state_store
+
+    since_key = sha256(since.isoformat().encode()).hexdigest()[:16]
+    marker_key = f"paper_telegram_legacy:{_ledger_scope(ledger_path)}:{since_key}"
+    marker = state_store.load_state(
+        marker_key, namespace=_PAPER_TELEGRAM_MIGRATION_NAMESPACE,
+        default=None, authoritative=True,
+    )
+    if isinstance(marker, dict) and marker.get("migrated"):
+        return True
+
+    legacy = _load_document(_outbox_path(ledger_path), dict)
+    if _outbox_is_valid(legacy, ledger_path, since):
+        positions = legacy["positions"]
+    else:
+        ledger = _load_document(ledger_path, dict)
+        positions = ledger.get("positions", []) if isinstance(ledger, dict) else []
+    entries = build_paper_telegram_outbox_events(ledger_path, positions)
+    saved = state_store.save_state(
+        marker_key, {"migrated": True, "since": since.isoformat()},
+        namespace=_PAPER_TELEGRAM_MIGRATION_NAMESPACE,
+        authoritative=True, outbox_events=entries,
+    )
+    if not saved:
+        raise RuntimeError("Legacy paper Telegram migration was not persisted")
+    return True
+
+
 def deliver_paper_telegram(ledger_path, receipts_path, *, outbox=None, batch_limit=10):
-    """Drain durable pending outbox rows plus legacy outbox/ledger and return next delay."""
+    """Drain durable events and safely migrate legacy events once when PostgreSQL is available."""
     config = telegram.read_json(telegram.CONFIG_PATH)
     since = _event_time(config.get("paper_trades_since"))
     credentials = telegram.telegram_credentials(config)
     if since is None or not credentials:
-        return 5
+        return _idle_delay()
+
+    try:
+        migrated = _migrate_legacy_outbox(ledger_path, since)
+    except Exception as exc:
+        logger.warning("Legacy paper Telegram migration unavailable; using legacy delivery (%s)", type(exc).__name__)
+        migrated = False
+
+    if migrated:
+        try:
+            _durable_sent, durable_delay = _drain_durable_outbox(
+                ledger_path, receipts_path, config, since, credentials, outbox, batch_limit,
+            )
+        except Exception as exc:
+            logger.warning("Durable paper Telegram drain failed; using legacy path (%s)", type(exc).__name__)
+            durable_delay = None
+        if durable_delay is not None:
+            return durable_delay
+        return _idle_delay()
 
     try:
         durable_sent, durable_delay = _drain_durable_outbox(
@@ -382,7 +439,7 @@ def deliver_paper_telegram(ledger_path, receipts_path, *, outbox=None, batch_lim
         delivered_in_batch += 1
         updated_receipts = {"since": since.isoformat(), "sent": sorted(sent)}
         _save_document(receipts_path, updated_receipts)
-    return 5
+    return _idle_delay()
 
 
 async def paper_telegram_loop(ledger_path, *, wakeup=None, outbox=None, channel=None):

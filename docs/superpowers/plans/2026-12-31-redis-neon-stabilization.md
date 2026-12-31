@@ -115,8 +115,8 @@
 - Create/modify: regression tests for any remaining findings
 - Modify: `docs/redis-operations.md`, `docs/superpowers/plans/2026-12-31-redis-neon-stabilization.md`
 
-- [x] Benchmark actual FastAPI endpoints through ASGI/TestClient with real route/decorator/cache code: cold cache, warm cache, expiration simulation, concurrent users, isolated active paper trading, and background usage flush. `tests/benchmarks/bench_app_endpoints_phase2.py`; local figures and scope caveats recorded in `docs/redis-operations.md`.
-- [x] Ensure each plan review-focus finding has named regression coverage: stabilization tests for idempotency, cache fencing, Telegram, outbox, alerts, and DB usage/conservation; benchmark smoke in `tests/test_phase2_endpoint_benchmark.py`.
-- [x] Run backend and frontend suites and record exact outcomes in `docs/redis-operations.md`. Backend: 921 passed, 4 failed (three legacy Telegram expectations and one environment-dependent Sentinel failure); frontend: 244 passed, typecheck/lint pass.
+- [x] Benchmark actual FastAPI endpoints through ASGI/TestClient with real route/decorator/cache code: cold cache, warm cache, actual one-second TTL expiration/refill, concurrent requests, the isolated paper-order route with idempotent retries, and an actual outbox dispatcher worker iteration alongside endpoint load. Local figures and caveats are recorded in `docs/redis-operations.md`.
+- [x] Ensure each of the ten stabilization findings has concrete named regression coverage mapped in `docs/redis-operations.md`; benchmark smoke assertions cover cache counters/expiry, paper order replay, and worker side effects.
+- [x] Run backend and frontend suites and record final outcomes in `docs/redis-operations.md`. Latest backend: 926 passed, 1 environment-dependent Sentinel failure; frontend: 244 passed, typecheck/lint pass.
 - [x] Update `docs/redis-operations.md` with evidence, settings/defaults, thresholds, benchmark results, limitations, and rollback instructions.
 - [x] Final diff check: no production env/config/deploy/migration changes, no Redis flush, PostgreSQL authority preserved.

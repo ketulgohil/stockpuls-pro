@@ -155,58 +155,58 @@ Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_UR
 
 ## Redis/Neon stabilization — Task 8 evidence (2026-12-31)
 
-### Regression map
+### Ten-finding regression map
 
-The review-focus guarantees have named tests:
-
-| Finding | Regression evidence |
+| Finding | Concrete regression evidence |
 |---|---|
-| Paper-order idempotency: required key, duplicate replay, conflict on changed payload | `tests/test_paper_idempotency_stabilization.py` |
-| Cache fill generation fence across invalidation | `tests/test_cache_stabilization.py::test_captured_generation_prevents_stale_fill` |
-| Telegram idle backoff and wake-up/legacy migration behavior | `tests/test_paper_telegram_stabilization.py` |
-| Outbox claim ownership and expiry fencing | `tests/test_outbox_stabilization.py` |
-| Alert cache invalidation after successful mutation | `tests/test_alerts_cache_stabilization.py` |
-| DB usage accounting, durable rollover, quota fallback, policy thresholds and safety | `tests/test_db_usage_stabilization.py` |
-| Real FastAPI route benchmark smoke and required scenario coverage | `tests/test_phase2_endpoint_benchmark.py` |
-| Auto-trade internal scan supplies the mandatory key | `tests/test_paper_idempotency_stabilization.py::test_auto_trade_scan_supplies_required_idempotency_key` |
-| 95% conservation preserves isolated paper buy/close | `tests/test_db_usage_stabilization.py::test_95_percent_conservation_keeps_isolated_paper_execution_available` |
+| Stable paper-order idempotency | `tests/test_paper_idempotency_stabilization.py::test_missing_or_invalid_idempotency_keys_rejected_with_422`, `::test_auto_trade_scan_supplies_required_idempotency_key`; endpoint replay is also exercised by `tests/test_phase2_endpoint_benchmark.py::test_real_endpoint_benchmark_smoke_checks_concurrent_order_replay`. |
+| Cache generation fencing across invalidation and instances | `tests/test_cache_stabilization.py::test_captured_generation_prevents_stale_fill`, `::test_failed_shared_write_does_not_fallback_after_cross_instance_invalidation`, `::test_sync_cached_decorator_stale_fill_is_fenced_across_instances`. |
+| Telegram 60s idle, immediate wake and one-time legacy migration | `tests/test_paper_telegram_stabilization.py::test_idle_delay_defaults_to_60_seconds`, `::test_wakeup_rechecks_durable_outbox_without_waiting_for_idle_timeout`, `::test_legacy_events_migrate_once_and_are_delivered`, `::test_migration_marker_is_scoped_to_resolved_ledger_path`; `tests/test_paper_telegram.py::test_worker_idle_polls_use_outbox_not_full_ledger` covers the migrated legacy polling contract. |
+| Atomic outbox claim-token ownership and expiry fencing | `tests/test_outbox_stabilization.py::test_claimed_transition_rejects_missing_or_empty_token`, `::test_wrong_token_leaves_claim_unchanged`, `::test_expired_worker_cannot_overwrite_reclaimed_claim`, `::test_atomic_conditional_claim_transition_allows_only_one_racer`. |
+| Alert-rule cache invalidation | `tests/test_alerts_cache_stabilization.py::test_successful_alert_document_save_invalidates_rule_cache_and_monitor_copy`, `::test_replacing_existing_alert_rule_invalidates_cache`, `::test_failed_alert_document_save_does_not_invalidate`. |
+| Per-request metrics, durable usage and Neon monitor | `tests/test_db_usage_stabilization.py::test_context_request_usage_propagates_into_threadpool_and_isolated_between_requests`, `::test_durable_usage_reloads_and_rolls_over_utc_day_and_month`, `::test_neon_provider_parsing_and_safe_fallbacks`, `::test_metrics_endpoint_exposes_request_and_durable_usage`. |
+| Automatic 60/80/90/95% policy and paper safety | `tests/test_db_usage_stabilization.py::test_conservation_policy_thresholds_and_warning_once_per_level_day`, `::test_automatic_cache_conservation_and_namespace_clamp`, `::test_optional_background_policy_reduces_and_suspends_then_recovers`, `::test_95_percent_conservation_keeps_isolated_paper_execution_available`. |
+| Namespace max TTL enforcement | `tests/test_cache_stabilization.py::test_namespace_max_ttl_defaults_cover_all_cache_namespaces`, `::test_namespace_max_ttl_clamps_normal_and_conservation`, `::test_ttl_clamp_applies_to_redis_and_memory_fallback`, `::test_namespace_max_ttl_env_override_and_constructor`. |
+| Real endpoint benchmark, true expiry and side-effect assertions | `tests/test_phase2_endpoint_benchmark.py::test_real_endpoint_benchmark_smoke_emits_all_scenarios`, `::test_real_endpoint_benchmark_smoke_checks_concurrent_order_replay`; runner: `tests/benchmarks/bench_app_endpoints_phase2.py`. |
+| Full regression suites | Focused stabilization command below plus full backend pytest suite and frontend Vitest/typecheck/lint commands recorded below; these are suite-level evidence, not one synthetic test. |
 
-The end-to-end benchmark is `tests/benchmarks/bench_app_endpoints_phase2.py`.
-It uses `TestClient` against the actual `/api/market` route and production
-cache decorator, with deterministic patched market quotes. It measures a
-cold fill, warm hits, a clear/refill expiration simulation, concurrent HTTP
-requests, active isolated paper buy/close operations alongside requests, and
-the usage-file flush alongside requests. Redis is not contacted; no Redis URL
-means the application's local fallback path is exercised. The background
-scenario is a local `UsageTracker.flush()` loop, not a production scheduler.
-Run `venv/bin/python tests/benchmarks/bench_app_endpoints_phase2.py
---iterations 20 --json-out /path/to/report.json`.
+The benchmark drives actual FastAPI routes via `TestClient` with deterministic
+patched market quotes. It lowers the market cache's real TTL to one second,
+waits 1.05 seconds, and verifies a subsequent miss/refill. Paper activity uses
+the real `POST /api/paper/auto-trial/order` route with a temporary file-backed
+`PaperTrialDesk` (no DB key), a local API key, one stable idempotency key, and
+concurrent replays; the original module desk is restored after that scenario.
+The background cohort runs the actual `OutboxDispatcher.dispatch_pending`
+worker iteration concurrently with `/api/market`; its fake repository contains
+one in-memory event and its `urlopen` fake returns HTTP 202. No production
+paper ledger, PostgreSQL outbox, external network, provider, or scheduler is
+read or modified. Redis is not contacted; absent Redis URLs exercise the
+application's local fallback. Run
+`venv/bin/python tests/benchmarks/bench_app_endpoints_phase2.py --iterations 20
+--json-out /path/to/report.json`.
 
-Local run (`--iterations 5`, 2026-12-31; one timing sample for cold/refill/
-concurrent cohorts; all reported HTTP responses were 200):
+Local run (`--iterations 5`, 2026-12-31; p50/p95 are computed from individual
+request durations, including each request in concurrent cohorts; all HTTP
+responses were 200):
 
 | Scenario | requests | p50 ms | p95 ms | DB queries / result bytes | cache hits / misses / fallbacks | response bytes |
 |---|---:|---:|---:|---:|---:|---:|
-| cold cache fill | 1 | 137.187 | 137.187 | 0 / 0 | 0 / 1 / 1 | 784 |
-| warm cache hits | 5 | 11.920 | 14.045 | 0 / 0 | 5 / 0 / 5 | 3,920 |
-| clear/refill (expiration simulation) | 1 | 9.181 | 9.181 | 0 / 0 | 0 / 1 / 1 | 784 |
-| degraded Redis unconfigured fallback | 5 | 8.351 | 9.714 | 0 / 0 | 4 / 1 / 5 | 3,920 |
-| concurrent users (5 requests) | 5 | 9.879* | 9.879* | 0 / 0 | 4 / 1 / 5 | 3,920 |
-| concurrent paper buy/close + endpoint | 5 | 12.912* | 12.912* | 0 / 0 | 4 / 1 / 5 | 3,920 |
-| concurrent usage flush + endpoint | 5 | 12.994* | 12.994* | 0 / 0 | 4 / 1 / 5 | 3,920 |
+| cold cache fill | 1 | 70.759 | 70.759 | 0 / 0 | 0 / 1 / 1 | 784 |
+| warm cache hits | 5 | 5.632 | 5.892 | 0 / 0 | 4 / 0 / 4 | 19,600 |
+| actual TTL expiration/refill | 1 | 6.784 | 6.784 | 0 / 0 | 0 / 1 / 1 | 784 |
+| degraded Redis unconfigured fallback | 5 | 5.492 | 6.185 | 0 / 0 | 4 / 1 / 5 | 19,600 |
+| concurrent users (5 requests) | 5 | 26.939 | 28.933 | 0 / 0 | 5 / 0 / 5 | 3,920 |
+| paper order route and concurrent idempotent replay | 5 | 352.788 | 355.217 | 0 / 0 | 0 / 0 / 0 | 51,156 |
+| outbox worker plus concurrent endpoint load | 5 | 29.361 | 30.697 | 0 / 0 | 5 / 0 / 5 | 3,920 |
 
-`*` Concurrent latency is cohort wall time divided by request count, not
-individual request latency. Redis fallback counters here mean cache values
-were served from local process memory, not Redis hits. Provider calls were
-one for cold fill, one after clear/refill, one for degraded cold fill, and one
-additional fill under the concurrent cold-start cohort; later warm cohorts
-reused cached values. Query/result-byte totals were zero because this
-market route's deterministic data source is external-provider code rather
-than PostgreSQL. The ASGI body sizes and local timings are not Neon wire
-bytes, production latency, or billing evidence. For database read payload
-estimates, see the synthetic SQLite benchmark above. The first benchmark
-attempt uncovered a stale helper import; the corrected script and smoke test
-were then run.
+The run recorded one paper position created and four duplicate replays; the
+fake outbox worker claimed and marked exactly one event dispatched. Cache
+fallback counters indicate local process memory, not Redis hits. The market
+route's deterministic external-provider source does not query PostgreSQL, so
+DB query/result-byte totals are zero. ASGI body sizes and timings are local
+measurements, not Neon wire bytes, production latency, or billing evidence.
+The earlier clear/refill and cohort-divided concurrent latency table is
+superseded by these true-expiry and per-request measurements.
 
 ### Phase 2 settings and defaults
 
@@ -249,19 +249,16 @@ Focused stabilization + benchmark smoke command:
 tests/test_paper_idempotency_stabilization.py tests/test_cache_stabilization.py
 tests/test_paper_telegram_stabilization.py tests/test_outbox_stabilization.py
 tests/test_alerts_cache_stabilization.py tests/test_db_usage_stabilization.py`
-result: **51 passed, 16 skipped, 104 warnings**.
+latest result: **53 passed, 16 skipped, 104 warnings**.
 
-The requested full backend suite against disposable local PostgreSQL completed
-with **921 passed, 4 failed, 343 warnings**. Three existing Telegram tests in
-`tests/test_paper_telegram.py` expect legacy file-ledger/rate-limit behavior
-(retry delay of 45 seconds, one ledger load per cycle, and direct outbox
-delivery without loading the file). Current outbox-first/60-second behavior
-does not satisfy those old assertions; reconcile them before treating the
-backend suite as green. The remaining
+The latest requested full backend command against disposable local PostgreSQL
+completed with **926 passed, 1 failed, 343 warnings**. The sole failure is
 `tests/test_sentinel_api.py::TestSentinelAPI::test_trigger_routine_valid`
-returned 503 with external integrations disabled, consistent with the
-environment-dependent baseline described in the task. Full frontend validation: Vitest **244 passed
-(50 files)**, typecheck passed, lint passed with zero warnings.
+(`503 != 200`) with external integrations disabled. Prior full-run totals of
+921 passed/4 failed and 924 passed/2 failed, and the earlier 925 passed/1
+failed count in this document are superseded by this final run. Full frontend
+validation: Vitest **244 passed (50 files)**, typecheck passed, lint passed
+with zero warnings.
 
 Follow-up (2026-12-31): legacy Telegram migration markers now include a
 truncated SHA-256 fingerprint of the resolved ledger path as well as the

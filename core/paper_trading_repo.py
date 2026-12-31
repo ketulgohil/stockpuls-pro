@@ -6,7 +6,7 @@ import logging
 import math
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, List, Optional, Dict, Tuple
 from datetime import datetime, date, timedelta, timezone
 from sqlalchemy import select, func, delete, text
@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import AppStateRecord, PaperPortfolio, PaperOrder
 from db.database import async_session_factory
+from core.intraday.paper_trading import paper_money as _to_money, paper_notional, validate_paper_account
 from core.state_store import (
     ExecutionSuspendedError, IdempotencyConflictError, PaperExecutionControl, PersistenceError,
     execution_control_statement, execution_lock_statement, _db_enabled,
@@ -55,14 +56,6 @@ def _utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _to_money(value: float) -> Decimal:
-    """Quantize a finite monetary value to 2 decimal places (ROUND_HALF_UP)."""
-    f = float(value)
-    if not math.isfinite(f):
-        raise ValueError("Monetary value must be finite")
-    return Decimal(str(f)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-
 def trade_fingerprint(parameters: dict) -> str:
     return json.dumps(parameters, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -99,7 +92,7 @@ WITH RECURSIVE ranked AS (
 ),
 sim AS (
     SELECT
-        symbol, rn, side, quantity, price, fees, filled_at,
+        id, symbol, rn, side, quantity, price, fees, filled_at,
         CAST(0.0 AS DOUBLE PRECISION) AS prev_qty,
         CAST(0.0 AS DOUBLE PRECISION) AS prev_avg_price,
         CAST(0.0 AS DOUBLE PRECISION) AS prev_fee_pool,
@@ -112,7 +105,7 @@ sim AS (
     WHERE rn = 1
     UNION ALL
     SELECT
-        r.symbol, r.rn, r.side, r.quantity, r.price, r.fees, r.filled_at,
+        r.id, r.symbol, r.rn, r.side, r.quantity, r.price, r.fees, r.filled_at,
         s.hold_qty, s.avg_price, s.fee_pool, s.buy_at,
         CAST(
             CASE
@@ -157,19 +150,21 @@ SELECT
     prev_avg_price AS entry_price,
     price AS exit_price,
     (price - prev_avg_price) * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) AS gross_pnl,
-    prev_fee_pool * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / prev_qty
+    prev_fee_pool * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / NULLIF(prev_qty, 0)
         + CASE WHEN quantity > 0
             THEN fees * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / quantity
             ELSE 0.0 END AS total_fees,
     (price - prev_avg_price) * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END)
-        - (prev_fee_pool * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / prev_qty
+        - (prev_fee_pool * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / NULLIF(prev_qty, 0)
            + CASE WHEN quantity > 0
                THEN fees * (CASE WHEN quantity < prev_qty THEN quantity ELSE prev_qty END) / quantity
                ELSE 0.0 END) AS realized_pnl,
     prev_buy_at AS entry_at,
-    filled_at AS exit_at
+    filled_at AS exit_at,
+    receipt.payload_json -> 'position' AS settled_position
 FROM sim
-WHERE side = 'SELL' AND prev_qty > 1e-9
+LEFT JOIN app_state_records AS receipt ON receipt.namespace = 'paper_trade_receipt' AND receipt.key = sim.id
+WHERE side = 'SELL' AND (prev_qty > 1e-9 OR receipt.id IS NOT NULL)
 ORDER BY exit_at, symbol
 """
 
@@ -208,7 +203,7 @@ class PaperTradingRepo:
         return self._controls[account_id]
 
     @asynccontextmanager
-    async def _account_transaction(self, account_id, *, resume=False):
+    async def _account_transaction(self, account_id, *, write=False, resume=False):
         control = self._execution_control(account_id)
         async with _get_account_lock(account_id):
             try:
@@ -217,17 +212,46 @@ class PaperTradingRepo:
                 if not _db_enabled(account_id):
                     raise PersistenceError("Paper execution requires PostgreSQL")
                 async with await self.get_session() as session:
-                    if isinstance(session, AsyncSession):
-                        await session.execute(execution_lock_statement(account_id))
-                        if not resume:
-                            result = await session.execute(execution_control_statement(account_id))
-                            control.check(result.scalar_one_or_none())
-                    yield session
+                    if not isinstance(session, AsyncSession):
+                        yield session
+                        if write:
+                            await session.commit()
+                        return
+                    statement = execution_control_statement(account_id)
+                    lock = execution_lock_statement(account_id)
+                    await session.execute(lock)
+                    record = await session.scalar(statement)
+                    if not resume:
+                        control.check(record)
+                    session.info["paper_account_established"] = bool(
+                        record is not None and record.payload_json.get("established")
+                    )
+                    if not write:
+                        yield session
+                        return
+                    token = control.reserve(session, record)
+                    await session.commit()
+                    await session.execute(lock)
+                    record = await session.scalar(statement)
+                    control.check_reservation(record, token)
+                    savepoint = await session.begin_nested()
+                    try:
+                        yield session
+                    except ValueError:
+                        # Expected validation errors do not trip the account.
+                        await savepoint.rollback()
+                        control.update_record(session, record, pending=None)
+                        await session.commit()
+                        raise
+                    control.update_record(session, record, pending=None, established=True)
+                    await session.commit()
             except (ValueError, ExecutionSuspendedError):
                 raise
             except (Exception, asyncio.CancelledError) as exc:
                 await asyncio.to_thread(control.suspend)
                 if isinstance(exc, asyncio.CancelledError):
+                    raise
+                if isinstance(exc, PersistenceError):
                     raise
                 raise PersistenceError(f"Paper execution suspended for {account_id} after a persistence failure") from exc
 
@@ -243,6 +267,8 @@ class PaperTradingRepo:
             record.updated_at = now
 
     async def _manual_payload(self, session, record):
+        if record is None and isinstance(session, AsyncSession) and session.info.get("paper_account_established"):
+            raise PersistenceError("Previously established manual paper account state is missing")
         payload = dict(record.payload_json) if record is not None else {}
         if "positions" not in payload and isinstance(session, AsyncSession):
             # Use an already migrated PostgreSQL snapshot, never the local JSON.
@@ -280,11 +306,19 @@ class PaperTradingRepo:
 
     async def reconcile_manual_account(self):
         account_id = MANUAL_ACCOUNT_KEY
+        control = self._execution_control(account_id)
         async with self._account_transaction(account_id, resume=True) as session:
             record = await self._load_account_state(session, account_id, for_update=True)
             payload = await self._manual_payload(session, record)
             await self._require_manual_positions(session, payload)
-        await asyncio.to_thread(self._execution_control(account_id).resume)
+            await self._validate_manual_ledger(session, payload)
+            state = await session.scalar(execution_control_statement(account_id))
+            control.update_record(
+                session, state, suspended=False, pending=None,
+                established=record is not None,
+            )
+            await session.commit()
+        control.clear_local_block()
         return payload
 
     async def _require_manual_positions(self, session, payload):
@@ -295,6 +329,72 @@ class PaperTradingRepo:
             legacy_position = await session.scalar(select(PaperPortfolio.symbol).limit(1))
             if order is not None or legacy_position is not None:
                 raise PersistenceError("Reconcile legacy manual positions into PostgreSQL before executing")
+
+    @staticmethod
+    def _open_quantities(positions):
+        result = {}
+        for pos in positions:
+            if pos["status"] == "OPEN":
+                symbol = pos["symbol"]
+                result[symbol] = result.get(symbol, 0) + pos["quantity"]
+        return result
+
+    def _ledger_checkpoint(self, payload, cash, initial, now):
+        return payload.get("ledger_checkpoint") or {
+            "from": now.isoformat(), "cash": float(cash), "initial_capital": float(initial),
+            "open_quantities": self._open_quantities(payload.get("positions", [])),
+        }
+
+    async def _validate_manual_ledger(self, session, payload):
+        order_stmt = select(PaperOrder).order_by(PaperOrder.filled_at, PaperOrder.id)
+        if not payload:
+            if await session.scalar(select(PaperOrder.id).limit(1)) is not None:
+                raise PersistenceError("Manual account state is missing for an existing ledger")
+            return
+        positions = payload.get("positions", [])
+        movement = validate_paper_account({**payload, "positions": positions})
+        open_quantities = self._open_quantities(positions)
+        aggregate = {
+            pos.symbol: pos.quantity for pos in (await session.scalars(select(PaperPortfolio).with_for_update()))
+        }
+        if open_quantities != aggregate:
+            raise PersistenceError("Manual position book does not match the PostgreSQL portfolio")
+        checkpoint = payload.get("ledger_checkpoint")
+        try:
+            if checkpoint is None:
+                if _to_money(payload["cash"]) != _to_money(Decimal(str(payload["initial_capital"])) + movement):
+                    raise ValueError("cash does not match the legacy position ledger")
+                return
+            orders = (await session.scalars(order_stmt.where(
+                PaperOrder.filled_at >= datetime.fromisoformat(checkpoint["from"]),
+            ))).all()
+            cash = _to_money(checkpoint["cash"])
+            initial = _to_money(checkpoint["initial_capital"])
+            ledger_quantities = {symbol: Decimal(str(qty)) for symbol, qty in checkpoint["open_quantities"].items()}
+            for order in orders:
+                gross = paper_notional(order.price, order.quantity)
+                fees = _to_money(order.fees)
+                if gross < 0 or not math.isfinite(order.quantity) or order.quantity <= 0 or order.price <= 0 or fees < 0:
+                    raise ValueError("invalid ledger fill")
+                if order.side in ("DEPOSIT", "WITHDRAWAL"):
+                    delta = gross if order.side == "DEPOSIT" else -gross
+                    cash += delta
+                    initial += delta
+                elif order.side in ("BUY", "SELL"):
+                    buy = order.side == "BUY"
+                    cash += (-gross if buy else gross) - fees
+                    quantity = Decimal(str(order.quantity))
+                    ledger_quantities[order.symbol] = ledger_quantities.get(order.symbol, 0) + (quantity if buy else -quantity)
+                    if ledger_quantities[order.symbol] < 0:
+                        raise ValueError("sell quantity exceeds the ledger position")
+                else:
+                    raise ValueError("unknown ledger order side")
+            if cash != _to_money(payload["cash"]) or initial != _to_money(payload["initial_capital"]):
+                raise ValueError("cash or initial capital does not match the order ledger")
+            if {symbol: qty for symbol, qty in ledger_quantities.items() if qty} != open_quantities:
+                raise ValueError("position quantities do not match the order ledger")
+        except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            raise PersistenceError(f"Manual paper ledger reconciliation failed: {exc}") from exc
 
     @staticmethod
     async def _sync_position_aggregate(session, symbol, positions):
@@ -315,15 +415,16 @@ class PaperTradingRepo:
 
     async def set_manual_auto_trade_config(self, config):
         account_id = MANUAL_ACCOUNT_KEY
-        async with self._account_transaction(account_id) as session:
+        async with self._account_transaction(account_id, write=True) as session:
             record = await self._load_account_state(session, account_id, for_update=True)
             payload = await self._manual_payload(session, record)
             payload.update(
                 auto_trade_enabled=config["enabled"], auto_trade_config=config,
+                cash=payload.get("cash", MANUAL_STARTING_CAPITAL),
+                initial_capital=payload.get("initial_capital", MANUAL_STARTING_CAPITAL),
                 version=int(payload.get("version", 0)) + 1,
             )
             self._store_account(session, record, account_id, payload, _utc_now_naive())
-            await session.commit()
         return payload
 
     # --- Portfolio (current positions) ---
@@ -499,7 +600,7 @@ class PaperTradingRepo:
         fallback_cash_dec = _to_money(available_cash)
         fallback_init_dec = _to_money(initial_capital if initial_capital is not None else available_cash)
 
-        async with self._account_transaction(account_id) as s:
+        async with self._account_transaction(account_id, write=True) as s:
             acct_record = await self._load_account_state(s, account_id, for_update=True)
             acct_payload = await self._manual_payload(s, acct_record)
             auth_cash_dec = _to_money(acct_payload.get("cash", fallback_cash_dec))
@@ -530,10 +631,10 @@ class PaperTradingRepo:
                 "version": int(acct_payload.get("version", 0)) + 1,
                 "reset_generation": int(acct_payload.get("reset_generation", 0)),
                 "last_order_id": order_id,
+                "ledger_checkpoint": self._ledger_checkpoint(acct_payload, auth_cash_dec, auth_init_dec, now),
                 "updated_at": now.isoformat(),
             }
             self._store_account(s, acct_record, account_id, new_payload, now)
-            await s.commit()
 
         try:
             if project_account is not None:
@@ -552,9 +653,14 @@ class PaperTradingRepo:
         try:
             async with await self.get_session() as s:
                 record = await self._load_account_state(s, account_id)
+                control = await s.scalar(execution_control_statement(account_id))
+                if record is None and control is not None and control.payload_json.get("established"):
+                    raise PersistenceError("Previously established manual paper account state is missing")
                 if account_id == MANUAL_ACCOUNT_KEY:
                     return await self._manual_payload(s, record) or None
                 return dict(record.payload_json) if record is not None else None
+        except PersistenceError:
+            raise
         except Exception as exc:
             raise PersistenceError(f"Could not load the authoritative paper account {account_id}") from exc
 
@@ -591,13 +697,13 @@ class PaperTradingRepo:
         fee_dec = _to_money(fees)
         if not qty_dec.is_finite() or not price_dec.is_finite() or qty_dec <= 0 or price_dec <= 0 or fee_dec < 0:
             raise ValueError("Trade quantity and price must be positive")
-        trade_value = (qty_dec * price_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        trade_value = paper_notional(price_dec, qty_dec)
         fallback_cash_dec = _to_money(available_cash)
         fallback_init_dec = _to_money(
             initial_capital if initial_capital is not None else available_cash
         )
 
-        async with self._account_transaction(account_id) as s:
+        async with self._account_transaction(account_id, write=True) as s:
             acct_record = await self._load_account_state(s, account_id, for_update=True)
             acct_payload = await self._manual_payload(s, acct_record)
             auth_cash_dec = _to_money(acct_payload.get("cash", fallback_cash_dec))
@@ -630,6 +736,7 @@ class PaperTradingRepo:
                 "version": int(acct_payload.get("version", 0)) + 1,
                 "reset_generation": int(acct_payload.get("reset_generation", 0)),
                 "last_order_id": order_id,
+                "ledger_checkpoint": self._ledger_checkpoint(acct_payload, auth_cash_dec, auth_init_dec, now),
                 "updated_at": now.isoformat(),
             }
             if position_change is not None:
@@ -651,7 +758,6 @@ class PaperTradingRepo:
             )
             s.add(order)
             self._store_account(s, acct_record, account_id, new_payload, now)
-            await s.commit()
 
         try:
             if project_account is not None:
@@ -674,10 +780,12 @@ class PaperTradingRepo:
         new_cap_dec = _to_money(initial_capital)
         if new_cap_dec <= 0:
             raise ValueError("initial_capital must be a finite positive number")
-        async with self._account_transaction(account_id) as s:
+        async with self._account_transaction(account_id, write=True) as s:
             record = await self._load_account_state(s, account_id, for_update=True)
             payload = await self._manual_payload(s, record)
             if idempotency_key and payload.get("last_reset_key") == idempotency_key:
+                if "last_reset_capital" in payload and _to_money(payload["last_reset_capital"]) != new_cap_dec:
+                    raise IdempotencyConflictError("Reset key already used with different capital")
                 return {**payload, "_reset_replayed": True}
             now = _utc_now_naive()
             new_payload = {
@@ -688,6 +796,9 @@ class PaperTradingRepo:
                 "version": int(payload.get("version", 0)) + 1,
                 "reset_generation": int(payload.get("reset_generation", 0)) + 1,
                 "last_reset_key": idempotency_key,
+                "last_reset_capital": float(new_cap_dec),
+                "last_order_id": None,
+                "ledger_checkpoint": self._ledger_checkpoint({}, new_cap_dec, new_cap_dec, now),
                 "positions": [],
                 "equity_high_water_mark": float(new_cap_dec),
                 "equity_high_water_mark_at": now.isoformat(),
@@ -696,7 +807,6 @@ class PaperTradingRepo:
             }
             self._store_account(s, record, account_id, new_payload, now)
             await s.execute(delete(PaperPortfolio))
-            await s.commit()
         if archive_previous is not None:
             try:
                 archive_previous(payload)
@@ -880,20 +990,24 @@ class PaperTradingRepo:
         )
 
     async def get_closed_trades(self) -> List[Dict]:
-        """Return closed trades computed in SQL without loading full order history."""
-        rows = None
-        async with await self.get_session() as s:
-            result = await s.execute(text(_CLOSED_TRADES_SQL))
-            candidate = result.all() if hasattr(result, "all") else None
-            if isinstance(candidate, list):
-                rows = candidate
-        if rows is None:
-            orders = await self.get_orders(limit=None)
-            return self.reconstruct_closed_trades(orders)
+        """Return closed trades without loading the full order history."""
+        async with await self.get_session() as session:
+            return await self._closed_trades(session)
 
+    async def _closed_trades(self, session):
+        rows = (await session.execute(text(_CLOSED_TRADES_SQL))).all()
         trades: List[Dict] = []
         for row in rows:
-            symbol, qty, entry_price, exit_price, gross_pnl, fees, realized_pnl, entry_at, exit_at = tuple(row)
+            symbol, qty, entry_price, exit_price, gross_pnl, fees, realized_pnl, entry_at, exit_at, position = tuple(row)
+            if position:
+                # A closed lot receipt records the exact lot and its settled amounts.
+                qty = position["quantity"]
+                entry_price = position["entry_price"]
+                exit_price = position["exit_price"]
+                fees = Decimal(str(position.get("entry_fee", 0))) + Decimal(str(position.get("exit_fee", 0)))
+                realized_pnl = Decimal(str(position["realized_pnl"]))
+                gross_pnl = realized_pnl + fees
+                entry_at = position["created_at"]
             entry_dt = _coerce_db_datetime(entry_at)
             exit_dt = _coerce_db_datetime(exit_at)
             trades.append({
@@ -912,19 +1026,33 @@ class PaperTradingRepo:
 
     async def get_cash_flows(self) -> List[tuple]:
         """Return only deposit/withdrawal orders needed for the equity curve."""
-        async with await self.get_session() as s:
-            result = await s.execute(
-                select(
-                    PaperOrder.side,
-                    PaperOrder.quantity,
-                    PaperOrder.price,
-                    PaperOrder.filled_at,
-                )
-                .where(func.upper(PaperOrder.side).in_(("DEPOSIT", "WITHDRAWAL")))
-                .order_by(PaperOrder.filled_at.asc())
-            )
-            rows = result.all() if hasattr(result, "all") else []
-            return rows if isinstance(rows, list) else []
+        async with await self.get_session() as session:
+            return await self._cash_flows(session)
+
+    async def _cash_flows(self, session):
+        result = await session.execute(
+            select(PaperOrder.side, PaperOrder.quantity, PaperOrder.price, PaperOrder.filled_at)
+            .where(func.upper(PaperOrder.side).in_(("DEPOSIT", "WITHDRAWAL")))
+            .order_by(PaperOrder.filled_at.asc())
+        )
+        return result.all()
+
+    async def load_manual_reporting_snapshot(self, *, include_cash_flows=False):
+        try:
+            async with await self.get_session() as session:
+                await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                record = await self._load_account_state(session, MANUAL_ACCOUNT_KEY)
+                control = await session.scalar(execution_control_statement(MANUAL_ACCOUNT_KEY))
+                if record is None and control is not None and control.payload_json.get("established"):
+                    raise PersistenceError("Previously established manual paper account state is missing")
+                account = await self._manual_payload(session, record)
+                trades = await self._closed_trades(session)
+                flows = await self._cash_flows(session) if include_cash_flows else []
+                return account, trades, flows
+        except PersistenceError:
+            raise
+        except Exception as exc:
+            raise PersistenceError("Could not load the manual paper reporting snapshot") from exc
 
     # --- Equity Snapshots (daily at 15:30 IST) ---
     async def save_equity_snapshot(self, total_value: float, cash: float, date: date = None):

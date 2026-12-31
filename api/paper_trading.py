@@ -330,8 +330,8 @@ async def get_journal(
 
 @router.get("/analytics")
 async def get_analytics(auth: bool = Depends(verify_api_key)):
-    trades = await repo.get_closed_trades()
-    summary = paper_desk.get_summary()
+    account, trades, _ = await repo.load_manual_reporting_snapshot()
+    summary = paper_desk.draft(account).get_summary()
     metrics = calculate_performance_metrics(trades, initial_capital=summary["initial_capital"])
 
     # Add current portfolio metrics
@@ -381,9 +381,8 @@ async def export_trades(format: str = Query("csv", pattern="^(csv|json)$"), auth
 
 @router.get("/equity-curve")
 async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Depends(verify_api_key)):
-    trades = await repo.get_closed_trades()
-    cash_flows = await repo.get_cash_flows()
-    summary = paper_desk.get_summary()
+    account, trades, cash_flows = await repo.load_manual_reporting_snapshot(include_cash_flows=True)
+    summary = paper_desk.draft(account).get_summary()
     equity = PaperTradingRepo.compute_equity_curve_from_events(
         trades,
         cash_flows,
@@ -436,16 +435,18 @@ async def get_portfolio_risk_summary(
             now=inputs["as_of"],
         )
     if account_id == "manual_desk":
-        inputs = _risk_inputs(paper_desk, upstox_engine)
-        hwm_at, hwm_persisted, hwm_legacy_initialized = _risk_hwm_metadata(paper_desk)
+        account = await repo.get_authoritative_account_state()
+        view = paper_desk.draft(account or {})
+        inputs = _risk_inputs(view, upstox_engine)
+        hwm_at, hwm_persisted, hwm_legacy_initialized = _risk_hwm_metadata(view)
         return compute_portfolio_risk_summary(
             account_id="manual_desk",
-            cash=paper_desk.cash,
-            initial_capital=paper_desk.initial_capital,
+            cash=view.cash,
+            initial_capital=view.initial_capital,
             positions=inputs["positions"],
             risk_config={},
             sector_map=inputs["sector_map"],
-            high_water_equity=paper_desk.equity_high_water_mark,
+            high_water_equity=view.equity_high_water_mark,
             high_water_equity_persisted=hwm_persisted,
             high_water_equity_legacy_initialized=hwm_legacy_initialized,
             equity_high_water_mark_at=hwm_at,

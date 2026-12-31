@@ -19,6 +19,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from uuid import uuid4
 
 logger = logging.getLogger("state_store")
 
@@ -54,7 +55,7 @@ def execution_control_statement(account_id: str):
     return select(AppStateRecord).where(
         AppStateRecord.namespace == EXECUTION_CONTROL_NAMESPACE,
         AppStateRecord.key == account_id,
-    )
+    ).execution_options(populate_existing=True)
 
 
 class PaperExecutionControl:
@@ -71,7 +72,9 @@ class PaperExecutionControl:
 
     def check(self, record=None):
         if self.locally_blocked or (
-            record is not None and record.payload_json.get("suspended") is not False
+            record is not None and (
+                record.payload_json.get("suspended") is not False or record.payload_json.get("pending")
+            )
         ):
             raise self.suspension_error()
 
@@ -89,26 +92,41 @@ class PaperExecutionControl:
         session.execute(execution_lock_statement(self.account_id))
         return session.execute(execution_control_statement(self.account_id)).scalar_one_or_none()
 
-    def _persist(self, suspended: bool, reconcile=None):
-        from db.database import sync_session_factory
+    def update_record(self, session, record, **changes):
         from db.models import AppStateRecord
 
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        payload = {"suspended": False, **(record.payload_json if record is not None else {}),
+                   **changes, "updated_at": now.isoformat()}
+        if record is None:
+            session.add(AppStateRecord(
+                namespace=EXECUTION_CONTROL_NAMESPACE, key=self.account_id,
+                payload_json=payload, updated_at=now,
+            ))
+        else:
+            record.payload_json = payload
+            record.updated_at = now
+
+    def reserve(self, session, record):
+        """Stage a durable intent before attempting account or ledger writes."""
+        token = uuid4().hex
+        self.update_record(session, record, pending=token)
+        return token
+
+    def check_reservation(self, record, token):
+        if (self.locally_blocked or record is None or record.payload_json.get("suspended")
+                or record.payload_json.get("pending") != token):
+            raise self.suspension_error()
+
+    def _persist(self, suspended: bool, reconcile=None):
+        from db.database import sync_session_factory
         if not _db_enabled(self.account_id):
             raise PersistenceError("Paper execution requires PostgreSQL")
         with sync_session_factory() as session:
             record = self.record(session)
             if reconcile is not None:
-                reconcile(session)
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
-            payload = {"suspended": suspended, "updated_at": now.isoformat()}
-            if record is None:
-                session.add(AppStateRecord(
-                    namespace=EXECUTION_CONTROL_NAMESPACE, key=self.account_id,
-                    payload_json=payload, updated_at=now,
-                ))
-            else:
-                record.payload_json = payload
-                record.updated_at = now
+                reconcile(session, record)
+            self.update_record(session, record, suspended=suspended, **({} if suspended else {"pending": None}))
             session.commit()
 
     def suspend(self):
@@ -131,20 +149,22 @@ class PaperExecutionControl:
             logger.warning("Could not persist paper suspension for %s", self.account_id)
         else:
             try:
-                self._clear_local_block()
+                self.clear_local_block()
             except OSError:
                 logger.exception("Could not clear redundant local paper block for %s", self.account_id)
 
-    def _clear_local_block(self):
+    def clear_local_block(self):
         self.marker.unlink(missing_ok=True)
         self.blocked = False
 
     def resume(self, reconcile=None):
         try:
             self._persist(False, reconcile)
-            self._clear_local_block()
+            self.clear_local_block()
         except Exception as exc:
             self.suspend()
+            if isinstance(exc, PersistenceError):
+                raise
             raise PersistenceError("Could not resume paper execution") from exc
 
 

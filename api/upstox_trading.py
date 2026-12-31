@@ -344,10 +344,21 @@ async def marked_manual_portfolio():
         pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
         if validated and (price <= pos["stop_loss"] or price >= pos["target"]):
             reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
-            closed = await close_paper_position(pos["id"], PaperCloseRequest(reason=reason, exit_price=price))
-            pos.update(closed["position"])
-            draft.cash = paper_desk.cash
-    return draft.get_summary()
+            await close_paper_position(pos["id"], PaperCloseRequest(reason=reason, exit_price=price))
+
+    # A close may race another fill. Build the response from one fresh committed
+    # account read rather than mixing the initial positions with later desk cash.
+    account = await paper_repo.load_manual_account(for_execution=True)
+    final_view = paper_desk.draft(account)
+    for pos in final_view.positions:
+        if pos["status"] != "OPEN":
+            continue
+        quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
+        price = quote.get("last_price") or quote.get("ltp") if quote else None
+        if isinstance(price, (int, float)) and price > 0:
+            pos["current_price"] = price
+            pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
+    return final_view.get_summary()
 
 @router.post(
     "/paper/reset",
@@ -372,6 +383,8 @@ async def reset_paper_portfolio(
             archive_previous=archive_previous,
         )
         duplicate = bool(account.pop("_reset_replayed", False))
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     paper_desk.project_account(account)

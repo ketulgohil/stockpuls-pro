@@ -6,6 +6,7 @@ import logging
 from contextlib import nullcontext
 from copy import copy, deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
 from threading import RLock
 from typing import Dict, List, Optional, Any
@@ -29,6 +30,55 @@ DEFAULT_AUTO_TRADE_CONFIG = {
 }
 
 logger = logging.getLogger("paper_trading")
+
+
+def paper_money(value) -> Decimal:
+    """Round a monetary amount to cents, half up."""
+    amount = Decimal(str(value))
+    if not amount.is_finite():
+        raise ValueError("Monetary value must be finite")
+    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def paper_notional(price, quantity) -> Decimal:
+    """Keep the quoted fill precision; round the extended value once."""
+    return paper_money(Decimal(str(price)) * Decimal(str(quantity)))
+
+
+def validate_paper_account(payload, *, reconcile_positions=False):
+    """Validate an account and return its net cash movement implied by positions."""
+    try:
+        cash = paper_money(payload["cash"])
+        initial = paper_money(payload["initial_capital"])
+        positions = payload["positions"]
+        if cash < 0 or not isinstance(positions, list):
+            raise ValueError("invalid balance or position book")
+        ids = set()
+        movement = Decimal(0)
+        for pos in positions:
+            position_id = pos["id"]
+            quantity = Decimal(str(pos["quantity"]))
+            if (not position_id or position_id in ids or not pos["symbol"] or not quantity.is_finite()
+                    or quantity <= 0 or pos["status"] not in {"OPEN", "CLOSED"}):
+                raise ValueError("invalid or duplicate position")
+            ids.add(position_id)
+            for side in (("entry", "exit") if pos["status"] == "CLOSED" else ("entry",)):
+                price = Decimal(str(pos[f"{side}_price"]))
+                fee = Decimal(str(pos.get(f"{side}_fee", 0)))
+                if not price.is_finite() or price <= 0 or not fee.is_finite() or fee < 0:
+                    raise ValueError("invalid fill or fee")
+                notional = price * quantity
+                if f"{side}_notional" in pos:
+                    if (paper_notional(price, quantity) != Decimal(str(pos[f"{side}_notional"]))
+                            or fee != paper_money(fee)):
+                        raise ValueError("position does not match fill settlement")
+                    notional = paper_money(notional)
+                movement += (-notional if side == "entry" else notional) - fee
+        if reconcile_positions and cash != paper_money(initial + movement):
+            raise ValueError("cash does not match the position ledger")
+        return movement
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise PersistenceError(f"Invalid paper cash or position ledger: {exc}") from exc
 
 
 def guarded_mutation(method):
@@ -78,6 +128,7 @@ class PaperTradingDesk:
         self.initial_capital = initial_capital
         self._opening_capital = initial_capital
         self.authoritative = authoritative
+        self._round_settlement = authoritative
         self._mutation_lock = RLock()
         self._mutating = False
         self._save_requested = False
@@ -426,12 +477,19 @@ class PaperTradingDesk:
 
         if fee is not None:
             entry_fee = fee
-        total_cost = float(price) * int(quantity) + entry_fee
-        if self.cash < total_cost:
+        if self._round_settlement:
+            notional = paper_notional(price, quantity)
+            rounded_fee = paper_money(entry_fee)
+            entry_fee = float(rounded_fee)
+            total_cost = notional + rounded_fee
+        else:
+            total_cost = float(price) * int(quantity) + entry_fee
+        available = Decimal(str(self.cash)) if self._round_settlement else self.cash
+        if available < total_cost:
             raise ValueError(f"Insufficient cash: have {self.cash}, need {total_cost}")
 
         prev_cash = self.cash
-        self.cash -= total_cost
+        self.cash = float(available - total_cost)
         position_id = str(uuid.uuid4())[:8]
 
         position = {
@@ -455,6 +513,8 @@ class PaperTradingDesk:
         }
         if metadata:
             position.update(metadata)
+        if self._round_settlement:
+            position["entry_notional"] = float(notional)
 
         self.positions.append(position)
         try:
@@ -572,11 +632,24 @@ class PaperTradingDesk:
         qty = target_pos["quantity"]
         cfg = self._execution_config()
         exit_fee = fee if fee is not None else float(price) * qty * cfg["fee_bps"] / 10_000.0
-        target_pos["exit_fee"] = exit_fee
-        target_pos["realized_pnl"] = (price - entry) * qty - float(target_pos.get("entry_fee", 0.0)) - exit_fee
+        if self._round_settlement:
+            exit_notional = paper_notional(price, qty)
+            rounded_fee = paper_money(exit_fee)
+            entry_notional = Decimal(str(target_pos["entry_notional"])) if "entry_notional" in target_pos else (
+                Decimal(str(entry)) * Decimal(str(qty))
+            )
+            proceeds = exit_notional - rounded_fee
+            realized = proceeds - entry_notional - Decimal(str(target_pos.get("entry_fee", 0)))
+            target_pos["exit_notional"] = float(exit_notional)
+            target_pos["exit_fee"] = float(rounded_fee)
+            target_pos["realized_pnl"] = float(paper_money(realized))
+            self.cash = float(Decimal(str(self.cash)) + proceeds)
+        else:
+            target_pos["exit_fee"] = exit_fee
+            target_pos["realized_pnl"] = (price - entry) * qty - float(target_pos.get("entry_fee", 0.0)) - exit_fee
+            self.cash += (qty * price) - exit_fee
         target_pos["unrealized_pnl"] = 0.0
 
-        self.cash += (qty * price) - exit_fee
         self._save_state()
         logger.info(f"Closed paper position {position_id} ({symbol}) at exit price {price} (Reason: {reason})")
         return target_pos

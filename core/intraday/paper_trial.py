@@ -30,7 +30,7 @@ from core.intraday.indicator_rules import (
     select_strategies_for_regime,
 )
 from core.intraday.orb import ORBScanner
-from core.intraday.paper_trading import PaperTradingDesk, guarded_mutation
+from core.intraday.paper_trading import PaperTradingDesk, guarded_mutation, validate_paper_account
 from core.state_store import (
     ExecutionSuspendedError, IdempotencyConflictError, PaperExecutionControl, PersistenceError, _db_enabled,
 )
@@ -302,6 +302,8 @@ class PaperTrialDesk(PaperTradingDesk):
         ) if db_key else None
         self._revision = 0
         self._execution_session = None
+        self._execution_record = None
+        self._trial_receipt = None
         self.order_receipts = {}
         self.schedule_available = False
         self.last_scan = None
@@ -336,6 +338,7 @@ class PaperTrialDesk(PaperTradingDesk):
             use_db=bool(db_key),
         )
         super().__init__(initial_capital=STARTING_CAPITAL, storage_file=str(storage_file))
+        self._round_settlement = db_key is not None
 
     def _load_state(self):
         from core.state_store import load_state
@@ -354,6 +357,8 @@ class PaperTrialDesk(PaperTradingDesk):
     def _load_trial_payload(self, data):
         if not isinstance(data, dict):
             return
+        self._persisted_critical_fingerprint = None
+        self._last_persist_at = None
         self._load_account_payload(data)
         self._revision = int(data.get("_revision", 0))
         self.order_receipts = data.get("order_receipts", {})
@@ -412,7 +417,7 @@ class PaperTrialDesk(PaperTradingDesk):
         if isinstance(data.get("correlation_returns"), dict):
             self.correlation_returns = data["correlation_returns"]
 
-    def _read_trial_payload(self, session):
+    def _read_trial_payload(self, session, control_record):
         from sqlalchemy import select
         from db.models import AppStateRecord
 
@@ -421,7 +426,7 @@ class PaperTrialDesk(PaperTradingDesk):
         )).scalar_one_or_none()
         if row is not None:
             return row.payload_json
-        if self._revision:
+        if self._revision or (control_record is not None and control_record.payload_json.get("established")):
             raise PersistenceError("Previously persisted paper trial state is missing")
         return None
 
@@ -438,8 +443,9 @@ class PaperTrialDesk(PaperTradingDesk):
             raise PersistenceError("Paper trial execution requires PostgreSQL")
         with self._trial_session(sync_session_factory) as session:
             try:
-                control.check(control.record(session))
-                payload = self._read_trial_payload(session)
+                record = control.record(session)
+                control.check(record)
+                payload = self._read_trial_payload(session, record)
                 if payload is not None and payload.get("_revision", 0) != self._revision:
                     self._load_trial_payload(payload)
             except PersistenceError:
@@ -447,10 +453,13 @@ class PaperTrialDesk(PaperTradingDesk):
             except Exception as exc:
                 raise PersistenceError("Could not read the authoritative paper trial account") from exc
             self._execution_session = session
+            self._execution_record = record
             try:
                 yield
             finally:
                 self._execution_session = None
+                self._execution_record = None
+                self._trial_receipt = None
 
     @staticmethod
     @contextmanager
@@ -490,9 +499,15 @@ class PaperTrialDesk(PaperTradingDesk):
             raise ValueError("Reconciliation requires a PostgreSQL-backed paper account")
         with self._mutation_lock:
             self._execution_control.resume(
-                lambda session: self._load_trial_payload(self._read_trial_payload(session)),
+                self._reconcile_trial,
             )
             self.status = "waiting" if self.auto_trade_enabled else "paused"
+
+    def _reconcile_trial(self, session, record):
+        payload = self._read_trial_payload(session, record)
+        if payload is not None:
+            validate_paper_account(payload, reconcile_positions=True)
+            self._load_trial_payload(payload)
 
     def _critical_state(self, payload):
         positions = [
@@ -547,6 +562,20 @@ class PaperTrialDesk(PaperTradingDesk):
             return
         from core.state_store import save_state
         if self._db_key:
+            control = self._execution_control
+            session = self._execution_session
+            try:
+                token = control.reserve(session, self._execution_record)
+                session.commit()
+                record = control.record(session)
+                control.check_reservation(record, token)
+                if self._trial_receipt is not None:
+                    session.add(self._trial_receipt)
+                control.update_record(session, record, pending=None, established=True)
+            except PersistenceError:
+                raise
+            except Exception as exc:
+                raise PersistenceError("Could not reserve the paper trial write") from exc
             next_revision = self._revision + 1
             persisted = save_state(
                 self._db_key, {**payload, "_revision": next_revision}, cache_path=self.storage_file,
@@ -596,9 +625,9 @@ class PaperTrialDesk(PaperTradingDesk):
             if receipt_key is None:
                 self.order_receipts[key] = receipt
             else:
-                self._execution_session.add(AppStateRecord(
+                self._trial_receipt = AppStateRecord(
                     namespace="paper_trial_order_receipt", key=receipt_key, payload_json=receipt,
-                ))
+                )
         self._save_state()
         return position, False
 

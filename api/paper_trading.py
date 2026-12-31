@@ -540,7 +540,11 @@ async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
         raise HTTPException(400, "Auto-trade not enabled")
 
     async def execute(**order):
-        await execute_paper_order(PaperOrderRequest(**order), auth)
+        payload = {
+            **order,
+            "idempotency_key": order.get("idempotency_key") or f"auto-trade:{uuid.uuid4().hex}",
+        }
+        await execute_paper_order(PaperOrderRequest(**payload), auth)
 
     executed = await paper_desk.auto_trade_scan(upstox_engine, execute=execute)
     return {"status": "success", "data": {"executed": executed}}
@@ -706,7 +710,7 @@ class ManualTrialOrderRequest(BaseModel):
     stop_loss: Optional[float] = None
     target: Optional[float] = None
     tag: Optional[str] = None
-    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=128)
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
 
 
 class UpdatePositionLevelsRequest(BaseModel):

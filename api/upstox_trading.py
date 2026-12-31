@@ -3,7 +3,6 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime, time, timedelta
-from uuid import uuid4
 
 from core.execution_policy import calculate_fill_price
 from core.upstox.client import UpstoxClient
@@ -98,12 +97,12 @@ class PaperOrderRequest(BaseModel):
     target: float = Field(..., example=2600.0)
     notes: Optional[str] = Field("", example="Intraday ORB breakout")
     entry_price: Optional[float] = Field(None, example=2550.0)
-    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=128)
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
 
 class PaperCloseRequest(BaseModel):
     exit_price: Optional[float] = Field(None, example=2580.0)
     reason: Optional[str] = Field("MANUAL", example="TARGET_HIT")
-    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=128)
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
 
 class BacktestApiRequest(BaseModel):
     symbol: str = Field("RELIANCE", example="SBIN")
@@ -243,11 +242,10 @@ async def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verif
         fingerprint = trade_fingerprint({
             "side": "BUY", **req.model_dump(exclude={"idempotency_key", "symbol"}), "symbol": symbol,
         })
-        order_id = trade_order_id(f"key:{req.idempotency_key}" if req.idempotency_key else f"buy:{uuid4()}")
-        if req.idempotency_key:
-            replay = await paper_repo.lookup_trade(order_id, fingerprint)
-            if replay is not None:
-                return _trade_response(replay, True)
+        order_id = trade_order_id(f"key:{req.idempotency_key}")
+        replay = await paper_repo.lookup_trade(order_id, fingerprint)
+        if replay is not None:
+            return _trade_response(replay, True)
         quote = paper_desk._validated_engine_quote(symbol, upstox_engine)
         if req.entry_price is not None and float(req.entry_price) != quote["last_price"]:
             raise ValueError("client price disagrees with validated engine quote")
@@ -280,15 +278,15 @@ async def close_paper_position(
     auth: bool = Depends(verify_api_key)
 ):
     try:
-        req = req or PaperCloseRequest()
+        if req is None:
+            raise HTTPException(422, "idempotency_key is required")
         fingerprint = trade_fingerprint({
             "side": "SELL", "position_id": position_id, **req.model_dump(exclude={"idempotency_key"}),
         })
-        order_id = trade_order_id(f"key:{req.idempotency_key}" if req.idempotency_key else f"close:{position_id}")
-        if req.idempotency_key or paper_desk.authoritative:
-            replay = await paper_repo.lookup_trade(order_id, fingerprint)
-            if replay is not None:
-                return _trade_response(replay, True)
+        order_id = trade_order_id(f"key:{req.idempotency_key}")
+        replay = await paper_repo.lookup_trade(order_id, fingerprint)
+        if replay is not None:
+            return _trade_response(replay, True)
         if paper_desk.authoritative:
             account = await paper_repo.load_manual_account(for_execution=True)
             positions = account.get("positions", [])
@@ -344,7 +342,10 @@ async def marked_manual_portfolio():
         pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
         if validated and (price <= pos["stop_loss"] or price >= pos["target"]):
             reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
-            await close_paper_position(pos["id"], PaperCloseRequest(reason=reason, exit_price=price))
+            await close_paper_position(pos["id"], PaperCloseRequest(
+                reason=reason, exit_price=price,
+                idempotency_key=f"auto-close:{pos['id']}:{reason}",
+            ))
 
     # A close may race another fill. Build the response from one fresh committed
     # account read rather than mixing the initial positions with later desk cash.

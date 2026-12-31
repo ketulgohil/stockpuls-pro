@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from main import app
@@ -70,7 +71,8 @@ def test_paper_trading_order_flow(monkeypatch):
         "stop_loss": 2400.0,
         "target": 2600.0,
         "notes": "Test order",
-        "entry_price": 2500.0
+        "entry_price": 2500.0,
+        "idempotency_key": f"test-buy-{uuid4()}",
     }
     order_resp = client.post("/api/upstox/paper/order", json=order_payload, headers={"X-API-Key": get_api_key()})
     assert order_resp.status_code == 200
@@ -80,7 +82,7 @@ def test_paper_trading_order_flow(monkeypatch):
 
     # Close position
     market_price[0] = 2550.0
-    close_resp = client.post(f"/api/upstox/paper/close/{pos_id}", json={"exit_price": 2550.0, "reason": "MANUAL"}, headers={"X-API-Key": get_api_key()})
+    close_resp = client.post(f"/api/upstox/paper/close/{pos_id}", json={"exit_price": 2550.0, "reason": "MANUAL", "idempotency_key": f"test-close-{uuid4()}"}, headers={"X-API-Key": get_api_key()})
     assert close_resp.status_code == 200
     closed_pos = close_resp.json().get("position", {})
     assert closed_pos.get("status") == "CLOSED"
@@ -102,6 +104,7 @@ async def test_paper_order_rejects_missing_quote_without_committing_cash(monkeyp
         await upstox_trading.execute_paper_order(
             upstox_trading.PaperOrderRequest(
                 symbol="RELIANCE", quantity=10, stop_loss=2400, target=2600, entry_price=2500,
+                idempotency_key="test-missing-quote-buy",
             )
         )
     movement.assert_not_awaited()
@@ -127,6 +130,7 @@ async def test_paper_order_ledger_uses_validated_fill_price(monkeypatch, tmp_pat
     result = await upstox_trading.execute_paper_order(
         upstox_trading.PaperOrderRequest(
             symbol="RELIANCE", quantity=10, stop_loss=2400, target=2600, entry_price=2500,
+            idempotency_key="test-ledger-fill-buy",
         )
     )
     assert movement.await_args.kwargs["price"] == 2501.25
@@ -148,7 +152,7 @@ async def test_paper_close_rejects_missing_quote_without_committing_cash(monkeyp
     monkeypatch.setattr(upstox_trading.paper_repo, "apply_trade_cash_movement", movement)
 
     with pytest.raises(HTTPException, match="missing_quote"):
-        await upstox_trading.close_paper_position(position["id"], upstox_trading.PaperCloseRequest(exit_price=2500))
+        await upstox_trading.close_paper_position(position["id"], upstox_trading.PaperCloseRequest(exit_price=2500, idempotency_key="test-close-missing-quote"))
     movement.assert_not_awaited()
     assert position["status"] == "OPEN"
 
@@ -171,7 +175,7 @@ async def test_paper_close_ledger_uses_validated_fill_price(monkeypatch, tmp_pat
     movement = AsyncMock(return_value=(None, True, 500_048.725))
     monkeypatch.setattr(upstox_trading.paper_repo, "apply_trade_cash_movement", movement)
 
-    result = await upstox_trading.close_paper_position(position["id"], upstox_trading.PaperCloseRequest(exit_price=2550))
+    result = await upstox_trading.close_paper_position(position["id"], upstox_trading.PaperCloseRequest(exit_price=2550, idempotency_key="test-close-ledger-fill"))
     assert movement.await_args.kwargs["price"] == pytest.approx(2548.725)
     assert result["position"]["exit_price"] == pytest.approx(2548.725)
     assert desk.cash == pytest.approx(500_048.725)

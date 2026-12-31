@@ -135,7 +135,7 @@ async def test_ledger_and_desk_charge_identical_fees(manual_desk):
     assert desk.cash == 798
     assert (await api.paper_repo.get_authoritative_account_state())["cash"] == 798
     quote.update(last_price=110, bid=109.95, ask=110.05)
-    await api.close_paper_position(buy["position"]["id"], api.PaperCloseRequest())
+    await api.close_paper_position(buy["position"]["id"], api.PaperCloseRequest(idempotency_key="close-fees"))
     assert desk.cash == pytest.approx(1015.80)
     assert (await api.paper_repo.get_authoritative_account_state())["cash"] == pytest.approx(1015.80)
     assert {order.side: order.fees for order in await api.paper_repo.get_orders()} == {
@@ -288,7 +288,7 @@ async def test_fractional_slipped_fill_rounds_affordability_and_realized_profit(
     assert buy["position"]["entry_price"] == pytest.approx(10.004)
     assert desk.cash == 0
     quote.update(last_price=12, bid=11.995, ask=12.005)
-    closed = await api.close_paper_position(buy["position"]["id"], api.PaperCloseRequest())
+    closed = await api.close_paper_position(buy["position"]["id"], api.PaperCloseRequest(idempotency_key="close-rounding"))
     assert desk.cash == 11.88
     assert closed["position"]["realized_pnl"] == 1.78
     assert (await api.paper_repo.get_closed_trades())[0]["realized_pnl"] == 1.78

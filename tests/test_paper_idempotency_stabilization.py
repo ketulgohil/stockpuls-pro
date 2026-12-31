@@ -1,0 +1,189 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from test_paper_trading_phase2 import (  # noqa: F401
+    buy_request, manual_desk, paper_database,
+)
+
+
+@pytest.fixture
+def trial(paper_database, tmp_path):
+    from core.intraday.paper_trial import PaperTrialDesk
+
+    return PaperTrialDesk(tmp_path / "trial.json", db_key="paper_idempotency_trial")
+
+
+def test_missing_or_invalid_idempotency_keys_rejected_with_422():
+    from core.auth import get_api_key
+    from main import app
+
+    client = TestClient(app)
+    headers = {"X-API-Key": get_api_key()}
+    buy = {
+        "symbol": "RELIANCE", "quantity": 10,
+        "stop_loss": 2400.0, "target": 2600.0, "entry_price": 2500.0,
+    }
+    close = {"exit_price": 2500.0, "reason": "MANUAL"}
+    trial_order = {"symbol": "RELIANCE", "side": "BUY", "quantity": 1, "price": 2500.0}
+
+    assert client.post("/api/upstox/paper/order", json=buy, headers=headers).status_code == 422
+    assert client.post("/api/upstox/paper/order", json={**buy, "idempotency_key": ""}, headers=headers).status_code == 422
+    assert client.post(
+        "/api/upstox/paper/order", json={**buy, "idempotency_key": "x" * 129}, headers=headers,
+    ).status_code == 422
+
+    assert client.post("/api/upstox/paper/close/pos_1", json=close, headers=headers).status_code == 422
+    assert client.post(
+        "/api/upstox/paper/close/pos_1", json={**close, "idempotency_key": ""}, headers=headers,
+    ).status_code == 422
+
+    assert client.post("/api/paper/auto-trial/order", json=trial_order, headers=headers).status_code == 422
+    assert client.post(
+        "/api/paper/auto-trial/order", json={**trial_order, "idempotency_key": ""}, headers=headers,
+    ).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_manual_order_same_key_replays_once_and_conflict_is_409(manual_desk):
+    api, desk, _ = manual_desk
+    request = buy_request(api, idempotency_key="stab-buy-replay")
+
+    first = await api.execute_paper_order(request)
+    replay = await api.execute_paper_order(request)
+
+    assert first["duplicate"] is False
+    assert replay["duplicate"] is True
+    assert replay["position"] == first["position"]
+    assert desk.cash == 798
+    assert len(desk.positions) == 1
+    assert len(await api.paper_repo.get_orders()) == 1
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == 798
+
+    with pytest.raises(HTTPException) as conflict:
+        await api.execute_paper_order(buy_request(api, idempotency_key="stab-buy-replay", target=125))
+    assert conflict.value.status_code == 409
+    assert len(await api.paper_repo.get_orders()) == 1
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == 798
+
+
+@pytest.mark.asyncio
+async def test_concurrent_manual_orders_with_same_key_cannot_duplicate(manual_desk):
+    api, desk, _ = manual_desk
+    request = buy_request(api, idempotency_key="stab-buy-concurrent")
+
+    results = await asyncio.gather(*[api.execute_paper_order(request) for _ in range(5)])
+
+    assert sum(not result["duplicate"] for result in results) == 1
+    assert sum(result["duplicate"] for result in results) == 4
+    assert {result["position"]["id"] for result in results} == {results[0]["position"]["id"]}
+    assert desk.cash == 798
+    assert len(desk.positions) == 1
+    assert len(await api.paper_repo.get_orders()) == 1
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == 798
+
+
+@pytest.mark.asyncio
+async def test_manual_close_same_key_replays_once_and_conflict_is_409(manual_desk):
+    api, desk, quote = manual_desk
+    buy = await api.execute_paper_order(
+        buy_request(api, idempotency_key="stab-close-buy"),
+    )
+    quote.update(last_price=110, bid=109.95, ask=110.05)
+    position_id = buy["position"]["id"]
+    request = api.PaperCloseRequest(idempotency_key="stab-close-replay")
+
+    first = await api.close_paper_position(position_id, request)
+    replay = await api.close_paper_position(position_id, request)
+
+    assert first["duplicate"] is False
+    assert replay["duplicate"] is True
+    assert replay["position"] == first["position"]
+    assert desk.cash == pytest.approx(1015.80)
+    assert len(await api.paper_repo.get_orders()) == 2
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == pytest.approx(1015.80)
+
+    with pytest.raises(HTTPException) as conflict:
+        await api.close_paper_position(
+            position_id,
+            api.PaperCloseRequest(idempotency_key="stab-close-replay", exit_price=111.0),
+        )
+    assert conflict.value.status_code == 409
+    assert len(await api.paper_repo.get_orders()) == 2
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == pytest.approx(1015.80)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_manual_closes_with_same_key_cannot_duplicate(manual_desk):
+    api, desk, quote = manual_desk
+    buy = await api.execute_paper_order(
+        buy_request(api, idempotency_key="stab-close-concurrent-buy"),
+    )
+    quote.update(last_price=110, bid=109.95, ask=110.05)
+    request = api.PaperCloseRequest(idempotency_key="stab-close-concurrent")
+
+    results = await asyncio.gather(*[
+        api.close_paper_position(buy["position"]["id"], request) for _ in range(5)
+    ])
+
+    assert sum(not result["duplicate"] for result in results) == 1
+    assert sum(result["duplicate"] for result in results) == 4
+    assert {result["position"]["status"] for result in results} == {"CLOSED"}
+    assert desk.cash == pytest.approx(1015.80)
+    assert len(await api.paper_repo.get_orders()) == 2
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == pytest.approx(1015.80)
+
+
+@pytest.mark.asyncio
+async def test_trial_order_same_key_replays_once_and_conflict_is_409(trial, monkeypatch):
+    from api import paper_trading as api
+
+    monkeypatch.setattr(api, "trial_desk", trial)
+    trial.set_enabled(True)
+    request = api.ManualTrialOrderRequest(
+        symbol="TCS", side="BUY", quantity=2, price=100,
+        idempotency_key="stab-trial-replay",
+    )
+
+    first = await api.place_manual_trial_order(request)
+    replay = await api.place_manual_trial_order(request)
+
+    assert first["duplicate"] is False
+    assert replay["duplicate"] is True
+    assert replay["position"] == first["position"]
+    assert trial.cash == trial.initial_capital - 200
+    assert len(trial.positions) == 1
+
+    with pytest.raises(HTTPException) as conflict:
+        await api.place_manual_trial_order(request.model_copy(update={"quantity": 3}))
+    assert conflict.value.status_code == 409
+    assert trial.cash == trial.initial_capital - 200
+    assert len(trial.positions) == 1
+
+
+def test_concurrent_trial_orders_with_same_key_cannot_duplicate(trial, monkeypatch):
+    from api import paper_trading as api
+
+    monkeypatch.setattr(api, "trial_desk", trial)
+    trial.set_enabled(True)
+    request = api.ManualTrialOrderRequest(
+        symbol="TCS", side="BUY", quantity=2, price=100,
+        idempotency_key="stab-trial-concurrent",
+    )
+
+    def place(_):
+        return asyncio.run(api.place_manual_trial_order(request))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(place, range(4)))
+
+    assert sum(not result["duplicate"] for result in results) == 1
+    assert sum(result["duplicate"] for result in results) == 3
+    assert {result["position"]["id"] for result in results} == {results[0]["position"]["id"]}
+    assert trial.cash == trial.initial_capital - 200
+    assert len(trial.positions) == 1

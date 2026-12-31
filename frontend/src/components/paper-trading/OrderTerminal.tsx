@@ -69,6 +69,28 @@ type ReviewedOrder = Parameters<ReturnType<typeof useOrdersStore.getState>['addO
   target?: number;
 };
 
+function createOrderIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const random = Math.random().toString(36).slice(2, 12);
+  return `paper-order-${Date.now().toString(36)}-${random}`;
+}
+
+function orderRequestSignature(order: ReviewedOrder): string {
+  return JSON.stringify({
+    symbol: order.symbol,
+    side: order.side,
+    type: order.type,
+    quantity: order.quantity,
+    price: order.price,
+    triggerPrice: order.triggerPrice ?? null,
+    stopLoss: order.side === 'BUY' ? (order.stopLoss ?? order.triggerPrice) ?? null : null,
+    target: order.side === 'BUY' ? order.target ?? null : null,
+    tag: order.tag ?? null,
+  });
+}
+
 const SIDE_OPTIONS: SelectOption[] = [
   { value: 'BUY', label: 'Buy' },
   { value: 'SELL', label: 'Sell' },
@@ -133,6 +155,15 @@ export function OrderTerminal() {
   const orders = useOrdersStore(state => state.orders);
   const lastOrder = orders.find(order => order.id === lastOrderId);
   const [unifiedFeedback, setUnifiedFeedback] = React.useState<string>('');
+  const idempotencyAttemptRef = React.useRef<{ signature: string; key: string } | null>(null);
+  const orderIdempotencyKey = (order: ReviewedOrder) => {
+    const signature = orderRequestSignature(order);
+    const attempt = idempotencyAttemptRef.current;
+    if (attempt && attempt.signature === signature) return attempt.key;
+    const key = createOrderIdempotencyKey();
+    idempotencyAttemptRef.current = { signature, key };
+    return key;
+  };
   const placeUnifiedOrder = useMutation({
     mutationFn: (order: ReviewedOrder) => api.post<{ status: string; position: { id: string; symbol: string; entry_price?: number; exit_price?: number }; account: typeof autoTrial.data }>(
       '/paper/auto-trial/order',
@@ -144,9 +175,11 @@ export function OrderTerminal() {
         stop_loss: order.side === 'BUY' ? (order.stopLoss ?? order.triggerPrice) : undefined,
         target: order.side === 'BUY' ? order.target : undefined,
         tag: order.tag,
+        idempotency_key: orderIdempotencyKey(order),
       },
     ),
     onSuccess: (result, order) => {
+      idempotencyAttemptRef.current = null;
       if (result.account) {
         queryClient.setQueryData(paperAutoTrialOptions.queryKey, result.account);
       }

@@ -40,6 +40,8 @@ def paper_database(monkeypatch):
     monkeypatch.setattr(database, "sync_session_factory", sync_factory)
     monkeypatch.setattr(database, "async_session_factory", async_factory)
     monkeypatch.setattr(paper_trading_repo, "async_session_factory", async_factory)
+    # Locks are bound to an event loop when contended; never leak them across tests.
+    monkeypatch.setattr(paper_trading_repo, "_ACCOUNT_LOCKS", {})
     monkeypatch.setenv("STOCKPULSE_STATE_STORE", "db")
     yield sync_factory
     with engine.begin() as conn:
@@ -317,3 +319,109 @@ async def test_reset_key_rejects_changed_capital(manual_desk):
     with pytest.raises(HTTPException) as error:
         await api.reset_paper_portfolio(501, "same-reset")
     assert error.value.status_code == 409
+
+
+# --- Task 5: Duplicate execution, failed persistence, and restart regressions ---
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_buy_requests_execute_once(manual_desk):
+    api, desk, _ = manual_desk
+    request = buy_request(api, idempotency_key="buy-concurrent")
+    results = await asyncio.gather(*[api.execute_paper_order(request) for _ in range(5)])
+    assert sum(not result["duplicate"] for result in results) == 1
+    assert sum(result["duplicate"] for result in results) == 4
+    assert {result["position"]["id"] for result in results} == {results[0]["position"]["id"]}
+    assert desk.cash == 798
+    assert len(desk.positions) == 1
+    assert len(await api.paper_repo.get_orders()) == 1
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == 798
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_close_requests_execute_once(manual_desk):
+    api, desk, quote = manual_desk
+    buy = await api.execute_paper_order(buy_request(api))
+    quote.update(last_price=110, bid=109.95, ask=110.05)
+    request = api.PaperCloseRequest(idempotency_key="close-concurrent")
+    results = await asyncio.gather(*[
+        api.close_paper_position(buy["position"]["id"], request) for _ in range(5)
+    ])
+    assert sum(not result["duplicate"] for result in results) == 1
+    assert sum(result["duplicate"] for result in results) == 4
+    assert {result["position"]["status"] for result in results} == {"CLOSED"}
+    assert desk.cash == pytest.approx(1015.80)
+    assert len(await api.paper_repo.get_orders()) == 2
+
+
+@pytest.mark.asyncio
+async def test_persistence_outage_suspends_and_retry_after_reconcile_executes_once(
+    manual_desk, monkeypatch,
+):
+    from core import paper_trading_repo as repo_module
+    from api import upstox_trading as api
+
+    api, desk, _ = manual_desk
+
+    class UnavailableSession:
+        async def __aenter__(self):
+            raise OSError("PostgreSQL unavailable")
+
+        async def __aexit__(self, *args):
+            return False
+
+    request = buy_request(api, idempotency_key="buy-outage")
+    with monkeypatch.context() as outage:
+        outage.setattr(repo_module, "async_session_factory", lambda: UnavailableSession())
+        with pytest.raises(HTTPException) as failed:
+            await api.execute_paper_order(request)
+    assert failed.value.status_code == 503
+    assert desk.cash == 1000
+    assert desk.positions == []
+    assert await api.paper_repo.get_orders() == []
+    assert (await api.paper_repo.get_authoritative_account_state())["cash"] == 1000
+
+    with pytest.raises(HTTPException) as blocked:
+        await api.execute_paper_order(buy_request(api, idempotency_key="buy-after-outage"))
+    assert blocked.value.status_code == 503
+
+    await api.paper_repo.reconcile_manual_account()
+    first = await api.execute_paper_order(request)
+    replay = await api.execute_paper_order(request)
+    assert first["duplicate"] is False
+    assert replay["duplicate"] is True
+    assert replay["position"] == first["position"]
+    assert desk.cash == 798
+    assert len(await api.paper_repo.get_orders()) == 1
+
+
+@pytest.mark.asyncio
+async def test_restart_requires_explicit_reconcile_after_suspension(
+    manual_desk, tmp_path, monkeypatch,
+):
+    from core.intraday.paper_trading import PaperTradingDesk
+    from core.paper_trading_repo import PaperTradingRepo
+    from api import upstox_trading as api
+
+    api, desk, _ = manual_desk
+    await api.execute_paper_order(buy_request(api))
+    api.paper_repo._execution_control("manual_desk").suspend()
+
+    restarted_repo = PaperTradingRepo(cache_path=desk.storage_file)
+    restarted_desk = PaperTradingDesk(
+        initial_capital=1000, storage_file=str(tmp_path / "restarted.json"), authoritative=True,
+    )
+    restarted_desk.risk_config = {"fee_bps": 100, "slippage_bps": 0}
+    monkeypatch.setattr(api, "paper_repo", restarted_repo)
+    monkeypatch.setattr(api, "paper_desk", restarted_desk)
+
+    with pytest.raises(HTTPException) as blocked:
+        await api.execute_paper_order(buy_request(api, idempotency_key="buy-restart"))
+    assert blocked.value.status_code == 503
+    assert restarted_desk.positions == []
+    assert len(await restarted_repo.get_orders()) == 1
+
+    await restarted_repo.reconcile_manual_account()
+    first = await api.execute_paper_order(buy_request(api, idempotency_key="buy-restart"))
+    assert first["duplicate"] is False
+    assert len(await restarted_repo.get_orders()) == 2

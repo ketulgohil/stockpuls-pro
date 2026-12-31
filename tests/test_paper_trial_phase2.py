@@ -158,3 +158,93 @@ def test_trial_reconcile_refuses_state_missing_after_restart(trial, paper_databa
     with pytest.raises(RuntimeError, match="missing"):
         restarted.reconcile_and_resume()
     assert restarted.execution_suspended
+
+
+# --- Task 5: Duplicate execution, failed persistence, and restart regressions ---
+
+
+def test_trial_concurrent_duplicate_manual_orders_execute_once(trial, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from api import paper_trading as api
+
+    monkeypatch.setattr(api, "trial_desk", trial)
+    trial.set_enabled(True)
+    buy = api.ManualTrialOrderRequest(
+        symbol="TCS", side="BUY", quantity=2, price=100, idempotency_key="trial-concurrent-buy",
+    )
+
+    def place(_):
+        return asyncio.run(api.place_manual_trial_order(buy))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(place, range(4)))
+
+    assert sum(not result["duplicate"] for result in results) == 1
+    assert sum(result["duplicate"] for result in results) == 3
+    assert {result["position"]["id"] for result in results} == {results[0]["position"]["id"]}
+    assert trial.cash == trial.initial_capital - 200
+    assert len(trial.positions) == 1
+
+
+def test_trial_failed_manual_order_persist_rolls_back_receipt_and_retries(
+    trial, monkeypatch, paper_database,
+):
+    from sqlalchemy import func, select
+    from core import state_store
+    from db.models import AppStateRecord
+    from api import paper_trading as api
+
+    monkeypatch.setattr(api, "trial_desk", trial)
+    trial.set_enabled(True)
+    buy = api.ManualTrialOrderRequest(
+        symbol="TCS", side="BUY", quantity=2, price=100, idempotency_key="trial-fail-order",
+    )
+    cash_before = trial.cash
+    revision_before = trial._revision
+
+    with monkeypatch.context() as outage:
+        outage.setattr(state_store, "save_state", lambda *args, **kwargs: False)
+        with pytest.raises(HTTPException) as failed:
+            import asyncio
+            asyncio.run(api.place_manual_trial_order(buy))
+    assert failed.value.status_code == 503
+    assert trial.cash == cash_before
+    assert trial.positions == []
+    assert trial.execution_suspended is True
+    assert trial._revision == revision_before
+    with paper_database() as session:
+        count = session.scalar(select(func.count(AppStateRecord.id)).where(
+            AppStateRecord.namespace == "paper_trial_order_receipt",
+        ))
+        assert count == 0
+
+    trial.reconcile_and_resume()
+    import asyncio
+    first = asyncio.run(api.place_manual_trial_order(buy))
+    replay = asyncio.run(api.place_manual_trial_order(buy))
+    assert first["duplicate"] is False
+    assert replay["duplicate"] is True
+    assert replay["position"] == first["position"]
+    assert len(trial.positions) == 1
+
+
+def test_trial_restart_ignores_tampered_json_snapshot(trial):
+    import json
+    from pathlib import Path
+    from core.intraday.paper_trial import PaperTrialDesk
+
+    trial.set_enabled(True)
+    trial.execute_buy("TCS", 2, 90, 120, entry_price=100)
+    committed_cash = trial.cash
+    committed_positions = trial.positions
+
+    Path(trial.storage_file).write_text(json.dumps({
+        "cash": 999999.0,
+        "initial_capital": 999999.0,
+        "positions": [{"id": "fake", "symbol": "FAKE", "quantity": 1, "status": "OPEN"}],
+    }))
+    restarted = PaperTrialDesk(trial.storage_file, db_key="phase2_trial")
+
+    assert restarted.cash == committed_cash
+    assert restarted.positions == committed_positions

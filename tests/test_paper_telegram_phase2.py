@@ -669,3 +669,56 @@ async def test_paper_telegram_loop_fallback_timeout_still_delivers_without_wakeu
             await task
         except asyncio.CancelledError:
             pass
+
+
+# --- Task 5: Failed persistence, duplicate delivery, and restart regressions ---
+
+
+def test_failed_trial_persist_does_not_enqueue_outbox_event(outbox_db, monkeypatch):
+    from core import state_store
+    from core.intraday.paper_trial import PaperTrialDesk
+    from db.models import OutboxEvent
+
+    _enable_paper_telegram()
+    trial = PaperTrialDesk(outbox_db.tmp_path / "failed-trial.json", db_key="phase2_failed_outbox")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(state_store, "save_state", lambda *args, **kwargs: False)
+        with pytest.raises(RuntimeError):
+            trial.execute_buy("TCS", 2, 90, 120, entry_price=100)
+
+    assert trial.positions == []
+    assert trial.execution_suspended is True
+    with outbox_db.sync_factory() as session:
+        assert session.scalar(select(func.count(OutboxEvent.id))) == 0
+
+
+def test_concurrent_paper_telegram_workers_deliver_event_once(outbox_db, monkeypatch, tmp_path):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    Repo = _postgres_outbox_class()
+    repo = Repo()
+    _enable_paper_telegram()
+    entry = _event_entry("pos-concurrent-worker", symbol="TCS")
+    repo.enqueue(entry["event_name"], entry["payload"], entry["idempotency_key"])
+
+    delivered = []
+
+    def slow_send(creds, text, **kwargs):
+        time.sleep(0.05)
+        delivered.append(text)
+
+    monkeypatch.setattr(telegram, "send_telegram", slow_send)
+    ledger = tmp_path / "trial.json"
+    receipts = tmp_path / "receipts.json"
+
+    def worker(_):
+        return paper_telegram.deliver_paper_telegram(ledger, receipts, outbox=Repo())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(worker, range(2)))
+
+    assert results == [5, 5]
+    assert len(delivered) == 1 and "TCS" in delivered[0]
+    assert repo.get_event_by_idempotency_key(entry["idempotency_key"])["status"] == "DISPATCHED"

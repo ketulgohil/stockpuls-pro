@@ -64,6 +64,49 @@ Set `CACHE_CONSERVATION_MODE=true` to degrade non-authoritative reads to fewer b
 | Paper auto-trial | 5s | — (no refetch) | Trading execution freshness, retry=false |
 | Global default | 5min | — | General queries |
 
+## Task 5: Failure/concurrency/restart tests and local benchmarks
+
+### Regression coverage
+
+Task 5 adds regression coverage with in-process fakes and disposable local PostgreSQL schemas:
+
+| Area | Regression case |
+|------|-----------------|
+| Cache restart | New process-local cache does not reuse a previous process's fallback value (`test_restart_does_not_reuse_previous_process_local_fallback`). |
+| Redis outage | Outage reads use local fallback, invalidation keeps a tombstone, reconnect retries the delete before serving, and a connected miss discards local fallback (`test_redis_outage_fallback_and_reconnect_invalidation`). |
+| Concurrent invalidation | Overflow tombstones block shared access until clear; concurrent `invalidate_sync`/set/get threads leave no stale keys or pending tombstones (`test_concurrent_invalidation_overflow_blocks_shared_access_until_clear`, `test_concurrent_sync_invalidation_does_not_corrupt_cache_state`). |
+| Duplicate execution | Concurrent duplicate manual buy/close and trial orders execute once and replay the original position; persisted idempotency receipts survive restart. |
+| Failed persistence | DB outage during manual execution suspends and blocks new orders until reconcile/resume; failed trial manual order rolls back its receipt and can be retried with the same key; failed trial persistence enqueues no Telegram outbox event. |
+| Durable delivery/restart | Concurrent Telegram workers claim/deliver one durable event; crashed claims remain reclaimable after lease expiry; Redis wake-up failure leaves the durable row pending for fallback delivery. |
+
+`tests/benchmarks/bench_redis_neon_phase2.py` is a standalone local benchmark (no production services). It measures application query counts (`record_db_query`), estimated UTF-8 result bytes, simulated Redis fallback rates, latency percentiles, and estimated transfer bytes using in-memory SQLite plus a simulated Redis fake.
+
+### Local benchmark results (2026-12-31)
+
+Local measurement only — **not** Neon production wire bytes or production latency. Healthy simulated Redis latency is 0.2 ms/op and degraded is 0.5 ms/op; Redis bytes include 32 bytes simulated command overhead per operation.
+
+| Workload | Iterations | Mode | DB queries | DB result bytes | Redis bytes | Fallback rate | p50 / p95 ms | Est. total bytes |
+|----------|-----------:|------|-----------:|----------------:|------------:|--------------:|-------------:|-----------------:|
+| `paper_account_read` (1,350 B) | 400 | uncached | 400 | 540,000 | 0 | 0% | 0.006 / 0.007 | 540,000 |
+| `paper_account_read` | 400 | cached | 0 | 0 | 618,800 | 0% | 0.328 / 0.401 | 618,800 |
+| `market_overview_read` (4,056 B) | 300 | uncached | 300 | 1,216,800 | 0 | 0% | 0.007 / 0.009 | 1,216,800 |
+| `market_overview_read` | 300 | cached | 0 | 0 | 1,310,700 | 0% | 0.342 / 0.411 | 1,310,700 |
+| `dashboard_signals_read` (20,130 B) | 200 | uncached | 200 | 4,026,000 | 0 | 0% | 0.010 / 0.011 | 4,026,000 |
+| `dashboard_signals_read` | 200 | cached | 0 | 0 | 4,227,000 | 0% | 0.481 / 0.618 | 4,227,000 |
+| `market_overview_read` | 300 | cached, simulated Redis outage | 0 | 0 | 29,700 | 100% | 0.672 / 0.764 | 29,700 |
+| `market_overview_read` | 300 | cached, simulated ~33% Redis failures | 100 | 409,000 | 1,336,376 | 33.3% | 0.792 / 1.706 | 1,745,376 |
+
+Interpretation:
+- Healthy cached reads cut measured DB queries and DB result bytes by **100%**; Redis outage mode serves local fallback with zero DB queries after warm-up; degraded mode still cuts DB queries/bytes roughly in proportion to Redis failures.
+- Combined estimated bytes include Redis traffic and can exceed DB-only bytes for small payloads because the cached value crosses Redis too; Neon egress is the DB result-byte column.
+- Local p50/p95 latency is dominated by simulated Redis latency versus in-memory SQLite and is not a production latency prediction.
+
+### Required environment variables and cost basis
+
+No new production variables or paid services were added. Cache/release variables remain `REDIS_ENABLED`, `REDIS_URL` (or legacy `CACHE_REDIS_URL`), `REDIS_KEY_PREFIX`, `REDIS_CONNECT_TIMEOUT`, `REDIS_SOCKET_TIMEOUT`, `REDIS_MAX_CONNECTIONS`, `CACHE_FALLBACK_ENABLED`, `CACHE_CONSERVATION_MODE`, `CACHE_QUERY_WARNING_THRESHOLD`, `CACHE_RESULT_BYTES_WARNING_THRESHOLD`; state storage uses `DATABASE_URL` (fallback `POSTGRES_URL`) and `STOCKPULSE_STATE_STORE`; Phase 2 integration tests need a disposable `PAPER_PHASE2_TEST_DATABASE_URL`; workflow polling can tune `WORKFLOW_OUTBOX_FALLBACK_SECONDS`.
+
+Local cost estimate from the benchmark: repeated cached reads eliminate the DB result-byte component (for example 4,026,000 DB result bytes per 200 uncached dashboard-signal reads → 0 cached; ~20.1 GB per million requests saved locally before network overhead). Redis read traffic of roughly the payload size plus command overhead moves to the Redis provider. No production cost claim is verified; confirm with provider billing/usage after staging.
+
 ## Keys, TTLs and invalidation
 
 Keys are `<REDIS_KEY_PREFIX>:<namespace>:<key>`. Existing `stock`, `indicator`, `price`, `market-sessions` and `market-breadth` caches have TTLs of 300, 600, 30, 300 and 30 seconds respectively. The existing synchronous cache decorators now use Redis from worker threads without requiring an earlier async cache call. New async callers can use `Cache.aget_or_set(key, fetch, ttl=...)` for process-local request coalescing; per-entry fallback TTLs honor `ttl`. Select a namespace and identity-bearing key before caching **any** authenticated/user-specific read. Never put a token or credential in the value or key. Only prefix-scoped SCAN/DELETE is supported; global flush is refused.
@@ -72,7 +115,7 @@ After committing a source-of-truth update, derived-cache writers can call `await
 
 Redis writes use an expiring, namespace-scoped generation. Redis checks the generation atomically with each cache SET; a successful invalidation removes the generation and the target entry atomically. A namespaced clear removes the generation before scanning the data keys. A write already using the old generation is rejected, including when its Redis command arrives after invalidation. Other in-flight writes in that namespace may also be dropped and refilled. Redis must support Lua `EVAL` on both the entry and its namespace generation key.
 
-`cache.notification_channel("invalidate")` identifies the namespace's best-effort invalidation channel. Messages are fixed-size key fingerprints and unique notification versions, with no raw cache keys or values. `await cache.publish_wake_async()` sends a fixed wake signal to `cache.notification_channel("wake")` and returns the Redis subscriber count. Notifications are advisory: this release does not start subscribers or replay missed messages. The Redis write fence does not cover a source fetch in another process that has yet to obtain a Redis generation. Do not rely on notifications or cached values to authorize trades or deliver durable events.
+`cache.notification_channel("invalidate")` identifies the namespace's best-effort invalidation channel. Messages are fixed-size key fingerprints and unique notification versions, with no raw cache keys or values. `await cache.publish_wake_async()` sends a fixed wake signal to `cache.notification_channel("wake")` and returns the Redis subscriber count. The `RedisWakeup` primitive (`core.cache`) provides synchronous/async publish (`publish`/`apublish`) and bounded waits (`wait`/`wait_async`) with a process-local queue fallback and circuit breaker; paper Telegram and workflow outbox workers use it with long fallback polling timeouts. Notifications are advisory: `RedisWakeup` subscribers do not replay missed messages, so durable PostgreSQL outbox rows and periodic fallback polling remain the delivery authority. The Redis write fence does not cover a source fetch in another process that has yet to obtain a Redis generation. Do not rely on notifications or cached values to authorize trades or deliver durable events.
 
 ## Failure, rollback and verification
 
@@ -86,5 +129,12 @@ Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_UR
 - Local paper-trial accounting, restart-exit, confirmation and approval-gate tests now pass. Unapproved strategies are shadow-only, including saved live modes on restart. Do not enable automated trading until staging verifies existing approvals and exit behavior.
 - Manual paper-order endpoints now validate a fresh quote before committing cash and record the same slippage-adjusted fill in the ledger and position snapshot. The database commit and JSON snapshot write are still separate: a snapshot write failure after commit requires authoritative reconciliation. Verify this crash window before release.
 - Conservation-mode thresholds and workload-level proof of the 2 GB Neon egress target remain unverified; local benchmark measurements only.
-- Full notification idempotency across process crash after Telegram acceptance but before receipt commit, multi-instance worker fencing, user-cache invalidation, and the broader requested endpoint coverage remain unverified.
-- Latest full backend run in the default environment: **827 passed, 2 failed** (pre-existing, database unavailable); Frontend lint, typecheck and full Vitest suite (**237 passed**) pass.
+- At-least-once notification delivery can still resend once if the process crashes after Telegram accepts a message but before the receipt is committed; concurrent worker tests verify single-claim delivery in normal operation, but live multi-instance fencing, live Redis reconnect/pubsub, user-cache invalidation, and the broader requested endpoint coverage remain unverified.
+- No live Redis server is available in this development environment; outage/reconnect tests use fakes plus unreachable loopback checks. Verify against an isolated staging Redis before rollout.
+- Latest verification: Phase 2 focused suite with disposable local PostgreSQL **121 passed** (Task 5 four-file suite **60 passed**); related paper/cache/telegram/workflow tests **96 passed**; Frontend Vitest **237 passed (48 files)**, typecheck and lint **0 warnings**. Full backend default environment: **842 passed, 2 failed, 44 skipped** (pre-existing `tests/test_upstox_api.py` paper endpoints return 503 without the local `stockpulse` database/schema setup). With disposable PostgreSQL and external credentials neutralized: **885 passed, 3 failed** (the same two plus pre-existing `test_sentinel_api.py::test_trigger_routine_valid` 503).
+
+## Rollback and release checklist
+- Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_URL`/`CACHE_REDIS_URL`) and restart the backend. Redis cache falls back to process-local memory and wake-ups fall back to bounded polling; do not flush the shared Redis instance. Leave PostgreSQL state, outbox rows, execution-control records, and paper tables untouched. No database migration is required (the durable outbox uses the existing `outbox_events` table).
+- If an authoritative PostgreSQL persistence failure suspended paper execution, verify the authoritative account/ledger and use the existing operator reconcile/resume endpoints (`POST /api/upstox/paper/reconcile-resume` or `POST /api/paper/auto-trial/reconcile-resume`); do not bypass approval gates or trade from JSON cache.
+- Before production: test an isolated staging namespace/open Redis, verify backend tests and trade invariants, compare equivalent API workloads and provider-measured Neon usage, verify Redis error/fallback counters at `/metrics` using the operator `X-API-Key` header, and have an operator confirm the provider credential rotation.
+- Cost basis: no paid services were provisioned or pricing changed. Local benchmark evidence shows 100% reduction in measured DB result bytes on healthy cached derived reads (e.g., 4,026,000 → 0 DB bytes per 200 dashboard-signal reads); Redis traffic moves roughly the cached payload size plus command overhead to Redis. This is a local estimate only; confirm production Neon egress/cost from provider billing after staging.

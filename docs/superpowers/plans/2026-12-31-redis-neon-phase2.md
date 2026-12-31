@@ -139,9 +139,78 @@
 - Modify: `docs/superpowers/plans/2026-12-31-redis-neon-phase2.md`
 - Modify: `docs/redis-operations.md`
 
-- [ ] Add restart, Redis outage, concurrent invalidation, duplicate execution, and failed persistence regression cases using fakes or disposable local services.
-- [ ] Run the complete focused backend suite and frontend test/type/lint commands.
-- [ ] Run equivalent uncached/cached local benchmark workloads and capture query counts, bytes, Redis fallback rates, latency, and estimated transfer.
-- [ ] Update implementation summary, changed files, test results, benchmark results, remaining risks, rollback instructions, required environment variables, and cost estimate.
-- [ ] Perform final diff review and verify the branch contains no deployment or production configuration changes.
+- [x] Add restart, Redis outage, concurrent invalidation, duplicate execution, and failed persistence regression cases using fakes or disposable local services.
+- [x] Run the complete focused backend suite and frontend test/type/lint commands.
+- [x] Run equivalent uncached/cached local benchmark workloads and capture query counts, bytes, Redis fallback rates, latency, and estimated transfer.
+- [x] Update implementation summary, changed files, test results, benchmark results, remaining risks, rollback instructions, required environment variables, and cost estimate.
+- [x] Perform final diff review and verify the branch contains no deployment or production configuration changes.
+
+---
+
+## Task 5 implementation summary
+
+### Changed files (Task 5)
+
+- `tests/test_cache_phase2.py` — added restart, Redis outage/reconnect, concurrent overflow, and multi-threaded sync invalidation regression coverage using in-process fakes.
+- `tests/test_paper_trading_phase2.py` — reset process-local account locks per test (prevent cross-event-loop lock leakage), added concurrent duplicate buy/close, DB outage suspension, retry-after-reconcile, and restart suspension regressions on a disposable PostgreSQL schema.
+- `tests/test_paper_trial_phase2.py` — added concurrent duplicate trial order, failed manual-order persistence rollback/receipt retry, and tampered JSON cache restart regressions.
+- `tests/test_paper_telegram_phase2.py` — added failed-persistence no-outbox-event and concurrent worker single-delivery regressions.
+- `tests/benchmarks/bench_redis_neon_phase2.py` (new) — standalone local benchmark comparing equivalent uncached/cached read workloads with local SQLite and simulated Redis (healthy, full outage, and ~33% failure modes).
+- `docs/redis-operations.md` — documented Task 5 results, wake-up behavior, benchmark caveats, risks, rollback, environment variables, and cost basis.
+- `docs/superpowers/plans/2026-12-31-redis-neon-phase2.md` — marked Task 5 complete and recorded this summary.
+
+### Test results
+
+- Phase 2 focused suite with disposable local PostgreSQL (`PAPER_PHASE2_TEST_DATABASE_URL`):
+  `tests/test_cache_phase2.py tests/test_paper_trading_phase2.py tests/test_paper_trial_phase2.py tests/test_paper_telegram_phase2.py`
+  → **60 passed**.
+- Task 1–4 focused suite (adds `test_cache_task4.py`, `test_redis_notifications.py`, `test_workflow_outbox_phase2.py`)
+  → **121 passed**.
+- Related existing paper/cache/telegram/workflow tests
+  → **96 passed**.
+- Frontend: Vitest **237 passed (48 files)**, TypeScript `tsc --noEmit` pass, ESLint **0 warnings**.
+- Full backend default local environment: **842 passed, 2 failed, 44 skipped**; failures are pre-existing `tests/test_upstox_api.py` paper endpoints returning 503 without the local `stockpulse` database/schema setup. With a disposable local PostgreSQL schema and neutralized external credentials: **885 passed, 3 failed** (the same two plus pre-existing `test_sentinel_api.py::test_trigger_routine_valid` 503 when external integrations are disabled).
+
+### Local benchmark results
+
+Environment: local SQLite (`:memory:`) + in-process simulated Redis; **local measurements only**, not Neon production wire bytes or latency. Payload sizes are UTF-8 JSON estimates; Redis byte totals include simulated key/command overhead (32 bytes/op). See `docs/redis-operations.md` for the full table.
+
+Key outcomes (iterations per scenario; healthy Redis simulated at 0.2 ms/op, degraded at 0.5 ms/op):
+
+| Workload | Mode | Queries | DB result bytes | Redis bytes | Fallback rate | p50 / p95 ms | Estimated total bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| paper_account_read (1,350 B) | uncached | 400 | 540,000 | 0 | 0% | 0.006 / 0.007 | 540,000 |
+| paper_account_read | cached | 0 | 0 | 618,800 | 0% | 0.328 / 0.401 | 618,800 |
+| market_overview_read (4,056 B) | uncached | 300 | 1,216,800 | 0 | 0% | 0.007 / 0.009 | 1,216,800 |
+| market_overview_read | cached | 0 | 0 | 1,310,700 | 0% | 0.342 / 0.411 | 1,310,700 |
+| dashboard_signals_read (20,130 B) | uncached | 200 | 4,026,000 | 0 | 0% | 0.010 / 0.011 | 4,026,000 |
+| dashboard_signals_read | cached | 0 | 0 | 4,227,000 | 0% | 0.481 / 0.618 | 4,227,000 |
+| market_overview_read | cached, simulated Redis outage | 0 | 0 | 29,700 | 100% | 0.672 / 0.764 | 29,700 |
+| market_overview_read | cached, simulated ~33% Redis failures | 100 | 409,000 | 1,336,376 | 33.3% | 0.792 / 1.706 | 1,745,376 |
+
+- Database query/result-byte reduction is **100%** on healthy cached reads (measured by the application counters). Combined "total bytes" including Redis traffic can be higher than DB-only bytes for small payloads because cached values cross Redis too; Neon egress specifically is the DB result bytes line.
+- Latency in this local model is dominated by the simulated Redis latency versus near-zero in-memory SQLite; do not treat these p50/p95 numbers as production latency predictions. Redis outage mode falls back to local memory with zero DB queries after warm-up; degraded mode still reduces DB queries (100 vs 300) and DB bytes (409,000 vs 1,216,800).
+
+### Remaining risks
+
+- No live Redis server is installed locally; reconnect/outage tests use fakes and unreachable loopback checks. Verify reconnect and pub/sub behavior against an isolated staging Redis before rollout.
+- Pending invalidations, local fallback cache, and execution-block markers written after a total PostgreSQL outage are process-local; restart reconciliation still requires explicit operator resume and authoritative checks.
+- Telegram/outbox at-least-once delivery retains its inherent crash window between Telegram acceptance and receipt persistence; concurrent worker tests verify single claim delivery but staging should verify provider behavior under rate limits.
+- Authorization/user-specific cache invalidation and broader endpoint coverage remain unverified beyond the cached derived read paths from Task 4.
+- Benchmark uses local SQLite and simulated Redis; provider-measured Neon egress and real network latency remain unverified.
+
+### Rollback instructions
+
+1. With operator approval set `REDIS_ENABLED=false` (or remove `REDIS_URL`/`CACHE_REDIS_URL`) and restart the backend; caches degrade to local process memory and wake-ups fall back to bounded polling.
+2. Do not flush Redis (`FLUSHDB`/`FLUSHALL` are refused); let namespaced entries expire or delete only the target namespace/keys.
+3. Leave PostgreSQL state, outbox rows, execution-control records, and `paper_*` tables untouched. If a persistence failure suspended paper execution, use the existing operator reconcile/resume endpoints after verifying authoritative state; do not bypass approval gates.
+4. To revert the committed Task 5 patch itself, revert the test/docs/benchmark commit; no database migration is required for Tasks 1–5 (outbox uses existing `outbox_events` table).
+
+### Required environment variables
+
+Existing variables only (no production values changed): `REDIS_ENABLED`, `REDIS_URL` (legacy alias `CACHE_REDIS_URL`), `REDIS_KEY_PREFIX`, `REDIS_CONNECT_TIMEOUT`, `REDIS_SOCKET_TIMEOUT`, `REDIS_MAX_CONNECTIONS`, `CACHE_FALLBACK_ENABLED`, `CACHE_CONSERVATION_MODE`, `CACHE_QUERY_WARNING_THRESHOLD`, `CACHE_RESULT_BYTES_WARNING_THRESHOLD`, `STOCKPULSE_STATE_STORE`; database: `DATABASE_URL` (fallback `POSTGRES_URL`); tests: `PAPER_PHASE2_TEST_DATABASE_URL` for disposable PostgreSQL Phase 2 tests; optional workflow fallback `WORKFLOW_OUTBOX_FALLBACK_SECONDS`. No new secrets or deployment vars were added.
+
+### Cost estimate
+
+No paid service was provisioned and no production pricing was changed. Local benchmark evidence supports eliminating essentially all Neon result bytes on repeated cached derived reads (100% DB result-byte reduction in local healthy-cache runs). Example from the local model: 4,026,000 DB result bytes per 200 uncached dashboard-signal reads vs 0 DB bytes cached; at 1,000,000 equivalent requests this is roughly 20.1 GB uncached vs 0 GB DB result bytes (local estimate, before protocol/network overhead), with Redis read volume roughly equal to the cached payload size plus command overhead. Actual Neon transfer/cost must be confirmed with provider usage after staging rollout; the 2 GB egress target remains unverified in production.
 

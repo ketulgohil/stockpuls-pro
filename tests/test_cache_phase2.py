@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 from threading import Barrier
 
 import pytest
@@ -360,3 +361,178 @@ def test_application_state_read_records_bytes_without_counting_query_twice(monke
         assert db_metrics["result_bytes"] - before["result_bytes"] == estimated_bytes
     finally:
         engine.dispose()
+
+
+# --- Task 5: Restart, Redis outage, and concurrent invalidation regressions ---
+
+
+class ScriptedRedis:
+    """In-process Redis fake with an explicit outage switch."""
+
+    def __init__(self):
+        self.values = {}
+        self.available = True
+
+    @property
+    def _connected(self):
+        return self.available
+
+    async def lookup(self, key):
+        if not self.available:
+            return False, None
+        data = self.values.get(key)
+        return True, json.loads(data) if data is not None else None
+
+    async def get(self, key):
+        _, value = await self.lookup(key)
+        return value
+
+    async def set(self, key, value, ttl=None, **kwargs):
+        if not self.available:
+            return False
+        self.values[key] = json.dumps(value)
+        return True
+
+    async def delete(self, key, **kwargs):
+        if not self.available:
+            return False
+        self.values.pop(key, None)
+        return True
+
+    async def clear_prefix(self, prefix, **kwargs):
+        if not self.available:
+            return False
+        for key in list(self.values):
+            if key.startswith(prefix):
+                del self.values[key]
+        return True
+
+    async def publish_invalidation(self, channel, message):
+        return 1 if self.available else 0
+
+    async def close(self):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_redis_outage_fallback_and_reconnect_invalidation(monkeypatch):
+    monkeypatch.setenv("CACHE_FALLBACK_ENABLED", "true")
+    cache = Cache(namespace="phase2-outage")
+    backend = cache._redis = ScriptedRedis()
+
+    await cache.aset("stale", {"value": "remote"})
+    assert await cache.aget("stale") == {"value": "remote"}
+
+    backend.available = False
+    fallback_before = cache_metrics["fallbacks"]
+    await cache.aset("local-only", {"value": "local"})
+    assert await cache.aget("local-only") == {"value": "local"}
+    assert cache_metrics["fallbacks"] > fallback_before
+
+    # Invalidation during the outage keeps a tombstone instead of trusting stale remote data.
+    assert await cache.invalidate_async("stale") is False
+    assert await cache.aget("stale") is None
+    assert cache._key("stale") in backend.values
+
+    backend.available = True
+    assert await cache.aget("stale") is None
+    assert cache._key("stale") not in backend.values
+    # A connected miss discards any local fallback rather than serving it stale.
+    assert await cache.aget("local-only") is None
+
+
+@pytest.mark.asyncio
+async def test_restart_does_not_reuse_previous_process_local_fallback():
+    backend = ScriptedRedis()
+    cache1 = Cache(namespace="phase2-restart")
+    cache1._redis = backend
+    backend.available = False
+    await cache1.aset("key", "local-only")
+    assert await cache1.aget("key") == "local-only"
+
+    cache2 = Cache(namespace="phase2-restart")
+    cache2._redis = backend
+    backend.available = True
+    assert await cache2.aget("key") is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_invalidation_overflow_blocks_shared_access_until_clear():
+    class SlowRedis(ScriptedRedis):
+        async def delete(self, key, **kwargs):
+            await asyncio.sleep(0.05)
+            return await super().delete(key, **kwargs)
+
+    cache = Cache(namespace="phase2-overflow", max_size=4)
+    backend = cache._redis = SlowRedis()
+    for index in range(8):
+        await cache.aset(f"key{index}", f"value{index}")
+
+    await asyncio.gather(*[cache.invalidate_async(f"key{index}") for index in range(8)])
+
+    assert cache._block_shared is True
+    assert await cache.aget("key0") is None
+    await cache.aclear()
+    assert cache._block_shared is False
+
+
+def test_concurrent_sync_invalidation_does_not_corrupt_cache_state(monkeypatch):
+    from core import cache as cache_module
+
+    class SharedSyncRedis:
+        def __init__(self):
+            self.values = {}
+            self.lock = threading.Lock()
+
+        def eval(self, script, numkeys, *args):
+            with self.lock:
+                if numkeys == 1:
+                    epoch_key, token, _ttl = args
+                    return self.values.setdefault(epoch_key, token)
+                if len(args) == 2:
+                    key, epoch_key = args
+                    self.values.pop(epoch_key, None)
+                    return int(self.values.pop(key, None) is not None)
+                key, epoch_key, epoch, encoded, _ttl = args
+                if self.values.get(epoch_key) != epoch:
+                    return 0
+                self.values[key] = encoded
+                return 1
+
+        def get(self, key):
+            with self.lock:
+                return self.values.get(key)
+
+        def publish(self, channel, message):
+            return 0
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(cache_module, "REDIS_URL", "redis://unused")
+    monkeypatch.setenv("REDIS_ENABLED", "true")
+    cache = Cache(namespace="phase2-concurrent", max_size=32)
+    backend = cache._sync_client = SharedSyncRedis()
+    keys = [f"key{index}" for index in range(16)]
+    for key in keys:
+        cache.set(key, {"key": key})
+
+    def worker(offset):
+        for step in range(60):
+            key = keys[(step + offset) % len(keys)]
+            if step % 3 == 0:
+                cache.invalidate_sync(key)
+            elif step % 3 == 1:
+                cache.set(key, {"key": key, "step": step})
+            else:
+                cache.get(key)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, range(8)))
+
+    for key in keys:
+        cache.invalidate_sync(key)
+    assert not cache._pending
+    assert all(cache.get(key) is None for key in keys)
+    assert cache._memory.cache == {}
+    assert not any(cache._key(key) in backend.values for key in keys)

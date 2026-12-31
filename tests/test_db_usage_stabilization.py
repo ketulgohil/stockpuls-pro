@@ -284,3 +284,22 @@ def test_optional_background_policy_reduces_and_suspends_then_recovers(tmp_path,
     monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "recovered-usage.json"))
     db_usage.reset_for_tests()
     assert db_usage.should_run_optional_background()
+
+
+def test_95_percent_conservation_keeps_isolated_paper_execution_available(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    monkeypatch.delenv("NEON_API_KEY", raising=False)
+    from core import db_usage
+    from core.intraday.paper_trading import PaperTradingDesk
+
+    db_usage.reset_for_tests()
+    db_usage.record_query(950)
+    assert db_usage.conservation_policy()["level"] == "suspend_optional"
+
+    desk = PaperTradingDesk(storage_file=str(tmp_path / "paper.json"))
+    position = desk.execute_buy("SAFE", 1, 90, 110, entry_price=100)
+    closed = desk.close_position(position["id"], exit_price=101)
+    assert closed["status"] == "CLOSED"
+    assert (tmp_path / "paper.json").exists()

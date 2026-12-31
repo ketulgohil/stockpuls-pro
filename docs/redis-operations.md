@@ -140,3 +140,120 @@ Rollback: with operator approval, set `REDIS_ENABLED=false` (or remove `REDIS_UR
 - If an authoritative PostgreSQL persistence failure suspended paper execution, verify the authoritative account/ledger and use the existing operator reconcile/resume endpoints (`POST /api/upstox/paper/reconcile-resume` or `POST /api/paper/auto-trial/reconcile-resume`); do not bypass approval gates or trade from JSON cache.
 - Before production: test an isolated staging namespace/open Redis, verify backend tests and trade invariants, compare equivalent API workloads and provider-measured Neon usage, verify Redis error/fallback counters at `/metrics` using the operator `X-API-Key` header, and have an operator confirm the provider credential rotation.
 - Cost basis: no paid services were provisioned or pricing changed. Local benchmark evidence shows 100% reduction in measured DB result bytes on healthy cached derived reads (e.g., 4,026,000 → 0 DB bytes per 200 dashboard-signal reads); Redis traffic moves roughly the cached payload size plus command overhead to Redis. This is a local estimate only; confirm production Neon egress/cost from provider billing after staging.
+
+## Redis/Neon stabilization — Task 8 evidence (2026-12-31)
+
+### Regression map
+
+The review-focus guarantees have named tests:
+
+| Finding | Regression evidence |
+|---|---|
+| Paper-order idempotency: required key, duplicate replay, conflict on changed payload | `tests/test_paper_idempotency_stabilization.py` |
+| Cache fill generation fence across invalidation | `tests/test_cache_stabilization.py::test_captured_generation_prevents_stale_fill` |
+| Telegram idle backoff and wake-up/legacy migration behavior | `tests/test_paper_telegram_stabilization.py` |
+| Outbox claim ownership and expiry fencing | `tests/test_outbox_stabilization.py` |
+| Alert cache invalidation after successful mutation | `tests/test_alerts_cache_stabilization.py` |
+| DB usage accounting, durable rollover, quota fallback, policy thresholds and safety | `tests/test_db_usage_stabilization.py` |
+| Real FastAPI route benchmark smoke and required scenario coverage | `tests/test_phase2_endpoint_benchmark.py` |
+| Auto-trade internal scan supplies the mandatory key | `tests/test_paper_idempotency_stabilization.py::test_auto_trade_scan_supplies_required_idempotency_key` |
+| 95% conservation preserves isolated paper buy/close | `tests/test_db_usage_stabilization.py::test_95_percent_conservation_keeps_isolated_paper_execution_available` |
+
+The end-to-end benchmark is `tests/benchmarks/bench_app_endpoints_phase2.py`.
+It uses `TestClient` against the actual `/api/market` route and production
+cache decorator, with deterministic patched market quotes. It measures a
+cold fill, warm hits, a clear/refill expiration simulation, concurrent HTTP
+requests, active isolated paper buy/close operations alongside requests, and
+the usage-file flush alongside requests. Redis is not contacted; no Redis URL
+means the application's local fallback path is exercised. The background
+scenario is a local `UsageTracker.flush()` loop, not a production scheduler.
+Run `venv/bin/python tests/benchmarks/bench_app_endpoints_phase2.py
+--iterations 20 --json-out /path/to/report.json`.
+
+Local run (`--iterations 5`, 2026-12-31; one timing sample for cold/refill/
+concurrent cohorts; all reported HTTP responses were 200):
+
+| Scenario | requests | p50 ms | p95 ms | DB queries / result bytes | cache hits / misses / fallbacks | response bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| cold cache fill | 1 | 137.187 | 137.187 | 0 / 0 | 0 / 1 / 1 | 784 |
+| warm cache hits | 5 | 11.920 | 14.045 | 0 / 0 | 5 / 0 / 5 | 3,920 |
+| clear/refill (expiration simulation) | 1 | 9.181 | 9.181 | 0 / 0 | 0 / 1 / 1 | 784 |
+| degraded Redis unconfigured fallback | 5 | 8.351 | 9.714 | 0 / 0 | 4 / 1 / 5 | 3,920 |
+| concurrent users (5 requests) | 5 | 9.879* | 9.879* | 0 / 0 | 4 / 1 / 5 | 3,920 |
+| concurrent paper buy/close + endpoint | 5 | 12.912* | 12.912* | 0 / 0 | 4 / 1 / 5 | 3,920 |
+| concurrent usage flush + endpoint | 5 | 12.994* | 12.994* | 0 / 0 | 4 / 1 / 5 | 3,920 |
+
+`*` Concurrent latency is cohort wall time divided by request count, not
+individual request latency. Redis fallback counters here mean cache values
+were served from local process memory, not Redis hits. Provider calls were
+one for cold fill, one after clear/refill, one for degraded cold fill, and one
+additional fill under the concurrent cold-start cohort; later warm cohorts
+reused cached values. Query/result-byte totals were zero because this
+market route's deterministic data source is external-provider code rather
+than PostgreSQL. The ASGI body sizes and local timings are not Neon wire
+bytes, production latency, or billing evidence. For database read payload
+estimates, see the synthetic SQLite benchmark above. The first benchmark
+attempt uncovered a stale helper import; the corrected script and smoke test
+were then run.
+
+### Phase 2 settings and defaults
+
+| Setting | Default / behavior |
+|---|---|
+| `PAPER_TELEGRAM_IDLE_POLL_SECONDS` | `60`; minimum 1 second. Redis wakeups can trigger immediate work. |
+| `CACHE_MAX_TTL_<NAMESPACE>` | Optional per-namespace max TTL override in seconds; namespace defaults are set in `core/cache.py` and clamp normal and multiplied TTLs. Use uppercase namespace spelling with non-alphanumeric separators normalized to `_`. |
+| `CACHE_CONSERVATION_MODE` | `false`; legacy manual conservation switch. |
+| `CACHE_CONSERVATION_TTL_MULTIPLIER` | `4`; constrained to 1–100. |
+| `CACHE_AGGRESSIVE_TTL_MULTIPLIER` | `8`; default for automatic 90%/95% levels, constrained to 1–100. |
+| `DB_DAILY_RESULT_BYTES_QUOTA` | Unset disables local daily threshold calculation. |
+| `NEON_MONTHLY_TRANSFER_QUOTA_BYTES` | Unset disables monthly quota policy. |
+| `NEON_API_KEY`, `NEON_PROJECT_ID` | Unset disables provider polling; never place credentials in logs or reports. |
+| `NEON_QUOTA_REFRESH_SECONDS` | `900`; cached provider data freshness for quota policy. |
+| `DB_USAGE_PATH` | `data/db_usage.json`; durable local usage tracker path. |
+| `DB_USAGE_FLUSH_INTERVAL_SECONDS` | `30`; minimum 0, controls throttled atomic flush cadence. |
+| `REDIS_URL` / legacy `CACHE_REDIS_URL` | Unset leaves in-process local cache fallback; configure only in approved environment. |
+| `idempotency_key` | Required, non-empty, bounded request field for paper order/close and manual trial order requests; retries must reuse the same key. |
+
+Built-in max TTL seconds (when no environment override is set): `stock=3600`,
+`indicator=3600`, `price=300`, `market-sessions=3600`,
+`market-overview=300`, `market-movers=300`, `market-pulse=300`,
+`market-breadth=300`, `dashboard-macro=300`, `dashboard-signals=600`,
+`dashboard-stock-detail=600`, `scanner-universe=86400`,
+`scanner-daily=1800`, `scanner-orb=300`, `alert-rules=300`,
+`alert-clock=60`, `backtest-results=86400`; unknown namespaces default to
+`3600` seconds.
+
+Automatic conservation levels are warning at 60%, conservation at 80%,
+aggressive noncritical reduction at 90%, and suspension of optional background
+DB workloads at 95%. The policy does not disable paper execution, risk checks,
+authoritative writes, approvals, or Telegram delivery. PostgreSQL remains
+authoritative. Current quota estimates use application-accounted result bytes
+and are not a substitute for provider billing telemetry.
+
+### Verification and remaining limits
+
+Focused stabilization + benchmark smoke command:
+`venv/bin/python -m pytest -q tests/test_phase2_endpoint_benchmark.py
+tests/test_paper_idempotency_stabilization.py tests/test_cache_stabilization.py
+tests/test_paper_telegram_stabilization.py tests/test_outbox_stabilization.py
+tests/test_alerts_cache_stabilization.py tests/test_db_usage_stabilization.py`
+result: **51 passed, 16 skipped, 104 warnings**.
+
+The requested full backend suite against disposable local PostgreSQL completed
+with **921 passed, 4 failed, 343 warnings**. Three existing Telegram tests in
+`tests/test_paper_telegram.py` expect legacy file-ledger/rate-limit behavior
+(retry delay of 45 seconds, one ledger load per cycle, and direct outbox
+delivery without loading the file). Current outbox-first/60-second behavior
+does not satisfy those old assertions; reconcile them before treating the
+backend suite as green. The remaining
+`tests/test_sentinel_api.py::TestSentinelAPI::test_trigger_routine_valid`
+returned 503 with external integrations disabled, consistent with the
+environment-dependent baseline described in the task. Full frontend validation: Vitest **244 passed
+(50 files)**, typecheck passed, lint passed with zero warnings.
+
+Not verified here: live multi-instance Redis fencing/reconnect behavior,
+production Neon wire/billing deltas, external provider delivery, and
+production scheduling/latency. Rollback remains operator-approved Redis
+disablement only (`REDIS_ENABLED=false` or remove the Redis URL); do not flush
+Redis, delete authoritative rows, bypass reconciliation, or alter deployment
+configuration as part of rollback.

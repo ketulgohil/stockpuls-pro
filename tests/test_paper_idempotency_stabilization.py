@@ -50,6 +50,35 @@ def test_missing_or_invalid_idempotency_keys_rejected_with_422():
 
 
 @pytest.mark.asyncio
+async def test_auto_trade_scan_supplies_required_idempotency_key(monkeypatch):
+    from api import paper_trading
+
+    captured = []
+
+    async def load_account(for_execution=False):
+        return {"auto_trade_enabled": True, "auto_trade_config": {}}
+
+    async def scan(_engine, execute):
+        await execute(symbol="TEST", quantity=1, stop_loss=90, target=110)
+        return 1
+
+    async def execute_order(request, auth):
+        captured.append((request, auth))
+
+    monkeypatch.setattr(paper_trading.repo, "load_manual_account", load_account)
+    monkeypatch.setattr(paper_trading.paper_desk, "project_account", lambda _account: None)
+    monkeypatch.setattr(paper_trading.paper_desk, "auto_trade_scan", scan)
+    monkeypatch.setattr(paper_trading, "execute_paper_order", execute_order)
+
+    response = await paper_trading.auto_trade_scan_now(auth=True)
+
+    assert response["data"]["executed"] == 1
+    assert len(captured) == 1
+    assert captured[0][0].idempotency_key.startswith("auto-trade:")
+    assert captured[0][1] is True
+
+
+@pytest.mark.asyncio
 async def test_manual_order_same_key_replays_once_and_conflict_is_409(manual_desk):
     api, desk, _ = manual_desk
     request = buy_request(api, idempotency_key="stab-buy-replay")

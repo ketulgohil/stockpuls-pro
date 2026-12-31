@@ -60,6 +60,9 @@ from core.trader_core import IST, get_session_phase
 from core.portfolio_recommendations import daily_portfolio_recommendation_loop
 from starlette.requests import Request
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import event
+from core.cache import metrics_snapshot, record_db_query
+from db.database import async_engine, sync_engine
 
 app = FastAPI(
     title="Indian Stock Market Analysis Platform",
@@ -67,6 +70,13 @@ app = FastAPI(
     version="5.0.0",
     redirect_slashes=False
 )
+
+
+@event.listens_for(async_engine.sync_engine, "after_cursor_execute")
+@event.listens_for(sync_engine, "after_cursor_execute")
+def count_db_query(conn, cursor, statement, parameters, context, executemany):
+    record_db_query("sqlalchemy")
+
 
 _metrics_data = {
     "http_requests_total": 0,
@@ -123,8 +133,7 @@ from fastapi import Request
 @app.get("/metrics", dependencies=[Depends(verify_api_key)])
 async def metrics():
     """Prometheus metrics endpoint."""
-    from core.cache import cache_metrics
-
+    cache_metrics, db_metrics = metrics_snapshot()
     hits = cache_metrics["hits"]
     misses = cache_metrics["misses"]
     lines = [
@@ -144,14 +153,22 @@ async def metrics():
         f"cache_hits_total {hits}",
         "# TYPE cache_misses_total counter",
         f"cache_misses_total {misses}",
+        "# TYPE cache_redis_hits_total counter",
+        f"cache_redis_hits_total {cache_metrics['redis_hits']}",
         "# TYPE cache_fallbacks_total counter",
         f"cache_fallbacks_total {cache_metrics['fallbacks']}",
         "# TYPE cache_redis_errors_total counter",
         f"cache_redis_errors_total {cache_metrics['redis_errors']}",
         "# TYPE cache_hit_ratio gauge",
         f"cache_hit_ratio {hits / (hits + misses) if hits + misses else 0:.4f}",
+        "# HELP db_queries_total Completed database cursor executions and explicitly recorded queries",
+        "# TYPE db_queries_total counter",
+        f"db_queries_total {db_metrics['queries']}",
+        "# HELP db_result_bytes_total Estimated result bytes reported by instrumented callers",
+        "# TYPE db_result_bytes_total counter",
+        f"db_result_bytes_total {db_metrics['result_bytes']}",
     ]
-    return PlainTextResponse("\n".join(lines))
+    return PlainTextResponse("\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------------------

@@ -9,7 +9,10 @@ import os
 import threading
 import time
 from functools import wraps
+from hashlib import sha256
 from typing import Any, Callable, Optional
+from uuid import uuid4
+from weakref import WeakValueDictionary
 
 try:
     import redis as redis_sync
@@ -25,13 +28,28 @@ except ImportError:
     redis_sync = None
 
 logger = logging.getLogger(__name__)
-cache_metrics = {"hits": 0, "misses": 0, "fallbacks": 0, "redis_errors": 0}
+cache_metrics = {"hits": 0, "misses": 0, "fallbacks": 0, "redis_errors": 0, "redis_hits": 0}
+db_metrics = {"queries": 0, "result_bytes": 0}
 _metrics_lock = threading.Lock()
 
 
 def _record_cache_metric(name: str) -> None:
     with _metrics_lock:
         cache_metrics[name] += 1
+        if name == "redis_hits":
+            cache_metrics["hits"] += 1
+
+
+def record_db_query(_operation: str, result_bytes: int = 0) -> None:
+    """Count a query and an optional caller-supplied byte estimate, without labels."""
+    with _metrics_lock:
+        db_metrics["queries"] += 1
+        db_metrics["result_bytes"] += max(0, result_bytes)
+
+
+def metrics_snapshot() -> tuple[dict[str, int], dict[str, int]]:
+    with _metrics_lock:
+        return dict(cache_metrics), dict(db_metrics)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -46,6 +64,10 @@ def _positive_env(name: str, default: float) -> float:
         return value if 0 < value < 300 else default
     except ValueError:
         return default
+
+
+def _prefix_pattern(prefix: str) -> str:
+    return "".join(f"\\{char}" if char in "\\*?[]" else char for char in prefix) + "*"
 
 
 # ---------------------------------------------------------------------------
@@ -128,16 +150,20 @@ class RedisCache:
                 return False
 
     async def get(self, key: str) -> Optional[Any]:
+        _, value = await self.lookup(key)
+        return value
+
+    async def lookup(self, key: str) -> tuple[bool, Any]:
+        """Distinguish an authoritative miss from a failed Redis command."""
         if not await self._ensure_connected():
-            return None
+            return False, None
         try:
             data = await self._client.get(key)
-            if data:
-                return json.loads(data)
+            return True, json.loads(data) if data is not None else None
         except Exception:
             await self._disconnect()
             logger.warning("Redis GET failed; using local fallback")
-        return None
+            return False, None
 
     async def set(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
         if not await self._ensure_connected():
@@ -168,7 +194,7 @@ class RedisCache:
         try:
             cursor = 0
             while True:
-                cursor, keys = await self._client.scan(cursor=cursor, match=f"{prefix}*", count=200)
+                cursor, keys = await self._client.scan(cursor=cursor, match=_prefix_pattern(prefix), count=200)
                 if keys:
                     await self._client.delete(*keys)
                 if cursor == 0:
@@ -178,6 +204,16 @@ class RedisCache:
             await self._disconnect()
             logger.warning("Redis namespace invalidation failed")
             return False
+
+    async def publish_invalidation(self, channel: str, message: str) -> int:
+        if not await self._ensure_connected():
+            return 0
+        try:
+            return await self._client.publish(channel, message)
+        except Exception:
+            _record_cache_metric("redis_errors")
+            logger.warning("Redis cache notification failed")
+            return 0
 
     async def clear(self) -> bool:
         """Refuse global FLUSHDB on shared Redis; use clear_prefix(prefix) instead."""
@@ -201,59 +237,55 @@ class MemoryCache:
         self.cache: OrderedDict[str, tuple[Any, float]] = OrderedDict()
         self.ttl = ttl_seconds
         self.max_size = max(1, int(max_size))
+        self._lock = threading.Lock()
 
     def get(self, key: str) -> Optional[Any]:
-        if key in self.cache:
-            value, expires_at = self.cache[key]
-            if time.monotonic() < expires_at:
-                self.cache.move_to_end(key)
-                return value
-            del self.cache[key]
+        with self._lock:
+            if key in self.cache:
+                value, expires_at = self.cache[key]
+                if time.monotonic() < expires_at:
+                    self.cache.move_to_end(key)
+                    return value
+                del self.cache[key]
         return None
 
     def set(self, key: str, value: Any, ttl: Optional[int] = None):
-        if key in self.cache:
+        with self._lock:
+            self.cache[key] = (value, time.monotonic() + (self.ttl if ttl is None else ttl))
             self.cache.move_to_end(key)
-        self.cache[key] = (value, time.monotonic() + (self.ttl if ttl is None else ttl))
-        while len(self.cache) > self.max_size:
-            self.cache.popitem(last=False)
+            while len(self.cache) > self.max_size:
+                self.cache.popitem(last=False)
 
     def delete(self, key: str) -> bool:
-        if key in self.cache:
-            del self.cache[key]
-            return True
-        return False
+        with self._lock:
+            return self.cache.pop(key, None) is not None
 
     def clear_prefix(self, prefix: str) -> int:
-        keys = [k for k in self.cache if k.startswith(prefix)]
-        for k in keys:
-            del self.cache[k]
-        return len(keys)
+        with self._lock:
+            keys = [k for k in self.cache if k.startswith(prefix)]
+            for key in keys:
+                del self.cache[key]
+            return len(keys)
 
     def clear(self):
-        self.cache.clear()
+        with self._lock:
+            self.cache.clear()
 
     def cleanup(self):
-        current_time = time.monotonic()
-        expired = [k for k, (_, expires_at) in self.cache.items() if current_time >= expires_at]
-        for k in expired:
-            del self.cache[k]
-
-
-def _run_sync_if_no_loop(coro):
-    """Run coroutine synchronously only when no asyncio event loop is already running."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    # Close unawaited coroutine cleanly to avoid RuntimeWarning inside an active loop.
-    coro.close()
-    return None
+        with self._lock:
+            now = time.monotonic()
+            expired = [key for key, (_, expires_at) in self.cache.items() if now >= expires_at]
+            for key in expired:
+                del self.cache[key]
 
 
 # ---------------------------------------------------------------------------
 # Unified Cache Interface (sync + async)
 # ---------------------------------------------------------------------------
+class _KeyVersion:
+    """An identity token retained only while an operation uses this version."""
+
+
 class Cache:
     """
     Unified cache that uses Redis when available, otherwise falls back to memory.
@@ -268,20 +300,39 @@ class Cache:
         self.key_prefix = configured_prefix or (f"stockpulse:{environment}" if REDIS_URL else "")
         self._redis = RedisCache(default_ttl=ttl_seconds)
         self._memory = MemoryCache(ttl_seconds=ttl_seconds, max_size=max_size)
-        self._use_redis = False
-        self._flights: dict[str, asyncio.Task] = {}
+        self._state_lock = threading.RLock()
+        self._flights: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task] = {}
+        self._versions: WeakValueDictionary[str, _KeyVersion] = WeakValueDictionary()
+        self._invalidation_sequence = 0
+        self._pending: dict[str, int] = {}
+        self._block_shared = False
+        self._sync_lock = threading.RLock()
         self._sync_client = None
         self._sync_next_connect_at = 0.0
 
     def _key(self, key: str) -> str:
         return ":".join(part for part in (self.key_prefix, self.namespace, key) if part)
 
-    def _sync_redis(self):
-        try:
-            asyncio.get_running_loop()
-            return None  # Legacy synchronous callers must not block an ASGI loop.
-        except RuntimeError:
-            pass
+    def notification_channel(self, event: str) -> str:
+        if not self.namespace:
+            raise ValueError("Cache notifications require a namespace")
+        return self._key(f"events:{event}")
+
+    async def publish_wake_async(self) -> int:
+        """Nudge listeners; zero subscribers or Redis failure is safe for pollers."""
+        return await self._redis.publish_invalidation(self.notification_channel("wake"), "1")
+
+    def _sync_redis(self, *, allow_running_loop: bool = False):
+        if not allow_running_loop:
+            try:
+                asyncio.get_running_loop()
+                return None  # Legacy reads and writes must not block an ASGI loop.
+            except RuntimeError:
+                pass
+        with self._sync_lock:
+            return self._connect_sync()
+
+    def _connect_sync(self):
         if (
             not REDIS_AVAILABLE or not REDIS_URL
             or os.getenv("REDIS_ENABLED", "true").lower() != "true"
@@ -303,9 +354,13 @@ class Cache:
                 self._sync_failure()
         return self._sync_client
 
-    def _sync_failure(self):
-        client, self._sync_client = self._sync_client, None
-        self._sync_next_connect_at = time.monotonic() + 5
+    def _sync_failure(self, failed_client=None):
+        with self._sync_lock:
+            if failed_client is not None and self._sync_client is not failed_client:
+                _record_cache_metric("redis_errors")
+                return
+            client, self._sync_client = self._sync_client, None
+            self._sync_next_connect_at = time.monotonic() + 5
         _record_cache_metric("redis_errors")
         logger.warning("Redis sync cache unavailable; using local fallback")
         if client is not None:
@@ -314,120 +369,234 @@ class Cache:
             except Exception:
                 logger.warning("Redis sync cache connection cleanup failed")
 
-    # ---- Sync interface (for backward compatibility) ----
-    def get(self, key: str) -> Optional[Any]:
-        client = self._sync_redis()
-        if client is not None:
-            try:
-                data = client.get(self._key(key))
-                value = json.loads(data) if data is not None else None
-                _record_cache_metric("hits" if value is not None else "misses")
+    def _begin_invalidation(self, cache_key: str) -> tuple[int, bool]:
+        with self._state_lock:
+            self._invalidation_sequence += 1
+            self._versions.pop(cache_key, None)
+            removed = self._memory.delete(cache_key)
+            for flight in [flight for flight in self._flights if flight[1] == cache_key]:
+                del self._flights[flight]
+            if cache_key in self._pending or len(self._pending) < self._memory.max_size:
+                self._pending[cache_key] = self._invalidation_sequence
+            else:
+                # Never drop a tombstone and then trust the stale shared entry.
+                self._block_shared = True
+            return self._invalidation_sequence, removed
+
+    def _finish_invalidation(self, cache_key: str, version: int) -> bool:
+        with self._state_lock:
+            if self._pending.get(cache_key) == version:
+                del self._pending[cache_key]
+            return not self._block_shared and cache_key not in self._pending
+
+    def _read_result(self, cache_key: str, version: _KeyVersion, available: bool, value: Any = None) -> Any:
+        with self._state_lock:
+            if self._versions.get(cache_key) is not version:
+                # Do not return a value read concurrently with an invalidation.
+                value = None
+            elif available:
+                self._memory.delete(cache_key)
+                _record_cache_metric("redis_hits" if value is not None else "misses")
                 return value
-            except Exception:
-                self._sync_failure()
-        _record_cache_metric("fallbacks")
-        value = self._memory.get(self._key(key)) if os.getenv("CACHE_FALLBACK_ENABLED", "true").lower() == "true" else None
+            else:
+                _record_cache_metric("fallbacks")
+                if os.getenv("CACHE_FALLBACK_ENABLED", "true").lower() == "true":
+                    value = self._memory.get(cache_key)
         _record_cache_metric("hits" if value is not None else "misses")
         return value
 
-    def set(self, key: str, value: Any):
-        client = self._sync_redis()
-        if client is not None:
+    def _write_result(self, cache_key: str, version: _KeyVersion, written: bool, value: Any, ttl: Optional[int]) -> bool:
+        with self._state_lock:
+            if self._versions.get(cache_key) is not version:
+                return False
+            if written:
+                self._memory.delete(cache_key)
+            elif os.getenv("CACHE_FALLBACK_ENABLED", "true").lower() == "true":
+                self._memory.set(cache_key, value, ttl)
+            return True
+
+    def _current_version(self, cache_key: str) -> _KeyVersion:
+        """Caller holds the state lock."""
+        version = self._versions.get(cache_key)
+        if version is None:
+            version = self._versions[cache_key] = _KeyVersion()
+        return version
+
+    def _shared_state(self, cache_key: str) -> tuple[_KeyVersion, bool, Optional[int]]:
+        with self._state_lock:
+            return self._current_version(cache_key), self._block_shared, self._pending.get(cache_key)
+
+    def _publish_invalidation_sync(self, client, cache_key: str) -> None:
+        if self.namespace:
             try:
-                client.set(self._key(key), json.dumps(value), ex=self.ttl)
+                client.publish(self.notification_channel("invalidate"), self._invalidation_message(cache_key))
             except Exception:
-                self._sync_failure()
-        if os.getenv("CACHE_FALLBACK_ENABLED", "true").lower() == "true":
-            self._memory.set(self._key(key), value)
+                _record_cache_metric("redis_errors")
+                logger.warning("Redis cache notification failed")
+
+    def _invalidate_redis_sync(self, client, cache_key: str, version: int) -> tuple[bool, bool]:
+        try:
+            removed = bool(client.delete(cache_key))
+        except Exception:
+            self._sync_failure(client)
+            return False, False
+        ready = self._finish_invalidation(cache_key, version)
+        self._publish_invalidation_sync(client, cache_key)
+        return ready, removed
+
+    def _invalidation_message(self, cache_key: str) -> str:
+        # A fixed-size key fingerprint and unique version, never a raw key/value.
+        return f"{sha256(cache_key.encode()).hexdigest()}:{uuid4().hex}"
+
+    # ---- Sync interface ----
+    def get(self, key: str) -> Optional[Any]:
+        cache_key = self._key(key)
+        version, blocked, pending = self._shared_state(cache_key)
+        client = None if blocked else self._sync_redis()
+        if client is not None and (pending is None or self._invalidate_redis_sync(client, cache_key, pending)[0]):
+            try:
+                data = client.get(cache_key)
+                return self._read_result(cache_key, version, True, json.loads(data) if data is not None else None)
+            except Exception:
+                self._sync_failure(client)
+        return self._read_result(cache_key, version, False)
+
+    def set(self, key: str, value: Any):
+        cache_key = self._key(key)
+        version, blocked, pending = self._shared_state(cache_key)
+        client = None if blocked else self._sync_redis()
+        written = False
+        if client is not None and (pending is None or self._invalidate_redis_sync(client, cache_key, pending)[0]):
+            try:
+                written = bool(client.set(cache_key, json.dumps(value), ex=self.ttl))
+            except Exception:
+                self._sync_failure(client)
+        if not self._write_result(cache_key, version, written, value, None) and written:
+            self.invalidate_sync(key)
+
+    def invalidate_sync(self, key: str) -> bool:
+        """Invalidate immediately using native sync Redis, even from a running loop."""
+        cache_key = self._key(key)
+        version, removed = self._begin_invalidation(cache_key)
+        client = self._sync_redis(allow_running_loop=True)
+        if client is not None:
+            _, remote_removed = self._invalidate_redis_sync(client, cache_key, version)
+            removed |= remote_removed
+        return removed
 
     def delete(self, key: str) -> bool:
-        deleted_redis = False
-        client = self._sync_redis()
-        if client is not None:
-            try:
-                deleted_redis = bool(client.delete(self._key(key)))
-            except Exception:
-                self._sync_failure()
-        return bool(self._memory.delete(self._key(key)) or deleted_redis)
+        return self.invalidate_sync(key)
+
+    def _begin_clear(self) -> int:
+        with self._state_lock:
+            self._invalidation_sequence += 1
+            self._versions.clear()
+            self._flights.clear()
+            self._memory.clear()
+            if self.namespace:
+                self._block_shared = True
+            return self._invalidation_sequence
+
+    def _finish_clear(self, version: int) -> None:
+        with self._state_lock:
+            if self._invalidation_sequence == version:
+                self._block_shared = False
+                self._pending.clear()
 
     def clear(self):
+        version = self._begin_clear()
         client = self._sync_redis() if self.namespace else None
         if client is not None:
             try:
-                for key in client.scan_iter(match=f"{self._key('')}:*", count=200):
+                for key in client.scan_iter(match=_prefix_pattern(f"{self._key('')}:"), count=200):
                     client.delete(key)
             except Exception:
-                self._sync_failure()
-        if self.namespace:
-            self._memory.clear_prefix(f"{self._key('')}:")
-        else:
-            self._memory.clear()
+                self._sync_failure(client)
+            else:
+                self._finish_clear(version)
 
     def cleanup(self):
         self._memory.cleanup()
 
     async def aget(self, key: str) -> Optional[Any]:
-        val = await self._redis.get(self._key(key))
-        if val is not None:
-            self._use_redis = True
-            _record_cache_metric("hits")
-            return val
-        # A distributed miss must not resurrect a locally cached value that
-        # another process has invalidated.
-        if getattr(self._redis, "_connected", False):
-            _record_cache_metric("misses")
-            return None
-        _record_cache_metric("fallbacks")
-        if os.getenv("CACHE_FALLBACK_ENABLED", "true").lower() != "true":
-            _record_cache_metric("misses")
-            return None
-        val = self._memory.get(self._key(key))
-        _record_cache_metric("hits" if val is not None else "misses")
-        return val
+        cache_key = self._key(key)
+        version, blocked, pending = self._shared_state(cache_key)
+        if not blocked and (pending is None or await self._invalidate_redis_async(cache_key, pending)):
+            if hasattr(self._redis, "lookup"):
+                available, value = await self._redis.lookup(cache_key)
+            else:
+                value = await self._redis.get(cache_key)
+                available = value is not None or getattr(self._redis, "_connected", False)
+            return self._read_result(cache_key, version, available, value)
+        return self._read_result(cache_key, version, False)
 
     async def aset(self, key: str, value: Any, ttl: Optional[int] = None):
-        if await self._redis.set(self._key(key), value, ttl or self.ttl):
-            self._use_redis = True
-        if os.getenv("CACHE_FALLBACK_ENABLED", "true").lower() == "true":
-            self._memory.set(self._key(key), value, ttl)
+        await self._aset(key, value, ttl)
+
+    async def _aset(self, key: str, value: Any, ttl: Optional[int], version: Optional[_KeyVersion] = None):
+        cache_key = self._key(key)
+        current, blocked, pending = self._shared_state(cache_key)
+        if version is not None and version is not current:
+            return
+        written = False
+        if not blocked and (pending is None or await self._invalidate_redis_async(cache_key, pending)):
+            written = await self._redis.set(cache_key, value, ttl or self.ttl)
+        if not self._write_result(cache_key, current, written, value, ttl) and written:
+            await self.invalidate_async(key)
 
     async def aget_or_set(self, key: str, fetch: Callable[[], Any], ttl: Optional[int] = None) -> Any:
         """Coalesce concurrent misses for one process; never cache failed fetches."""
         value = await self.aget(key)
         if value is not None:
             return value
-        cache_key = self._key(key)
-        task = self._flights.get(cache_key)
-        if task is None:
-            async def fill():
-                cached_value = await self.aget(key)
-                if cached_value is not None:
-                    return cached_value
-                result = await fetch()
-                if result is not None:
-                    await self.aset(key, result, ttl)
-                return result
+        flight = (asyncio.get_running_loop(), self._key(key))
 
-            task = asyncio.create_task(fill())
-            self._flights[cache_key] = task
-            task.add_done_callback(
-                lambda done: self._flights.pop(cache_key, None)
-                if self._flights.get(cache_key) is done else None
-            )
+        async def fill(version: _KeyVersion):
+            cached_value = await self.aget(key)
+            if cached_value is not None:
+                return cached_value
+            result = await fetch()
+            if result is not None:
+                await self._aset(key, result, ttl, version)
+            return result
+
+        def remove(done: asyncio.Task):
+            with self._state_lock:
+                if self._flights.get(flight) is done:
+                    del self._flights[flight]
+
+        with self._state_lock:
+            task = self._flights.get(flight)
+            if task is None:
+                task = asyncio.create_task(fill(self._current_version(flight[1])))
+                self._flights[flight] = task
+                task.add_done_callback(remove)
         return await asyncio.shield(task)
 
+    async def _invalidate_redis_async(self, cache_key: str, version: int) -> bool:
+        deleted = await self._redis.delete(cache_key)
+        if not deleted and (isinstance(self._redis, RedisCache) or not getattr(self._redis, "_connected", False)):
+            return False
+        ready = self._finish_invalidation(cache_key, version)
+        if self.namespace and hasattr(self._redis, "publish_invalidation"):
+            await self._redis.publish_invalidation(self.notification_channel("invalidate"), self._invalidation_message(cache_key))
+        return ready
+
+    async def invalidate_async(self, key: str) -> bool:
+        cache_key = self._key(key)
+        version, removed = self._begin_invalidation(cache_key)
+        return await self._invalidate_redis_async(cache_key, version) or removed
+
     async def adelete(self, key: str) -> bool:
-        deleted_redis = await self._redis.delete(self._key(key))
-        deleted_mem = self._memory.delete(self._key(key))
-        return bool(deleted_redis or deleted_mem)
+        return await self.invalidate_async(key)
 
     async def aclear(self):
+        version = self._begin_clear()
         if self.namespace and hasattr(self._redis, "clear_prefix"):
-            await self._redis.clear_prefix(f"{self._key('')}:")
-            self._memory.clear_prefix(f"{self._key('')}:")
+            if await self._redis.clear_prefix(f"{self._key('')}:"):
+                self._finish_clear(version)
         else:
             logger.warning("Cache.aclear() without namespace clears local memory only; refusing global Redis flush.")
-            self._memory.clear()
 
     async def close(self):
         await self._redis.close()

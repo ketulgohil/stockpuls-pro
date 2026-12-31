@@ -229,7 +229,7 @@ def _monitor_load(path, default):
 def _save_json(path, doc):
     saved = save_state(_alert_db_key(path), doc, cache_path=path)
     if not saved:
-        return False
+        raise AlertError(f"Failed to persist alert document: {path}")
     if path == ALERTS_FILE:
         # The file/DB write is authoritative; invalidate derived copies only
         # after it succeeds so failed saves cannot expose an uncommitted state.
@@ -421,32 +421,42 @@ def alert_audit(auth: bool = Depends(verify_api_key)):
 @router.patch("/rules/{alert_id}")
 @_serialize_alert_changes
 def set_alert_rule_state(alert_id: str, change: AlertRuleState, auth: bool = Depends(verify_api_key)):
-    doc = _load_json(ALERTS_FILE, {"rules": []})
-    rule = next((item for item in doc["rules"] if item.get("id") == alert_id), None)
-    if rule is None:
-        raise HTTPException(404, "Alert not found")
-    rule["paused"] = change.paused
-    _record_alert_change(doc, "pause" if change.paused else "resume", alert_id, rule["symbol"])
-    _save_json(ALERTS_FILE, doc)
-    return {"rule": rule}
+    try:
+        doc = _load_json(ALERTS_FILE, {"rules": []})
+        rule = next((item for item in doc["rules"] if item.get("id") == alert_id), None)
+        if rule is None:
+            raise HTTPException(404, "Alert not found")
+        rule["paused"] = change.paused
+        _record_alert_change(doc, "pause" if change.paused else "resume", alert_id, rule["symbol"])
+        _save_json(ALERTS_FILE, doc)
+        return {"rule": rule}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.delete("/rules/{alert_id}")
 @_serialize_alert_changes
 def remove_alert_rule(alert_id: str, auth: bool = Depends(verify_api_key)):
     """Remove an alert rule by ID."""
-    rules = _load_json(ALERTS_FILE, {"rules": []})
-    deleted = next((item for item in rules["rules"] if item.get("id") == alert_id), None)
-    before = len(rules["rules"])
-    rules["rules"] = [r for r in rules["rules"] if r.get("id") != alert_id]
-    if len(rules["rules"]) == before:
-        raise HTTPException(status_code=404, detail="alert rule %s not found" % alert_id)
-    _record_alert_change(rules, "delete", alert_id, deleted.get("symbol") if deleted else None)
-    state = _load_json(ALERT_STATE_FILE, {})
-    if state.pop(f"sample|{alert_id}", None) is not None:
-        _save_json(ALERT_STATE_FILE, state)
-    _save_json(ALERTS_FILE, rules)
-    return {"id": alert_id, "message": "alert rule removed"}
+    try:
+        rules = _load_json(ALERTS_FILE, {"rules": []})
+        deleted = next((item for item in rules["rules"] if item.get("id") == alert_id), None)
+        before = len(rules["rules"])
+        rules["rules"] = [r for r in rules["rules"] if r.get("id") != alert_id]
+        if len(rules["rules"]) == before:
+            raise HTTPException(status_code=404, detail="alert rule %s not found" % alert_id)
+        _record_alert_change(rules, "delete", alert_id, deleted.get("symbol") if deleted else None)
+        state = _load_json(ALERT_STATE_FILE, {})
+        if state.pop(f"sample|{alert_id}", None) is not None:
+            _save_json(ALERT_STATE_FILE, state)
+        _save_json(ALERTS_FILE, rules)
+        return {"id": alert_id, "message": "alert rule removed"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/check", response_model=AlertCheckResponse)

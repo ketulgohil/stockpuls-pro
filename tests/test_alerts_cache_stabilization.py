@@ -81,9 +81,78 @@ def test_false_alert_document_save_does_not_invalidate(monkeypatch):
     monkeypatch.setattr(alerts, "save_state", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
 
-    alerts._save_json(alerts.ALERTS_FILE, {"rules": []})
+    with pytest.raises(alerts.AlertError):
+        alerts._save_json(alerts.ALERTS_FILE, {"rules": []})
 
     assert calls == []
+
+
+@pytest.mark.parametrize("failure", ["false", "raises"])
+@pytest.mark.parametrize("operation", ["create", "pause", "resume", "delete"])
+def test_rule_mutations_fail_closed_when_authoritative_save_fails(monkeypatch, failure, operation):
+    _reset_alert_cache()
+    existing = {
+        "id": "r1", "symbol": "AAPL", "type": "above", "price": 100, "paused": False,
+    }
+    document = {"rules": [existing.copy()]}
+    monkeypatch.setattr(alerts, "_load_json", lambda _path, _default: document)
+    calls = []
+    monkeypatch.setattr(alerts._alert_rules_cache, "invalidate_sync", lambda key: calls.append(key) or True)
+    if failure == "false":
+        monkeypatch.setattr(alerts, "save_state", lambda *_args, **_kwargs: False)
+    else:
+        monkeypatch.setattr(
+            alerts, "save_state",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk unavailable")),
+        )
+
+    with pytest.raises(alerts.HTTPException) as exc_info:
+        if operation == "create":
+            alerts.add_alert_rule(alerts.AlertRule(symbol="MSFT", type="above", price=200), auth=True)
+        elif operation in ("pause", "resume"):
+            alerts.set_alert_rule_state(
+                "r1", alerts.AlertRuleState(paused=operation == "pause"), auth=True
+            )
+        else:
+            alerts.remove_alert_rule("r1", auth=True)
+
+    assert exc_info.value.status_code == 500
+    assert calls == []
+
+
+@pytest.mark.parametrize("operation", ["create", "delete"])
+def test_auxiliary_state_save_failure_aborts_rule_mutation(monkeypatch, operation):
+    _reset_alert_cache()
+    saved_keys = []
+    create_id = alerts._alert_id("AAPL", "enter_range", 100.0, "110.0|14|21")
+    monkeypatch.setattr(
+        alerts, "_load_json",
+        lambda path, _default: (
+            {"rules": [{"id": "r1", "symbol": "AAPL", "type": "enter_range", "price": 100}]}
+            if path == alerts.ALERTS_FILE else {f"sample|{create_id if operation == 'create' else 'r1'}": 101}
+        ),
+    )
+    monkeypatch.setattr(
+        alerts, "save_state",
+        lambda key, *_args, **_kwargs: saved_keys.append(key) or False,
+    )
+    invalidations = []
+    monkeypatch.setattr(
+        alerts._alert_rules_cache, "invalidate_sync", lambda key: invalidations.append(key) or True
+    )
+
+    with pytest.raises(alerts.HTTPException) as exc_info:
+        if operation == "create":
+            alerts.add_alert_rule(
+                alerts.AlertRule(symbol="AAPL", type="enter_range", price=100, upper=110),
+                auth=True,
+            )
+        else:
+            alerts.remove_alert_rule("r1", auth=True)
+
+    assert exc_info.value.status_code == 500
+    assert saved_keys == ["alert_state"]
+    assert invalidations == []
 
 
 def test_local_fallback_is_cleared_after_successful_alert_save(monkeypatch):

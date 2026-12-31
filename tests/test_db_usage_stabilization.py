@@ -210,6 +210,44 @@ def test_neon_provider_successful_refresh_replaces_and_persists_observation(tmp_
     assert json.loads(path.read_text())["neon_provider"]["provider_bytes"] == 975
 
 
+def test_neon_provider_checkpoint_failure_preserves_prior_durable_sample_and_policy(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "usage.json"
+    monkeypatch.setenv("DB_USAGE_PATH", str(path))
+    monkeypatch.setenv("NEON_API_KEY", "test-key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "project-1")
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    initial = db_usage.NeonQuotaMonitor(
+        fetcher=lambda **_kwargs: {"public_network_transfer_bytes": 950}
+    )
+    assert initial.refresh()["provider_bytes"] == 950
+
+    monitor = db_usage.NeonQuotaMonitor(
+        fetcher=lambda **_kwargs: {"public_network_transfer_bytes": 100}
+    )
+    monkeypatch.setattr(
+        db_usage.os, "replace",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("checkpoint unavailable")),
+    )
+    failed_refresh = monitor.refresh()
+
+    assert failed_refresh["provider_bytes"] == 950
+    assert failed_refresh["stale"] is True
+    assert failed_refresh["error"] == "checkpoint_persistence_failed"
+    assert json.loads(path.read_text())["neon_provider"]["provider_bytes"] == 950
+
+    reloaded_tracker = db_usage.UsageTracker(path=str(path))
+    monkeypatch.setattr(db_usage, "_tracker", reloaded_tracker)
+    reloaded_monitor = db_usage.NeonQuotaMonitor()
+    monkeypatch.setattr(db_usage, "_neon_monitor", reloaded_monitor)
+    assert reloaded_monitor.snapshot()["provider_bytes"] == 950
+    assert db_usage.conservation_policy()["level"] == "suspend_optional"
+
+
 @pytest.mark.asyncio
 async def test_metrics_endpoint_exposes_request_and_durable_usage(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))

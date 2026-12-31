@@ -145,6 +145,7 @@ class UsageTracker:
                 os.fsync(temp.fileno())
             os.replace(temp_path, self.path)
             self.last_flush = time.monotonic()
+            return True
         except OSError:
             if temp_path:
                 try:
@@ -152,6 +153,7 @@ class UsageTracker:
                 except OSError:
                     pass
             logger.warning("Database usage tracker flush failed")
+            return False
 
     def flush(self):
         with self.lock:
@@ -299,16 +301,27 @@ class NeonQuotaMonitor:
                     self.last_error = "provider_unavailable"
                     return self._retained_snapshot(stale=self.cached is not None,
                                                    error=self.last_error)
-                self.cached, self.cached_at = value, time.monotonic()
-                self.observed_at = _now().isoformat()
-                self.last_error = None
+                observed_at = _now().isoformat()
                 tracker = _get_tracker()
                 with tracker.lock:
+                    previous_provider = tracker.data.get("neon_provider")
                     tracker.data["neon_provider"] = {
                         "provider_bytes": value,
-                        "observed_at": self.observed_at,
+                        "observed_at": observed_at,
                     }
-                    tracker._flush_locked()
+                    if not tracker._flush_locked():
+                        if previous_provider is None:
+                            tracker.data.pop("neon_provider", None)
+                        else:
+                            tracker.data["neon_provider"] = previous_provider
+                        self.last_error = "checkpoint_persistence_failed"
+                        return self._retained_snapshot(
+                            stale=self.cached is not None,
+                            error=self.last_error,
+                        )
+                self.cached, self.cached_at = value, time.monotonic()
+                self.observed_at = observed_at
+                self.last_error = None
                 return self._retained_snapshot(stale=False)
         except Exception as exc:
             logger.warning("Neon consumption lookup unavailable (%s)", type(exc).__name__)

@@ -252,13 +252,22 @@ authoritative; Redis is optional and is not a source of truth.
   across processes when Redis is configured; durable checkpoint replay is
   atomic/idempotent so replay does not double-count. The in-process/fake-backed
   regressions are covered by `tests/test_db_usage_stabilization.py`. Live
-  multi-process Redis behavior was not verified in this run.
+  multi-process Redis behavior was not verified in this run. Usage keys inherit
+  `REDIS_KEY_PREFIX` (or the environment-derived `stockpulse:<environment>`
+  prefix), preventing staging/production counter collisions.
+- **Quota refresh and telemetry:** policy/request paths read retained local
+  provider state only; Neon refreshes run in the background worker via a thread
+  offload. Request telemetry updates local counters and queues Redis/checkpoint
+  persistence on a daemon worker, so Redis or checkpoint I/O cannot block the
+  request path.
 - **Alert failure and quote boundary:** failed authoritative alert-document
   saves (returning false or raising) fail closed and do not invalidate alert
   caches. For paper execution, a valid live quote is still required; quote
   fallback does not authorize a fill. Covered by
   `tests/test_alerts_cache_stabilization.py` and the existing paper execution
-  regressions.
+  regressions. Alert-monitor mutations restore in-memory documents and attempt
+  compensating restoration if a later document save fails; failed compensation
+  latches the monitor fail-closed until operator recovery.
 - **Deterministic scan replay:** an automated scan order key is derived from
   stable scan identity and order inputs, so an identical order retried by a
   new request/process uses the same key. Covered by
@@ -266,12 +275,12 @@ authoritative; Redis is optional and is not a source of truth.
 - **Focused regressions:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local disposable
   PostgreSQL> venv/bin/python -m pytest -q
   tests/test_db_usage_stabilization.py tests/test_alerts_cache_stabilization.py
-  tests/test_paper_idempotency_stabilization.py` — **63 passed, 118
+  tests/test_paper_idempotency_stabilization.py` — **61 passed, 7 skipped, 100
   warnings**. The disposable PostgreSQL fixture was available and the scan
   replay regression executed.
  - **Full backend suite:** `PAPER_PHASE2_TEST_DATABASE_URL=<approved local
-   disposable PostgreSQL> venv/bin/python -m pytest -q` — **957 passed, 630
-   warnings**. Paper-trading tests now create a unique disposable schema per
+   disposable PostgreSQL> venv/bin/python -m pytest -q` — **962 passed**
+   (warnings suppressed in the verification run). Paper-trading tests now create a unique disposable schema per
    test and use temporary local state/deny-marker paths. Dedicated suspension,
    reconciliation, restart-recovery, and approval-gate tests remain on their
    explicit isolation fixture.

@@ -45,6 +45,34 @@ def auto_trade_idempotency_key(scan_id: str, symbol: str, side: str, signal: dic
     return f"auto-trade:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
 
 
+def stable_scan_id(engine) -> str:
+    """Return the stable identity of the engine's current scan session."""
+    metadata = engine.metadata() if callable(getattr(engine, "metadata", None)) else {}
+    metadata = metadata if isinstance(metadata, dict) else {}
+    identity = (
+        getattr(engine, "scan_id", None)
+        or metadata.get("scan_id")
+        or metadata.get("scan_timestamp")
+    )
+    if identity:
+        normalized = str(identity).strip()
+        if normalized:
+            return normalized
+
+    started_at = getattr(engine, "started_at", None)
+    if started_at:
+        value = started_at.date() if hasattr(started_at, "date") else started_at
+        return f"session:{value}"
+
+    session_date = metadata.get("session_date")
+    if session_date:
+        return f"session:{str(session_date).strip()}"
+
+    # The exchange session date is process-independent and is the final
+    # fallback for lightweight test/adaptor engines without metadata.
+    return f"session:{datetime.now(timezone.utc).date().isoformat()}"
+
+
 def paper_money(value) -> Decimal:
     """Round a monetary amount to cents, half up."""
     amount = Decimal(str(value))
@@ -465,8 +493,13 @@ class PaperTradingDesk:
         price_source: Optional[str] = None,
         metadata: Optional[dict] = None,
         fee: Optional[float] = None,
+        idempotency_key: Optional[str] = None,
     ) -> dict:
         clean_symbol = symbol.upper().replace(".NS", "").replace(".BO", "").strip()
+        if idempotency_key:
+            for existing in self.positions:
+                if existing.get("idempotency_key") == idempotency_key:
+                    return deepcopy(existing)
 
         price = entry_price
         resolved_source = price_source
@@ -524,6 +557,8 @@ class PaperTradingDesk:
             "exit_reason": None,
             "exit_price": None
         }
+        if idempotency_key:
+            position["idempotency_key"] = idempotency_key
         if metadata:
             position.update(metadata)
         if self._round_settlement:
@@ -716,13 +751,7 @@ class PaperTradingDesk:
         config = self.auto_trade_config
         quotes = engine.get_latest_quotes()
         if scan_id is None:
-            metadata = engine.metadata() if callable(getattr(engine, "metadata", None)) else {}
-            scan_id = (
-                getattr(engine, "scan_id", None)
-                or metadata.get("scan_id")
-                or metadata.get("scan_timestamp")
-                or datetime.now(timezone.utc).isoformat(timespec="microseconds")
-            )
+            scan_id = stable_scan_id(engine)
         scan_id = str(scan_id).strip()
         if not scan_id:
             raise ValueError("scan_id must not be empty")
@@ -804,14 +833,16 @@ class PaperTradingDesk:
                 target=target,
                 notes=f"AUTO: {signal.get('type', 'signal')} score={signal.get('confluence_score', 'N/A')}",
                 entry_price=ltp,
+                idempotency_key=auto_trade_idempotency_key(
+                    scan_id or stable_scan_id(engine),
+                    symbol,
+                    "BUY",
+                    signal,
+                ),
             )
             if execute is None:
                 self.execute_buy(**request, engine=engine)
             else:
-                request["idempotency_key"] = auto_trade_idempotency_key(
-                    scan_id or datetime.now(timezone.utc).isoformat(timespec="microseconds"),
-                    symbol, "BUY", signal,
-                )
                 await execute(**request)
             return {"symbol": symbol, "qty": qty, "sl": sl, "target": target, "entry": ltp}
         except ValueError as e:

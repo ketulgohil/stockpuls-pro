@@ -12,6 +12,7 @@ import uuid
 logger = logging.getLogger("paper_trading_api")
 
 from core.intraday.paper_trial import PaperTrialDesk
+from core.intraday.paper_trading import stable_scan_id
 from core.trader_core.calendar import IST
 from core.trader_core.service import MarketDataService
 from api.market import market_sessions
@@ -538,7 +539,7 @@ async def auto_trade_scan_now(
 ):
     """Manually trigger auto-trade scan."""
     if scan_id is None:
-        scan_id = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        scan_id = stable_scan_id(upstox_engine)
     account = await repo.load_manual_account(for_execution=True)
     paper_desk.project_account(account)
     if not account.get("auto_trade_enabled", False):

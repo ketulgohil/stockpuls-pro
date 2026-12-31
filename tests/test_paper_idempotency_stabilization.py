@@ -270,7 +270,7 @@ async def test_auto_buy_passes_same_key_across_desk_instances(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_distinct_default_scans_do_not_share_date_only_identity(tmp_path, monkeypatch):
+async def test_default_scan_retries_reuse_stable_session_identity(tmp_path, monkeypatch):
     from core.intraday.orb import ORBScanner
     from core.intraday.paper_trading import PaperTradingDesk
 
@@ -307,7 +307,20 @@ async def test_distinct_default_scans_do_not_share_date_only_identity(tmp_path, 
     await desk.auto_trade_scan(Engine(), execute=execute)
 
     assert len(keys) == 2
-    assert keys[0] != keys[1]
+    assert keys[0] == keys[1]
+
+
+def test_scan_identity_survives_engine_restart_within_same_session():
+    from core.intraday.paper_trading import stable_scan_id
+
+    class Engine:
+        def __init__(self, started_at):
+            self.started_at = started_at
+
+    first = Engine(datetime(2026, 12, 31, 9, 15, tzinfo=timezone.utc))
+    restarted = Engine(datetime(2026, 12, 31, 10, 5, tzinfo=timezone.utc))
+
+    assert stable_scan_id(first) == stable_scan_id(restarted) == "session:2026-12-31"
 
 
 @pytest.mark.asyncio

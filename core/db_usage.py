@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import queue
 import tempfile
 import threading
 import time
@@ -58,7 +59,9 @@ def end_request(token) -> dict[str, int]:
             _request_metrics[f"{name}_sum"] += value
             _request_metrics[f"{name}_count"] += 1
             _request_metrics[f"{name}_max"] = max(_request_metrics[f"{name}_max"], value)
-    _get_tracker().add_request(result)
+    tracker = _get_tracker()
+    tracker.record_local(requests=1)
+    _enqueue_telemetry_persist(tracker)
     return result
 
 
@@ -66,7 +69,9 @@ def record_query(result_bytes: int = 0):
     usage = _request_usage.get()
     if usage is not None:
         usage.add_query(result_bytes)
-    _get_tracker().add(queries=1, result_bytes=max(0, int(result_bytes or 0)))
+    tracker = _get_tracker()
+    tracker.record_local(queries=1, result_bytes=max(0, int(result_bytes or 0)))
+    _enqueue_telemetry_persist(tracker)
 
 
 def record_result_bytes(result_bytes: int):
@@ -74,7 +79,9 @@ def record_result_bytes(result_bytes: int):
     usage = _request_usage.get()
     if usage is not None:
         usage.add_bytes(amount)
-    _get_tracker().add(result_bytes=amount)
+    tracker = _get_tracker()
+    tracker.record_local(result_bytes=amount)
+    _enqueue_telemetry_persist(tracker)
 
 
 def request_metrics_snapshot():
@@ -112,6 +119,7 @@ return result
         self.redis_client = redis_client
         self.lock = threading.RLock()
         self.last_flush = 0.0
+        self._dirty_periods: set[tuple[str, str]] = set()
         self.data: dict[str, Any] = {"daily": {}, "monthly": {}}
         try:
             self.data = json.loads(self.path.read_text())
@@ -155,7 +163,12 @@ return result
 
     @staticmethod
     def _redis_key(period, key):
-        return f"stockpulse:db-usage:v1:{period}:{key}"
+        configured_prefix = os.getenv("REDIS_KEY_PREFIX", "").strip(":")
+        environment = (
+            os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development"
+        ).strip().lower()
+        prefix = configured_prefix or f"stockpulse:{environment}"
+        return f"{prefix}:db-usage:v1:{period}:{key}"
 
     def _redis_apply(self, client, periods, delta):
         keys = [self._redis_key(period, key) for period, key in periods]
@@ -179,6 +192,7 @@ return result
             self.data[period][key] = {field: int(entry[field]) for field in self._FIELDS}
 
     def _apply_deltas(self, periods, delta):
+        self._dirty_periods.update(periods)
         client = self._redis()
         if client is not None:
             try:
@@ -239,6 +253,21 @@ return result
             self._apply_deltas((("daily", day), ("monthly", month)), {"requests": 1})
             self._flush_if_due()
 
+    def record_local(self, queries=0, result_bytes=0, requests=0):
+        """Update the local snapshot without doing request-path I/O."""
+        with self.lock:
+            day, month = self._period()
+            delta = {
+                "queries": int(queries or 0),
+                "result_bytes": int(result_bytes or 0),
+                "requests": int(requests or 0),
+            }
+            for period, key in (("daily", day), ("monthly", month)):
+                entry = self._entry(self.data[period], key)
+                self._dirty_periods.add((period, key))
+                for field, amount in delta.items():
+                    entry[field] += amount
+
     def _flush_if_due(self):
         try:
             interval = max(0.0, float(os.getenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "30")))
@@ -249,10 +278,14 @@ return result
 
     def _flush_locked(self, file_locked=False):
         client = self._redis()
+        redis_reconciled = False
         if client is not None:
             try:
-                day, month = self._period()
-                self._redis_apply(client, (("daily", day), ("monthly", month)), {})
+                current_day, current_month = self._period()
+                periods = set(self._dirty_periods)
+                periods.update((("daily", current_day), ("monthly", current_month)))
+                self._redis_apply(client, tuple(periods), {})
+                redis_reconciled = True
             except Exception:
                 logger.warning("Database usage Redis checkpoint read failed; preserving local checkpoint")
                 self.redis_client = None
@@ -321,6 +354,8 @@ return result
                 os.fsync(temp.fileno())
             os.replace(temp_path, self.path)
             self.last_flush = time.monotonic()
+            if redis_reconciled:
+                self._dirty_periods.clear()
             return True
         except OSError:
             if temp_path:
@@ -351,6 +386,7 @@ return result
                     self._redis_apply(client, (("daily", day), ("monthly", month)), {})
                 except Exception:
                     logger.warning("Database usage Redis snapshot failed; using checkpoint")
+                    self.redis_client = None
             return {"day": dict(self.data["daily"].get(day, {})),
                     "month": dict(self.data["monthly"].get(month, {}))}
 
@@ -358,6 +394,44 @@ return result
 _tracker_lock = threading.Lock()
 _tracker: UsageTracker | None = None
 _test_clock: Callable[[], datetime] | None = None
+_telemetry_queue: queue.Queue[UsageTracker] = queue.Queue(maxsize=2048)
+_telemetry_worker_lock = threading.Lock()
+_telemetry_worker_started = False
+
+
+def _telemetry_worker():
+    while True:
+        tracker = _telemetry_queue.get()
+        trackers = {tracker}
+        try:
+            while True:
+                try:
+                    trackers.add(_telemetry_queue.get_nowait())
+                except queue.Empty:
+                    break
+            for pending in trackers:
+                pending._flush_if_due()
+        except Exception:
+            logger.warning("Background database usage persistence failed", exc_info=True)
+        finally:
+            for _ in trackers:
+                _telemetry_queue.task_done()
+
+
+def _enqueue_telemetry_persist(tracker: UsageTracker):
+    global _telemetry_worker_started
+    with _telemetry_worker_lock:
+        if not _telemetry_worker_started:
+            threading.Thread(
+                target=_telemetry_worker,
+                name="db-usage-telemetry",
+                daemon=True,
+            ).start()
+            _telemetry_worker_started = True
+    try:
+        _telemetry_queue.put_nowait(tracker)
+    except queue.Full:
+        logger.warning("Database usage telemetry queue is full; retaining local totals")
 
 
 def _get_tracker():
@@ -369,6 +443,8 @@ def _get_tracker():
 
 
 def flush_usage():
+    # Do not wait on the unbounded lifetime of Redis/file I/O from a request or
+    # shutdown hook. The worker will persist queued trackers independently.
     _get_tracker().flush()
 
 

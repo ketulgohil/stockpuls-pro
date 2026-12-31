@@ -332,6 +332,62 @@ def test_redis_increment_survives_later_outage_file_fallback(tmp_path, monkeypat
     assert recovered["monthly"]["2026-06"] == expected
 
 
+def test_usage_redis_keys_are_environment_isolated(tmp_path, monkeypatch):
+    from core import db_usage
+
+    tracker = db_usage.UsageTracker(path=str(tmp_path / "usage.json"), redis_client=None)
+    monkeypatch.setenv("REDIS_KEY_PREFIX", "stockpulse:staging")
+    staging_key = tracker._redis_key("daily", "2026-06-07")
+    monkeypatch.setenv("REDIS_KEY_PREFIX", "stockpulse:production")
+    production_key = tracker._redis_key("daily", "2026-06-07")
+
+    assert staging_key == "stockpulse:staging:db-usage:v1:daily:2026-06-07"
+    assert production_key == "stockpulse:production:db-usage:v1:daily:2026-06-07"
+    assert staging_key != production_key
+
+
+def test_conservation_policy_never_refreshes_provider_on_request_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", "1000")
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    refresh_called = False
+
+    def fail_refresh():
+        nonlocal refresh_called
+        refresh_called = True
+        raise AssertionError("provider refresh must run only in the worker")
+
+    monkeypatch.setattr(db_usage._neon_monitor, "refresh", fail_refresh)
+    assert db_usage.conservation_policy()["level"] == "normal"
+    assert refresh_called is False
+
+
+def test_request_telemetry_only_updates_local_state_and_enqueues_persistence(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DB_USAGE_PATH", str(tmp_path / "usage.json"))
+    from core import db_usage
+
+    db_usage.reset_for_tests()
+    tracker = db_usage._get_tracker()
+    enqueued = []
+    monkeypatch.setattr(db_usage, "_enqueue_telemetry_persist", enqueued.append)
+    monkeypatch.setattr(
+        tracker,
+        "_apply_deltas",
+        lambda *_args: pytest.fail("request telemetry must not perform persistence"),
+    )
+
+    db_usage.record_query(17)
+    db_usage.record_result_bytes(5)
+
+    assert enqueued == [tracker, tracker]
+    assert db_usage.usage_snapshot()["day"]["queries"] == 1
+    assert db_usage.usage_snapshot()["day"]["result_bytes"] == 22
+
+
 def test_concurrent_trackers_keep_daily_and_monthly_totals(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "0")
     from core import db_usage

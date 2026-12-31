@@ -15,6 +15,7 @@ Endpoints:
 from __future__ import annotations
 
 import datetime
+from copy import deepcopy
 import hashlib
 import html
 import json
@@ -202,6 +203,7 @@ def _load_json(path, default):
 
 _DEFAULT_LOAD_JSON = _load_json
 _MONITOR_DOCUMENT_CACHE = {}
+_MONITOR_PERSISTENCE_UNCERTAIN = False
 
 
 def _document_stamp(path):
@@ -250,6 +252,39 @@ def _serialize_alert_changes(handler):
         with _ALERT_LOCK:
             return handler(*args, **kwargs)
     return wrapped
+
+
+def _restore_monitor_document(target, original):
+    target.clear()
+    target.update(deepcopy(original))
+
+
+def _rollback_monitor_persistence(
+    original_rules, original_state, rules_attempted, state_attempted
+):
+    """Restore monitor memory and compensate any document saved before failure."""
+    compensation_failed = False
+    if rules_attempted:
+        try:
+            _save_json(ALERTS_FILE, original_rules, authoritative=True)
+        except Exception:
+            compensation_failed = True
+            logger.exception("Could not compensate alert-rule monitor save")
+    if state_attempted:
+        try:
+            _save_json(ALERT_STATE_FILE, original_state, authoritative=True)
+        except Exception:
+            compensation_failed = True
+            logger.exception("Could not compensate alert-state monitor save")
+    _MONITOR_DOCUMENT_CACHE.pop(ALERTS_FILE, None)
+    _MONITOR_DOCUMENT_CACHE.pop(ALERT_STATE_FILE, None)
+    return not compensation_failed
+
+
+def reset_alert_monitor_persistence():
+    """Clear the fail-closed latch after an operator repairs durable state."""
+    global _MONITOR_PERSISTENCE_UNCERTAIN
+    _MONITOR_PERSISTENCE_UNCERTAIN = False
 
 
 def _record_alert_change(doc, event, alert_id, symbol):
@@ -467,12 +502,22 @@ def remove_alert_rule(alert_id: str, auth: bool = Depends(verify_api_key)):
 @_serialize_alert_changes
 def check_alerts(auth: bool = Depends(verify_api_key)):
     """Check which alerts have fired since last check. Each rings once."""
+    global _MONITOR_PERSISTENCE_UNCERTAIN
+    if _MONITOR_PERSISTENCE_UNCERTAIN:
+        raise HTTPException(
+            status_code=503,
+            detail="Alert monitor persistence requires operator recovery",
+        )
     try:
         now = datetime.datetime.now(IST)
         rules = _monitor_load(ALERTS_FILE, {"rules": []})
         state = _monitor_load(ALERT_STATE_FILE, {})
+        original_rules = deepcopy(rules)
+        original_state = deepcopy(state)
         rules_dirty = False
         state_dirty = False
+        rules_attempted = False
+        state_attempted = False
         rang = []
         checked_at = now.isoformat()
 
@@ -665,13 +710,33 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
                 )
 
         # Persist only documents that actually changed.
-        if rules_dirty:
-            _save_json(ALERTS_FILE, rules, authoritative=True)
-        if state_dirty:
-            _save_json(ALERT_STATE_FILE, state, authoritative=True)
+        try:
+            if rules_dirty:
+                rules_attempted = True
+                _save_json(ALERTS_FILE, rules, authoritative=True)
+            if state_dirty:
+                state_attempted = True
+                _save_json(ALERT_STATE_FILE, state, authoritative=True)
+        except Exception:
+            compensated = _rollback_monitor_persistence(
+                original_rules, original_state, rules_attempted, state_attempted,
+            )
+            _restore_monitor_document(rules, original_rules)
+            _restore_monitor_document(state, original_state)
+            if not compensated:
+                _MONITOR_PERSISTENCE_UNCERTAIN = True
+                logger.critical(
+                    "Alert monitor persistence could not be fully compensated; "
+                    "monitor remains fail-closed until durable state is repaired"
+                )
+            raise
 
         return {"rang": rang, "checked_at": checked_at}
     except Exception as e:
+        if "rules" in locals() and "original_rules" in locals():
+            _restore_monitor_document(rules, original_rules)
+        if "state" in locals() and "original_state" in locals():
+            _restore_monitor_document(state, original_state)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -680,6 +745,9 @@ async def alert_monitor_loop(interval_seconds: int = 15):
     import asyncio
     while True:
         try:
+            if _MONITOR_PERSISTENCE_UNCERTAIN:
+                await asyncio.sleep(interval_seconds)
+                continue
             from core.db_usage import should_run_optional_background
             if should_run_optional_background():
                 await asyncio.to_thread(check_alerts, True)

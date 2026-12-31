@@ -43,6 +43,7 @@ def _reset_alert_cache():
     alerts._alert_rules_cache._memory.clear()
     alerts._alert_rules_cache._pending.clear()
     alerts._MONITOR_DOCUMENT_CACHE.clear()
+    alerts.reset_alert_monitor_persistence()
 
 
 def test_successful_alert_document_save_invalidates_rule_cache_and_monitor_copy(monkeypatch):
@@ -372,6 +373,41 @@ def test_check_alerts_rule_save_invalidates_cached_rules(monkeypatch):
     alerts.check_alerts(auth=True)
 
     assert calls == ["_list_alert_rules_cached:():{}"]
+
+
+def test_check_alerts_rolls_back_memory_when_state_save_fails_after_rules_save(monkeypatch):
+    _reset_alert_cache()
+    rules = {
+        "rules": [{
+            "id": "r1", "symbol": "AAPL", "type": "time", "at": "00:00",
+            "rung": False, "rearm": False,
+        }],
+    }
+    state = {}
+    original_rules = json.loads(json.dumps(rules))
+    original_state = json.loads(json.dumps(state))
+    monkeypatch.setattr(
+        alerts, "_monitor_load",
+        lambda path, default: rules if path == alerts.ALERTS_FILE else state,
+    )
+    saved_paths = []
+
+    def save(path, _document, **_kwargs):
+        saved_paths.append(path)
+        if path == alerts.ALERT_STATE_FILE:
+            raise OSError("state persistence failed")
+
+    monkeypatch.setattr(alerts, "_save_json", save)
+
+    with pytest.raises(alerts.HTTPException, match="state persistence failed"):
+        alerts.check_alerts(auth=True)
+
+    assert saved_paths == [
+        alerts.ALERTS_FILE, alerts.ALERT_STATE_FILE,
+        alerts.ALERTS_FILE, alerts.ALERT_STATE_FILE,
+    ]
+    assert rules == original_rules
+    assert state == original_state
 
 
 def test_shared_cache_instance_observes_mutation_invalidation(monkeypatch):

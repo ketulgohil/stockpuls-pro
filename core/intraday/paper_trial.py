@@ -30,7 +30,11 @@ from core.intraday.indicator_rules import (
     select_strategies_for_regime,
 )
 from core.intraday.orb import ORBScanner
-from core.intraday.paper_trading import PaperTradingDesk
+from core.intraday.paper_trading import PaperTradingDesk, guarded_mutation
+from core.state_store import (
+    ExecutionSuspendedError, IdempotencyConflictError, PaperExecutionControl, PersistenceError, _db_enabled,
+)
+from contextlib import contextmanager
 from core.intraday.review_history import ReviewHistory
 from core.intraday.portfolio_risk import (
     compute_portfolio_risk_summary,
@@ -283,8 +287,22 @@ class SessionTape:
 
 
 class PaperTrialDesk(PaperTradingDesk):
+    _mutation_fields = PaperTradingDesk._mutation_fields + (
+        "last_scan", "status", "candidates", "tape", "last_confirmation_bar",
+        "strategy_modes", "strategy_configs", "strategy_config_history", "strategy_approvals",
+        "validation_artifacts", "risk_config", "selection_mode", "fixed_strategy_id",
+        "product_type", "kill_switch", "decision_log", "market_regimes", "cooldowns",
+        "correlation_returns", "discovery_session", "discovery_session_day", "order_receipts",
+    )
+
     def __init__(self, storage_file, db_key: Optional[str] = None):
         self._db_key = db_key
+        self._execution_control = PaperExecutionControl(
+            "auto_trial" if db_key == "paper_auto_trial" else db_key, storage_file,
+        ) if db_key else None
+        self._revision = 0
+        self._execution_session = None
+        self.order_receipts = {}
         self.schedule_available = False
         self.last_scan = None
         self.status = "paused"
@@ -321,10 +339,24 @@ class PaperTrialDesk(PaperTradingDesk):
 
     def _load_state(self):
         from core.state_store import load_state
-        data = load_state(self._db_key, fallback_path=self.storage_file, default=None)
-        super()._load_state()
+        if self._execution_control is None:
+            self._load_trial_payload(load_state(None, fallback_path=self.storage_file))
+            return
+        try:
+            # Load the committed state for inspection even when execution is blocked.
+            self._load_trial_payload(load_state(self._db_key, authoritative=True))
+            with self._execution_transaction():
+                pass
+        except PersistenceError as exc:
+            self._handle_persistence_failure(exc)
+        self._hwm_needs_persist = False
+
+    def _load_trial_payload(self, data):
         if not isinstance(data, dict):
             return
+        self._load_account_payload(data)
+        self._revision = int(data.get("_revision", 0))
+        self.order_receipts = data.get("order_receipts", {})
         self.auto_trade_enabled = data.get("enabled") is True
         self.last_scan = data.get("last_scan")
         self.status = data.get("status", self.status)
@@ -380,6 +412,88 @@ class PaperTrialDesk(PaperTradingDesk):
         if isinstance(data.get("correlation_returns"), dict):
             self.correlation_returns = data["correlation_returns"]
 
+    def _read_trial_payload(self, session):
+        from sqlalchemy import select
+        from db.models import AppStateRecord
+
+        row = session.execute(select(AppStateRecord).filter_by(
+            namespace="data_json", key=self._db_key,
+        )).scalar_one_or_none()
+        if row is not None:
+            return row.payload_json
+        if self._revision:
+            raise PersistenceError("Previously persisted paper trial state is missing")
+        return None
+
+    @contextmanager
+    def _execution_transaction(self):
+        control = self._execution_control
+        if control is None:
+            yield
+            return
+        from db.database import sync_session_factory
+
+        control.publish_local_block()
+        if not _db_enabled(self._db_key):
+            raise PersistenceError("Paper trial execution requires PostgreSQL")
+        with self._trial_session(sync_session_factory) as session:
+            try:
+                control.check(control.record(session))
+                payload = self._read_trial_payload(session)
+                if payload is not None and payload.get("_revision", 0) != self._revision:
+                    self._load_trial_payload(payload)
+            except PersistenceError:
+                raise
+            except Exception as exc:
+                raise PersistenceError("Could not read the authoritative paper trial account") from exc
+            self._execution_session = session
+            try:
+                yield
+            finally:
+                self._execution_session = None
+
+    @staticmethod
+    @contextmanager
+    def _trial_session(factory):
+        from contextlib import ExitStack
+
+        with ExitStack() as resources:
+            try:
+                session = resources.enter_context(factory())
+            except Exception as exc:
+                raise PersistenceError("Could not open the authoritative paper trial account") from exc
+            yield session
+
+    @property
+    def execution_suspended(self):
+        return self.status == "persistence_suspended"
+
+    def refresh_suspension(self):
+        """Observe another worker's explicit resume without attempting execution."""
+        if not self.execution_suspended:
+            return
+        with self._mutation_lock:
+            try:
+                with self._execution_transaction():
+                    self.status = "waiting" if self.auto_trade_enabled else "paused"
+            except PersistenceError as exc:
+                self._handle_persistence_failure(exc)
+
+    def _handle_persistence_failure(self, exc):
+        if self._execution_control is not None:
+            if not isinstance(exc, ExecutionSuspendedError):
+                self._execution_control.suspend()
+            self.status = "persistence_suspended"
+
+    def reconcile_and_resume(self):
+        if self._execution_control is None:
+            raise ValueError("Reconciliation requires a PostgreSQL-backed paper account")
+        with self._mutation_lock:
+            self._execution_control.resume(
+                lambda session: self._load_trial_payload(self._read_trial_payload(session)),
+            )
+            self.status = "waiting" if self.auto_trade_enabled else "paused"
+
     def _critical_state(self, payload):
         positions = [
             {
@@ -395,7 +509,7 @@ class PaperTrialDesk(PaperTradingDesk):
         critical["positions"] = positions
         return critical
 
-    def _save_state(self):
+    def _persist_state(self):
         payload = {
             "initial_capital": self.initial_capital, "cash": self.cash, "positions": self.positions,
             "equity_high_water_mark": self.equity_high_water_mark,
@@ -420,6 +534,7 @@ class PaperTrialDesk(PaperTradingDesk):
             "market_regimes": self.market_regimes,
             "cooldowns": self.cooldowns,
             "correlation_returns": self.correlation_returns,
+            "order_receipts": self.order_receipts,
         }
         critical_fingerprint = _state_fingerprint(self._critical_state(payload))
         now = time.monotonic()
@@ -431,9 +546,17 @@ class PaperTrialDesk(PaperTradingDesk):
         ):
             return
         from core.state_store import save_state
-        persisted = save_state(self._db_key, payload, cache_path=self.storage_file)
-        if self._db_key and not persisted:
-            raise RuntimeError("Paper trial authoritative state persistence failed; execution must stop")
+        if self._db_key:
+            next_revision = self._revision + 1
+            persisted = save_state(
+                self._db_key, {**payload, "_revision": next_revision}, cache_path=self.storage_file,
+                authoritative=True, session=self._execution_session,
+            )
+            if not persisted:
+                raise PersistenceError("Paper trial authoritative state persistence failed")
+            self._revision = next_revision
+        else:
+            save_state(None, payload, cache_path=self.storage_file)
         self.equity_high_water_mark_persisted = True
         self._persisted_critical_fingerprint = critical_fingerprint
         self._last_persist_at = now
@@ -443,6 +566,43 @@ class PaperTrialDesk(PaperTradingDesk):
         except Exception:
             logger.warning("Failed to publish Paper Telegram outbox", exc_info=True)
 
+    @guarded_mutation
+    def apply_manual_order(self, key, fingerprint, execute):
+        receipt = None
+        receipt_key = None
+        if key is not None:
+            if self._execution_session is None:
+                receipt = self.order_receipts.get(key)
+            else:
+                from sqlalchemy import select
+                from db.models import AppStateRecord
+
+                receipt_key = _state_fingerprint([self._db_key, key])
+                try:
+                    record = self._execution_session.execute(select(AppStateRecord).filter_by(
+                        namespace="paper_trial_order_receipt", key=receipt_key,
+                    )).scalar_one_or_none()
+                except Exception as exc:
+                    raise PersistenceError("Could not read the paper trial order receipt") from exc
+                if record is not None:
+                    receipt = record.payload_json
+        if receipt is not None:
+            if receipt["fingerprint"] != fingerprint:
+                raise IdempotencyConflictError("Idempotency key already used with different order parameters")
+            return dict(receipt["position"]), True
+        position = dict(execute())
+        if key is not None:
+            receipt = {"fingerprint": fingerprint, "position": position}
+            if receipt_key is None:
+                self.order_receipts[key] = receipt
+            else:
+                self._execution_session.add(AppStateRecord(
+                    namespace="paper_trial_order_receipt", key=receipt_key, payload_json=receipt,
+                ))
+        self._save_state()
+        return position, False
+
+    @guarded_mutation
     def register_validation_artifact(
         self,
         *,
@@ -477,11 +637,13 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
         return dict(record)
 
+    @guarded_mutation
     def set_enabled(self, enabled):
         self.auto_trade_enabled = enabled
         self.status = "waiting" if enabled else "paused"
         self._save_state()
 
+    @guarded_mutation
     def update_position_levels(
         self,
         position_id: str,
@@ -520,6 +682,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
         return dict(pos)
 
+    @guarded_mutation
     def set_selection_mode(self, mode: str, fixed_strategy_id: str | None = None):
         if mode not in SELECTION_MODES:
             raise ValueError(f"selection_mode must be one of {SELECTION_MODES}")
@@ -529,6 +692,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
         return {"selection_mode": self.selection_mode, "fixed_strategy_id": self.fixed_strategy_id}
 
+    @guarded_mutation
     def set_product_type(self, product_type: str):
         pt = str(product_type or "").upper().strip()
         if pt not in ("MIS", "CNC"):
@@ -537,6 +701,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
         return self.product_type
 
+    @guarded_mutation
     def set_risk_config(self, updates: dict):
         if not isinstance(updates, dict):
             raise ValueError("risk_config updates must be a dict")
@@ -546,6 +711,15 @@ class PaperTrialDesk(PaperTradingDesk):
                 self.risk_config[k] = v
         self._save_state()
         return self.risk_config
+
+    @guarded_mutation
+    def update_risk_controls(self, selection_mode, fixed_strategy_id, product_type, risk_config):
+        if selection_mode is not None:
+            self.set_selection_mode(selection_mode, fixed_strategy_id)
+        if product_type is not None:
+            self.set_product_type(product_type)
+        if risk_config is not None:
+            self.set_risk_config(risk_config)
 
     def _effective_mode_for(self, strategy_id: str, requested_mode: str) -> str:
         if requested_mode != "live":
@@ -582,6 +756,7 @@ class PaperTrialDesk(PaperTradingDesk):
             if k not in ("version", "status", "config_hash", "approved_by", "approved_at", "mode")
         }
 
+    @guarded_mutation
     def update_strategy_config(self, strategy_id: str, updates: dict):
         if not strategy_id or not isinstance(updates, dict):
             raise ValueError("Valid strategy_id and updates dict required")
@@ -638,11 +813,10 @@ class PaperTrialDesk(PaperTradingDesk):
             self.strategy_modes[strategy_id] = self._effective_mode_for(strategy_id, merged["mode"])
         elif was_approved:
             self.strategy_modes[strategy_id] = "shadow"
-        if "label" in updates and strategy_id in STRATEGY_LABELS:
-            STRATEGY_LABELS[strategy_id] = str(updates["label"])
         self._save_state()
         return merged
 
+    @guarded_mutation
     def approve_trial_strategy(
         self,
         strategy_id: str,
@@ -655,6 +829,7 @@ class PaperTrialDesk(PaperTradingDesk):
         expected_config_hash: str | None = None,
         artifact_id: str | None = None,
         artifact_hash: str | None = None,
+        activate_live: bool = False,
     ) -> dict:
         if strategy_id not in self.strategy_configs and strategy_id not in STRATEGY_LABELS:
             raise ValueError(f"unknown strategy: {strategy_id}")
@@ -710,9 +885,12 @@ class PaperTrialDesk(PaperTradingDesk):
         self.strategy_configs[strategy_id] = cfg
         self.strategy_approvals[strategy_id] = approval_record
         self.strategy_config_history.setdefault(strategy_id, []).append(dict(cfg))
+        if activate_live:
+            self.set_strategy_modes({strategy_id: "live"})
         self._save_state()
         return approval_record
 
+    @guarded_mutation
     def revoke_trial_strategy(
         self,
         strategy_id: str,
@@ -747,6 +925,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
         return approval
 
+    @guarded_mutation
     def trigger_kill_switch(self, reason: str, close_existing: bool | None = None, now: datetime | None = None):
         ts = (now or datetime.now(IST)).isoformat()
         self.kill_switch = {"active": True, "reason": reason, "triggered_at": ts}
@@ -761,6 +940,7 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
         return self.kill_switch
 
+    @guarded_mutation
     def reset_kill_switch(self):
         self.kill_switch = {"active": False, "reason": None, "triggered_at": None}
         if self.status == "kill_switch_active":
@@ -786,7 +966,8 @@ class PaperTrialDesk(PaperTradingDesk):
                 "strategy_configs": self.strategy_configs,
                 "decision_log_count": len(self.decision_log),
                 "strategies": [
-                    {"key": key, "label": label, "mode": self.strategy_mode(key)}
+                    {"key": key, "label": self.strategy_configs.get(key, {}).get("label", label),
+                     "mode": self.strategy_mode(key)}
                     for key, label in STRATEGY_LABELS.items()
                 ],
                 "review_sessions": self.review_history.available_sessions(),
@@ -796,6 +977,7 @@ class PaperTrialDesk(PaperTradingDesk):
         requested = self.strategy_modes.get(strategy, "shadow")
         return self._effective_mode_for(strategy, requested)
 
+    @guarded_mutation
     def set_strategy_modes(self, modes):
         """Update per-strategy paper execution modes."""
         unknown = sorted(key for key in modes if key not in STRATEGY_LABELS)
@@ -820,6 +1002,12 @@ class PaperTrialDesk(PaperTradingDesk):
         return self.discovery.run(now, **kwargs)
 
     def scan(self, engine, now, windows):
+        self._scan(engine, now, windows)
+        self.review_history.record_candidates(now.date().isoformat(), self.candidates, now.isoformat())
+        self._record_review()
+
+    @guarded_mutation
+    def _scan(self, engine, now, windows):
         self.last_scan = now.isoformat()
         self.candidates = []
         today = now.date().isoformat()
@@ -865,13 +1053,11 @@ class PaperTrialDesk(PaperTradingDesk):
                 )
         if session is None:
             self.status = "market_closed" if self.auto_trade_enabled else "paused"
-            self._record_review()
             self._save_state()
             return
         start, end = session
         if not quotes:
             self.status = "no_fresh_quotes"
-            self._record_review()
             self._save_state()
             return
 
@@ -895,7 +1081,6 @@ class PaperTrialDesk(PaperTradingDesk):
             self.status = "paused"
         else:
             self._scan_entries(tape, now)
-        self._record_review()
         self._save_state()
 
     def _manage_open_positions(self, tape, quotes, now):
@@ -1275,7 +1460,6 @@ class PaperTrialDesk(PaperTradingDesk):
                 "rejection_reason": "watchlist_only", "result": "Watchlist only",
                 "signal_bar": None, "strategy_version": None,
             })
-        self.review_history.record_candidates(today, self.candidates, now.isoformat())
 
     def backtest_indicator_strategy(
         self,

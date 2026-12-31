@@ -1,8 +1,9 @@
 from fastapi import APIRouter, HTTPException, Query, Path, WebSocket, WebSocketDisconnect, Depends
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime, time, timedelta
-from types import SimpleNamespace
+from uuid import uuid4
 
 from core.execution_policy import calculate_fill_price
 from core.upstox.client import UpstoxClient
@@ -10,16 +11,33 @@ from core.upstox.stream import upstox_engine, quote_trade_time
 from core.intraday.orb import ORBScanner
 from core.intraday.signals import ConfluenceSignalEngine
 from core.intraday.paper_trading import PaperTradingDesk
-from core.paper_trading_repo import PaperTradingRepo
+from core.paper_trading_repo import (
+    MANUAL_STARTING_CAPITAL, IdempotencyConflictError, PaperTradingRepo,
+    trade_fingerprint, trade_order_id,
+)
+from core.state_store import PersistenceError
 from core.intraday.paper_trial import _fresh_quotes
 from core.intraday.backtest import IntradayBacktester
-from core.auth import verify_api_key
+from core.auth import require_operator, verify_api_key
 from core.trader_core import IST, get_default_calendar
 
-router = APIRouter(prefix="/api/upstox", tags=["upstox"])
+class PaperPersistenceRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request):
+            try:
+                return await handler(request)
+            except PersistenceError as exc:
+                raise HTTPException(503, str(exc)) from exc
+
+        return handle
+
+
+router = APIRouter(prefix="/api/upstox", tags=["upstox"], route_class=PaperPersistenceRoute)
 
 upstox_client = UpstoxClient()
-paper_desk = PaperTradingDesk()
+paper_desk = PaperTradingDesk(authoritative=True)
 paper_repo = PaperTradingRepo()
 orb_scanner = ORBScanner()
 signal_engine = ConfluenceSignalEngine()
@@ -80,10 +98,12 @@ class PaperOrderRequest(BaseModel):
     target: float = Field(..., example=2600.0)
     notes: Optional[str] = Field("", example="Intraday ORB breakout")
     entry_price: Optional[float] = Field(None, example=2550.0)
+    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=128)
 
 class PaperCloseRequest(BaseModel):
     exit_price: Optional[float] = Field(None, example=2580.0)
     reason: Optional[str] = Field("MANUAL", example="TARGET_HIT")
+    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=128)
 
 class BacktestApiRequest(BaseModel):
     symbol: str = Field("RELIANCE", example="SBIN")
@@ -165,12 +185,50 @@ def get_signals_scanner_results():
     summary="Get paper trading portfolio",
     description="Calculates live MTM for all open paper positions."
 )
-def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
-    quotes = upstox_engine.get_latest_quotes()
-    paper_desk.update_mtm(quotes, engine=upstox_engine)
-    summary = paper_desk.get_summary()
+async def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
+    summary = await marked_manual_portfolio()
     summary["virtual_cash"] = summary.get("cash", 0.0)
     return summary
+
+
+def _initial_cash():
+    if paper_desk.authoritative:
+        return MANUAL_STARTING_CAPITAL, MANUAL_STARTING_CAPITAL
+    return paper_desk.cash, paper_desk.initial_capital
+
+
+async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, price, change):
+    available_cash, initial_capital = _initial_cash()
+    fee = price * quantity * paper_desk._execution_config()["fee_bps"] / 10_000
+    position = None
+
+    def position_change(account, charged_fee):
+        nonlocal position
+        draft = paper_desk.draft(account)
+        position = change(draft, charged_fee)
+        return position, draft.positions
+
+    _, created, cash = await paper_repo.apply_trade_cash_movement(
+        order_id=order_id, symbol=symbol, side=side, quantity=quantity, price=price,
+        available_cash=available_cash, initial_capital=initial_capital, fees=fee,
+        fingerprint=fingerprint, position_change=position_change,
+        project_account=paper_desk.project_account, require_positions=paper_desk.authoritative,
+    )
+    if not created:
+        return await paper_repo.lookup_trade(order_id, fingerprint), True
+    if position is None:
+        if paper_desk.authoritative:
+            raise PersistenceError("The committed paper position could not be projected")
+        # An offline desk can be paired with a cash-only repository adapter.
+        draft = paper_desk.draft({})
+        position = change(draft, fee)
+        paper_desk.project_account({**draft._account_payload(), "cash": cash})
+    return position, False
+
+
+def _trade_response(position, replay=False):
+    return {"status": "success", "position": position, "duplicate": replay}
+
 
 @router.post(
     "/paper/order",
@@ -179,39 +237,37 @@ def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
 )
 async def execute_paper_order(req: PaperOrderRequest, auth: bool = Depends(verify_api_key)):
     try:
-        quote = paper_desk._validated_engine_quote(req.symbol, upstox_engine)
+        symbol = req.symbol.strip().upper().removesuffix(".NS").removesuffix(".BO")
+        if not symbol or len(symbol) > 32:
+            raise ValueError("Valid symbol is required")
+        fingerprint = trade_fingerprint({
+            "side": "BUY", **req.model_dump(exclude={"idempotency_key", "symbol"}), "symbol": symbol,
+        })
+        order_id = trade_order_id(f"key:{req.idempotency_key}" if req.idempotency_key else f"buy:{uuid4()}")
+        if req.idempotency_key:
+            replay = await paper_repo.lookup_trade(order_id, fingerprint)
+            if replay is not None:
+                return _trade_response(replay, True)
+        quote = paper_desk._validated_engine_quote(symbol, upstox_engine)
         if req.entry_price is not None and float(req.entry_price) != quote["last_price"]:
             raise ValueError("client price disagrees with validated engine quote")
         price = calculate_fill_price(
             quote["last_price"], "BUY", paper_desk._execution_config()["slippage_bps"]
         )
-        quoted_engine = SimpleNamespace(get_latest_quotes=lambda: {req.symbol: quote})
-        order_id = f"BUY_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}_{req.symbol}"
-        _order, _created, new_cash = await paper_repo.apply_trade_cash_movement(
-            order_id=order_id,
-            symbol=req.symbol,
-            side="BUY",
-            quantity=req.quantity,
-            price=price,
-            available_cash=paper_desk.cash,
-            initial_capital=paper_desk.initial_capital,
-        )
-        # JSON remains a derived position snapshot; its cash starts from the
-        # authoritative pre-trade balance so the existing desk logic can add
-        # the position without becoming a second balance authority.
-        paper_desk.cash = new_cash + (float(req.quantity) * float(price))
-        position = paper_desk.execute_buy(
-            symbol=req.symbol,
-            quantity=req.quantity,
-            stop_loss=req.stop_loss,
-            target=req.target,
-            notes=req.notes or "",
-            entry_price=quote["last_price"],
-            engine=quoted_engine,
-        )
-        return {"status": "success", "position": position}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        def buy(draft, fee):
+            return draft.execute_buy(
+                symbol, req.quantity, req.stop_loss, req.target, notes=req.notes or "",
+                entry_price=price, price_source="market_quote", fee=fee,
+            )
+
+        position, replay = await _commit_manual_trade(order_id, fingerprint, symbol, "BUY", req.quantity, price, buy)
+        return _trade_response(position, replay)
+    except IdempotencyConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 @router.post(
     "/paper/close/{position_id}",
@@ -224,12 +280,29 @@ async def close_paper_position(
     auth: bool = Depends(verify_api_key)
 ):
     try:
+        req = req or PaperCloseRequest()
+        fingerprint = trade_fingerprint({
+            "side": "SELL", "position_id": position_id, **req.model_dump(exclude={"idempotency_key"}),
+        })
+        order_id = trade_order_id(f"key:{req.idempotency_key}" if req.idempotency_key else f"close:{position_id}")
+        if req.idempotency_key or paper_desk.authoritative:
+            replay = await paper_repo.lookup_trade(order_id, fingerprint)
+            if replay is not None:
+                return _trade_response(replay, True)
+        if paper_desk.authoritative:
+            account = await paper_repo.load_manual_account(for_execution=True)
+            positions = account.get("positions", [])
+        else:
+            positions = paper_desk.positions
         target = next(
-            (p for p in paper_desk.positions
+            (p for p in positions
              if p["id"] == position_id and p["status"] == "OPEN"),
             None,
         )
         if target is None:
+            replay = await paper_repo.lookup_trade(order_id, fingerprint)
+            if replay is not None:
+                return _trade_response(replay, True)
             raise ValueError(f"Open position with ID {position_id} not found")
         quote = paper_desk._validated_engine_quote(target["symbol"], upstox_engine)
         if req and req.exit_price is not None and float(req.exit_price) != quote["last_price"]:
@@ -237,28 +310,44 @@ async def close_paper_position(
         price = calculate_fill_price(
             quote["last_price"], "SELL", paper_desk._execution_config()["slippage_bps"]
         )
-        quoted_engine = SimpleNamespace(get_latest_quotes=lambda: {target["symbol"]: quote})
-        order_id = f"SELL_{position_id}_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}"
-        proceeds = float(target["quantity"]) * float(price)
-        _order, _created, new_cash = await paper_repo.apply_trade_cash_movement(
-            order_id=order_id,
-            symbol=target["symbol"],
-            side="SELL",
-            quantity=target["quantity"],
-            price=price,
-            available_cash=paper_desk.cash,
-            initial_capital=paper_desk.initial_capital,
+        def close(draft, fee):
+            return draft.close_position(position_id, exit_price=price, reason=req.reason, fee=fee)
+
+        closed, replay = await _commit_manual_trade(
+            order_id, fingerprint, target["symbol"], "SELL", target["quantity"], price, close,
         )
-        paper_desk.cash = new_cash - proceeds
-        closed = paper_desk.close_position(
-            position_id=position_id,
-            exit_price=price,
-            reason=req.reason if req else "MANUAL",
-            engine=quoted_engine,
-        )
-        return {"status": "success", "position": closed}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        return _trade_response(closed, replay)
+    except IdempotencyConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+async def marked_manual_portfolio():
+    """Mark a detached read view; any stop/target fill uses the normal transaction."""
+    quotes = upstox_engine.get_latest_quotes()
+    account = await paper_repo.load_manual_account(for_execution=True)
+    draft = paper_desk.draft(account)
+    for pos in draft.positions:
+        if pos["status"] != "OPEN":
+            continue
+        quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
+        validated = draft._validated_quote(pos["symbol"], quote) if quote else None
+        if not quote:
+            continue
+        price = quote.get("last_price") or quote.get("ltp")
+        if not isinstance(price, (int, float)) or price <= 0:
+            continue
+        pos["current_price"] = price
+        pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
+        if validated and (price <= pos["stop_loss"] or price >= pos["target"]):
+            reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
+            closed = await close_paper_position(pos["id"], PaperCloseRequest(reason=reason, exit_price=price))
+            pos.update(closed["position"])
+            draft.cash = paper_desk.cash
+    return draft.get_summary()
 
 @router.post(
     "/paper/reset",
@@ -270,38 +359,36 @@ async def reset_paper_portfolio(
     idempotency_key: Optional[str] = None,
     auth: bool = Depends(verify_api_key),
 ):
-    prev_gen = getattr(paper_desk, "reset_generation", 0)
+    archive_file = None
+
+    def archive_previous(account):
+        nonlocal archive_file
+        archive_file = paper_desk.archive_snapshot(account)
+
     try:
         account = await paper_repo.reset_account(
             initial_capital=initial_capital,
             idempotency_key=idempotency_key,
+            archive_previous=archive_previous,
         )
         duplicate = bool(account.pop("_reset_replayed", False))
-        archive_file = None if duplicate else paper_desk.archive_and_reset(
-            account["cash"],
-            idempotency_key=idempotency_key,
-        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    paper_desk.sync_authoritative_account_state(
-        account["cash"],
-        account["initial_capital"],
-        current_equity=float(account["cash"]) + sum(
-            float(position.get("current_price") or position.get("entry_price") or 0.0)
-            * float(position.get("quantity") or 0.0)
-            for position in paper_desk.positions
-            if str(position.get("status") or "OPEN").upper() == "OPEN"
-        ),
-    )
-    paper_desk.reset_generation = int(account["reset_generation"])
-    paper_desk._save_state()
+    paper_desk.project_account(account)
     summary = paper_desk.get_summary()
-    new_gen = getattr(paper_desk, "reset_generation", prev_gen)
     summary["virtual_cash"] = summary.get("cash", 0.0)
     summary["archive_file"] = archive_file
     summary["reset_generation"] = account["reset_generation"]
-    summary["duplicate"] = duplicate or bool(idempotency_key and new_gen == prev_gen)
+    summary["duplicate"] = duplicate
     return {"status": "success", "summary": summary}
+
+
+@router.post("/paper/reconcile-resume")
+async def reconcile_paper_portfolio(_operator=Depends(require_operator)):
+    account = await paper_repo.reconcile_manual_account()
+    if account:
+        paper_desk.project_account(account)
+    return {"status": "success", "account": "manual_desk"}
 
 @router.post(
     "/backtest",

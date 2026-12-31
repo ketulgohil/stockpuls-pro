@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -21,6 +23,129 @@ from typing import Any, Optional
 logger = logging.getLogger("state_store")
 
 DEFAULT_NAMESPACE = "data_json"
+EXECUTION_CONTROL_NAMESPACE = "paper_execution_control"
+
+
+class PersistenceError(RuntimeError):
+    """The authoritative state could not be read or written."""
+
+
+class ExecutionSuspendedError(PersistenceError):
+    """Paper execution requires explicit reconciliation before continuing."""
+
+
+class IdempotencyConflictError(ValueError):
+    """An idempotency key was reused with different request parameters."""
+
+
+def execution_lock_statement(account_id: str):
+    from sqlalchemy import text
+
+    # Serializes even first writes, when there is no account row to lock yet.
+    return text("SELECT pg_advisory_xact_lock(hashtext(:account))").bindparams(
+        account=f"paper_execution:{account_id}"
+    )
+
+
+def execution_control_statement(account_id: str):
+    from sqlalchemy import select
+    from db.models import AppStateRecord
+
+    return select(AppStateRecord).where(
+        AppStateRecord.namespace == EXECUTION_CONTROL_NAMESPACE,
+        AppStateRecord.key == account_id,
+    )
+
+
+class PaperExecutionControl:
+    """PostgreSQL execution block, with a local deny-only latch for total outages."""
+
+    def __init__(self, account_id: str, cache_path: str | Path):
+        self.account_id = account_id
+        self.marker = Path(f"{cache_path}.execution-block")
+        self.blocked = False
+
+    @property
+    def locally_blocked(self):
+        return self.blocked or self.marker.exists()
+
+    def check(self, record=None):
+        if self.locally_blocked or (
+            record is not None and record.payload_json.get("suspended") is not False
+        ):
+            raise self.suspension_error()
+
+    def suspension_error(self):
+        return ExecutionSuspendedError(f"Paper execution suspended for {self.account_id}; reconcile and resume")
+
+    def publish_local_block(self):
+        # Convert an outage latch to the shared database record on the first
+        # attempt after recovery. This attempt still requires explicit resume.
+        if self.locally_blocked:
+            self.suspend()
+            raise self.suspension_error()
+
+    def record(self, session):
+        session.execute(execution_lock_statement(self.account_id))
+        return session.execute(execution_control_statement(self.account_id)).scalar_one_or_none()
+
+    def _persist(self, suspended: bool, reconcile=None):
+        from db.database import sync_session_factory
+        from db.models import AppStateRecord
+
+        if not _db_enabled(self.account_id):
+            raise PersistenceError("Paper execution requires PostgreSQL")
+        with sync_session_factory() as session:
+            record = self.record(session)
+            if reconcile is not None:
+                reconcile(session)
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            payload = {"suspended": suspended, "updated_at": now.isoformat()}
+            if record is None:
+                session.add(AppStateRecord(
+                    namespace=EXECUTION_CONTROL_NAMESPACE, key=self.account_id,
+                    payload_json=payload, updated_at=now,
+                ))
+            else:
+                record.payload_json = payload
+                record.updated_at = now
+            session.commit()
+
+    def suspend(self):
+        self.blocked = True
+        try:
+            self.marker.parent.mkdir(parents=True, exist_ok=True)
+            with self.marker.open("wb") as marker:
+                os.fsync(marker.fileno())
+            directory = os.open(self.marker.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            self.blocked = False
+        except OSError:
+            logger.exception("Could not write paper execution block for %s", self.account_id)
+        try:
+            self._persist(True)
+        except Exception:
+            logger.warning("Could not persist paper suspension for %s", self.account_id)
+        else:
+            try:
+                self._clear_local_block()
+            except OSError:
+                logger.exception("Could not clear redundant local paper block for %s", self.account_id)
+
+    def _clear_local_block(self):
+        self.marker.unlink(missing_ok=True)
+        self.blocked = False
+
+    def resume(self, reconcile=None):
+        try:
+            self._persist(False, reconcile)
+            self._clear_local_block()
+        except Exception as exc:
+            self.suspend()
+            raise PersistenceError("Could not resume paper execution") from exc
 
 
 def _db_enabled(db_key: Optional[str]) -> bool:
@@ -45,14 +170,22 @@ def _unwrap_payload(stored: Any, *, expect_list: bool = False) -> Any:
 def _write_json_cache(cache_path: Optional[str | Path], payload: Any) -> None:
     if not cache_path:
         return
+    path = Path(cache_path)
+    temp = None
     try:
-        path = Path(cache_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(path.suffix + ".tmp")
-        temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temp = Path(stream.name)
+            json.dump(payload, stream, indent=2)
         temp.replace(path)
-    except OSError as exc:
+    except (OSError, TypeError, ValueError) as exc:
         logger.warning("Failed to write JSON state cache %s: %s", cache_path, exc)
+    finally:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Failed to remove temporary state cache %s", temp)
 
 
 def _read_json_file(fallback_path: Optional[str | Path]) -> tuple[bool, Any]:
@@ -75,6 +208,7 @@ def load_state(
     fallback_path: Optional[str | Path] = None,
     default: Any = None,
     expect_list: bool = False,
+    authoritative: bool = False,
 ) -> Any:
     """Load state from PostgreSQL, falling back to ``fallback_path`` or ``default``."""
     if _db_enabled(db_key):
@@ -89,11 +223,18 @@ def load_state(
                 ).one_or_none()
                 if record is not None and record.payload_json is not None:
                     data = _unwrap_payload(record.payload_json, expect_list=expect_list)
-                    _write_json_cache(fallback_path, data)
+                    if not authoritative:
+                        _write_json_cache(fallback_path, data)
                     return data
         except Exception as exc:
+            if authoritative:
+                raise PersistenceError(f"Could not load authoritative state {namespace}:{db_key}") from exc
             logger.warning("Failed to load state '%s:%s' from PostgreSQL: %s", namespace, db_key, exc)
 
+    if authoritative:
+        if not _db_enabled(db_key):
+            raise PersistenceError(f"Authoritative state {namespace}:{db_key} requires PostgreSQL")
+        return default() if callable(default) else default
     found, data = _read_json_file(fallback_path)
     if found:
         return data
@@ -106,10 +247,15 @@ def save_state(
     *,
     namespace: str = DEFAULT_NAMESPACE,
     cache_path: Optional[str | Path] = None,
+    authoritative: bool = False,
+    session=None,
 ) -> bool:
-    """Persist state to PostgreSQL (if enabled) and mirror to ``cache_path``."""
-    _write_json_cache(cache_path, payload)
+    """In authoritative mode, mirror only after commit and raise on DB failure."""
+    if not authoritative:
+        _write_json_cache(cache_path, payload)
     if not _db_enabled(db_key):
+        if authoritative:
+            raise PersistenceError(f"Authoritative state {namespace}:{db_key} requires PostgreSQL")
         return False
 
     wrapped = _wrap_payload(payload)
@@ -121,12 +267,13 @@ def save_state(
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         where = (AppStateRecord.namespace == namespace, AppStateRecord.key == db_key)
-        with sync_session_factory() as session:
-            result = session.execute(
+        # An execution caller can supply its already locked transaction.
+        with (nullcontext(session) if session is not None else sync_session_factory()) as db_session:
+            result = db_session.execute(
                 update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
             )
             if result.rowcount == 0:
-                session.add(
+                db_session.add(
                     AppStateRecord(
                         namespace=namespace,
                         key=db_key,
@@ -135,18 +282,26 @@ def save_state(
                     )
                 )
             try:
-                session.commit()
+                db_session.commit()
             except IntegrityError:
+                if session is not None:
+                    raise
                 # Another writer inserted the row first; update it without reloading JSON.
-                session.rollback()
-                session.execute(
+                db_session.rollback()
+                db_session.execute(
                     update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
                 )
-                session.commit()
-        return True
+                db_session.commit()
+    except PersistenceError:
+        raise
     except Exception as exc:
+        if authoritative:
+            raise PersistenceError(f"Could not persist authoritative state {namespace}:{db_key}") from exc
         logger.warning("Failed to persist state '%s:%s' to PostgreSQL: %s", namespace, db_key, exc)
         return False
+    if authoritative:
+        _write_json_cache(cache_path, payload)
+    return True
 
 
 async def async_load_state(
@@ -156,6 +311,7 @@ async def async_load_state(
     fallback_path: Optional[str | Path] = None,
     default: Any = None,
     expect_list: bool = False,
+    authoritative: bool = False,
 ) -> Any:
     """Async version of :func:`load_state` using ``async_session_factory``."""
     if _db_enabled(db_key):
@@ -174,11 +330,18 @@ async def async_load_state(
                 record = result.scalar_one_or_none()
                 if record is not None and record.payload_json is not None:
                     data = _unwrap_payload(record.payload_json, expect_list=expect_list)
-                    _write_json_cache(fallback_path, data)
+                    if not authoritative:
+                        _write_json_cache(fallback_path, data)
                     return data
         except Exception as exc:
+            if authoritative:
+                raise PersistenceError(f"Could not load authoritative state {namespace}:{db_key}") from exc
             logger.warning("Failed to async-load state '%s:%s' from PostgreSQL: %s", namespace, db_key, exc)
 
+    if authoritative:
+        if not _db_enabled(db_key):
+            raise PersistenceError(f"Authoritative state {namespace}:{db_key} requires PostgreSQL")
+        return default() if callable(default) else default
     found, data = _read_json_file(fallback_path)
     if found:
         return data
@@ -191,10 +354,14 @@ async def async_save_state(
     *,
     namespace: str = DEFAULT_NAMESPACE,
     cache_path: Optional[str | Path] = None,
+    authoritative: bool = False,
 ) -> bool:
     """Async version of :func:`save_state` using ``async_session_factory``."""
-    _write_json_cache(cache_path, payload)
+    if not authoritative:
+        _write_json_cache(cache_path, payload)
     if not _db_enabled(db_key):
+        if authoritative:
+            raise PersistenceError(f"Authoritative state {namespace}:{db_key} requires PostgreSQL")
         return False
 
     wrapped = _wrap_payload(payload)
@@ -228,7 +395,11 @@ async def async_save_state(
                     update(AppStateRecord).where(*where).values(payload_json=wrapped, updated_at=now)
                 )
                 await session.commit()
-        return True
     except Exception as exc:
+        if authoritative:
+            raise PersistenceError(f"Could not persist authoritative state {namespace}:{db_key}") from exc
         logger.warning("Failed to async-persist state '%s:%s' to PostgreSQL: %s", namespace, db_key, exc)
         return False
+    if authoritative:
+        _write_json_cache(cache_path, payload)
+    return True

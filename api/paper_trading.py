@@ -15,7 +15,8 @@ from core.intraday.paper_trial import PaperTrialDesk
 from core.trader_core.calendar import IST
 from core.trader_core.service import MarketDataService
 from api.market import market_sessions
-from core.paper_trading_repo import IdempotencyConflictError, PaperTradingRepo
+from core.paper_trading_repo import MANUAL_STARTING_CAPITAL, IdempotencyConflictError, PaperTradingRepo, trade_fingerprint
+from core.state_store import PersistenceError
 from core.paper_trading_analytics import calculate_performance_metrics
 from core.paper_backtest_compare import compare_paper_vs_backtest
 from core.auth import require_operator, verify_api_key
@@ -24,11 +25,12 @@ from core.upstox.client import UpstoxClient
 from core.upstox.stream import quote_trade_time, upstox_engine
 
 # Import the global paper_desk instance from upstox_trading
-from api.upstox_trading import paper_desk
+from api.upstox_trading import (
+    PaperOrderRequest, PaperPersistenceRoute, execute_paper_order, marked_manual_portfolio,
+    paper_desk, paper_repo as repo, reset_paper_portfolio,
+)
 
-router = APIRouter(prefix="/api/paper", tags=["paper-trading"])
-
-repo = PaperTradingRepo()
+router = APIRouter(prefix="/api/paper", tags=["paper-trading"], route_class=PaperPersistenceRoute)
 
 
 def _normalize_quote_timestamp(value):
@@ -138,19 +140,14 @@ class CapitalRequest(BaseModel):
 @router.get("/capital")
 async def get_capital(auth: bool = Depends(verify_api_key)):
     account = await repo.get_authoritative_account_state()
-    summary = paper_desk.get_summary()
-    cash = float(account["cash"]) if account and account.get("cash") is not None else summary["cash"]
-    initial_capital = (
-        float(account["initial_capital"])
-        if account and account.get("initial_capital") is not None
-        else summary["initial_capital"]
-    )
+    view = paper_desk.draft(account or {})
+    summary = view.get_summary()
     return {
         "status": "success",
         "data": {
-            "cash": cash,
-            "initial_capital": initial_capital,
-            "total_value": cash + summary.get("current_value", 0.0),
+            "cash": summary["cash"],
+            "initial_capital": summary["initial_capital"],
+            "total_value": _current_paper_equity(view),
             "unrealized_pnl": summary["unrealized_pnl"],
             "realized_pnl": summary["realized_pnl"],
         }
@@ -161,41 +158,19 @@ async def get_capital(auth: bool = Depends(verify_api_key)):
 async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key)):
     order_id = req.idempotency_key or f"DEP_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
-    def _sync_snapshot(new_cash: float) -> None:
-        # Derived JSON snapshot written after authoritative DB commit.
-        # If this fails or crashes, PostgreSQL holds the committed event and
-        # cash can be reconciled via PaperTradingRepo.reconcile_cash_from_orders().
-        prev_cash = paper_desk.cash
-        prev_initial = paper_desk.initial_capital
-        try:
-            paper_desk.cash = new_cash
-            paper_desk.initial_capital = prev_initial + req.amount
-            paper_desk._save_state()
-        except Exception as exc:
-            paper_desk.cash = prev_cash
-            paper_desk.initial_capital = prev_initial
-            logger.warning("Failed to sync derived snapshot after deposit %s: %s", order_id, exc)
-
     try:
         _order, created, new_cash = await repo.apply_capital_movement(
             order_id=order_id,
             side="DEPOSIT",
             amount=req.amount,
-            available_cash=paper_desk.cash,
-            initial_capital=paper_desk.initial_capital,
-            on_after_commit=_sync_snapshot,
+            available_cash=MANUAL_STARTING_CAPITAL,
+            initial_capital=MANUAL_STARTING_CAPITAL,
+            project_account=paper_desk.project_account,
         )
     except IdempotencyConflictError as exc:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    account = await repo.get_authoritative_account_state()
-    if account:
-        paper_desk.sync_authoritative_account_state(
-            account["cash"],
-            account["initial_capital"],
-            current_equity=_current_paper_equity(paper_desk, account["cash"]),
-        )
 
     return {
         "status": "success",
@@ -214,7 +189,7 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
 
     # Fast-path idempotency replay (and parameter match) BEFORE balance validation.
     if req.idempotency_key:
-        existing = await repo.get_order(req.idempotency_key)
+        existing = await repo.get_order(req.idempotency_key, for_execution=True)
         if existing is not None:
             if (
                 str(existing.symbol).upper() != "CASH"
@@ -236,38 +211,19 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
                 },
             }
 
-    def _sync_snapshot(new_cash: float) -> None:
-        prev_cash = paper_desk.cash
-        prev_initial = paper_desk.initial_capital
-        try:
-            paper_desk.cash = new_cash
-            paper_desk.initial_capital = prev_initial - req.amount
-            paper_desk._save_state()
-        except Exception as exc:
-            paper_desk.cash = prev_cash
-            paper_desk.initial_capital = prev_initial
-            logger.warning("Failed to sync derived snapshot after withdrawal %s: %s", order_id, exc)
-
     try:
         _order, created, new_cash = await repo.apply_capital_movement(
             order_id=order_id,
             side="WITHDRAWAL",
             amount=req.amount,
-            available_cash=paper_desk.cash,
-            initial_capital=paper_desk.initial_capital,
-            on_after_commit=_sync_snapshot,
+            available_cash=MANUAL_STARTING_CAPITAL,
+            initial_capital=MANUAL_STARTING_CAPITAL,
+            project_account=paper_desk.project_account,
         )
     except IdempotencyConflictError as exc:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    account = await repo.get_authoritative_account_state()
-    if account:
-        paper_desk.sync_authoritative_account_state(
-            account["cash"],
-            account["initial_capital"],
-            current_equity=_current_paper_equity(paper_desk, account["cash"]),
-        )
 
     return {
         "status": "success",
@@ -286,38 +242,8 @@ async def reset_capital(
     idempotency_key: Optional[str] = None,
     auth: bool = Depends(verify_api_key),
 ):
-    prev_gen = getattr(paper_desk, "reset_generation", 0)
-    try:
-        account = await repo.reset_account(
-            initial_capital=initial_capital,
-            idempotency_key=idempotency_key,
-        )
-        duplicate = bool(account.pop("_reset_replayed", False))
-        archive_file = None if duplicate else paper_desk.archive_and_reset(
-            account["cash"],
-            idempotency_key=idempotency_key,
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-    paper_desk.sync_authoritative_account_state(
-        account["cash"],
-        account["initial_capital"],
-        current_equity=_current_paper_equity(paper_desk, account["cash"]),
-    )
-    paper_desk.reset_generation = int(account["reset_generation"])
-    paper_desk._save_state()
-    summary = paper_desk.get_summary()
-    new_gen = getattr(paper_desk, "reset_generation", prev_gen)
-    duplicate = duplicate or bool(idempotency_key and new_gen == prev_gen)
-    return {
-        "status": "success",
-        "data": {
-            **summary,
-            "archive_file": archive_file,
-            "reset_generation": account["reset_generation"],
-            "duplicate": duplicate,
-        },
-    }
+    result = await reset_paper_portfolio(initial_capital, idempotency_key, auth)
+    return {"status": "success", "data": result["summary"]}
 
 
 class JournalNoteRequest(BaseModel):
@@ -533,9 +459,7 @@ async def get_portfolio_risk_summary(
 
 @router.get("/portfolio")
 async def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
-    quotes = upstox_engine.get_latest_quotes()
-    paper_desk.update_mtm(quotes, engine=upstox_engine)
-    summary = paper_desk.get_summary()
+    summary = await marked_manual_portfolio()
     summary["virtual_cash"] = summary.get("cash", 0.0)
     return summary
 
@@ -594,24 +518,30 @@ class AutoTradeConfig(BaseModel):
 
 @router.get("/auto-trade/config")
 async def get_auto_trade_config(auth: bool = Depends(verify_api_key)):
+    account = await repo.load_manual_account()
     return {"status": "success", "data": {
-        "enabled": paper_desk.auto_trade_enabled if hasattr(paper_desk, 'auto_trade_enabled') else False,
-        "config": paper_desk.auto_trade_config if hasattr(paper_desk, 'auto_trade_config') else {}
+        "enabled": account.get("auto_trade_enabled", False),
+        "config": account.get("auto_trade_config", paper_desk.auto_trade_config),
     }}
 
 @router.post("/auto-trade/config")
 async def set_auto_trade_config(req: AutoTradeConfig, auth: bool = Depends(verify_api_key)):
-    paper_desk.auto_trade_enabled = req.enabled
-    paper_desk.auto_trade_config = req.dict()
-    paper_desk._save_state()
+    account = await repo.set_manual_auto_trade_config(req.model_dump())
+    paper_desk.project_account(account)
     return {"status": "success", "data": {"enabled": req.enabled}}
 
 @router.post("/auto-trade/scan-now")
 async def auto_trade_scan_now(auth: bool = Depends(verify_api_key)):
     """Manually trigger auto-trade scan."""
-    if not getattr(paper_desk, 'auto_trade_enabled', False):
+    account = await repo.load_manual_account(for_execution=True)
+    paper_desk.project_account(account)
+    if not account.get("auto_trade_enabled", False):
         raise HTTPException(400, "Auto-trade not enabled")
-    executed = await paper_desk.auto_trade_scan(upstox_engine)
+
+    async def execute(**order):
+        await execute_paper_order(PaperOrderRequest(**order), auth)
+
+    executed = await paper_desk.auto_trade_scan(upstox_engine, execute=execute)
     return {"status": "success", "data": {"executed": executed}}
 
 # The review trial has its own ledger and never submits broker orders.
@@ -775,6 +705,7 @@ class ManualTrialOrderRequest(BaseModel):
     stop_loss: Optional[float] = None
     target: Optional[float] = None
     tag: Optional[str] = None
+    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=128)
 
 
 class UpdatePositionLevelsRequest(BaseModel):
@@ -819,13 +750,13 @@ async def place_manual_trial_order(
     if not math.isfinite(req.price) or req.price <= 0:
         raise HTTPException(400, "Valid price is required")
 
-    now_iso = datetime.now(IST).isoformat()
-    try:
+    def execute():
+        now_iso = datetime.now(IST).isoformat()
         if side == "BUY":
             stop_loss = float(req.stop_loss) if req.stop_loss and req.stop_loss > 0 else round(req.price * 0.95, 2)
             target = float(req.target) if req.target and req.target > 0 else round(req.price * 1.10, 2)
             notes = (req.tag or "").strip() or "Manual order"
-            position = trial_desk.execute_buy(
+            return trial_desk.execute_buy(
                 clean_symbol,
                 int(req.quantity),
                 stop_loss,
@@ -834,6 +765,7 @@ async def place_manual_trial_order(
                 entry_price=float(req.price),
                 entry_time=now_iso,
                 price_source="manual_order",
+                fee=req.price * req.quantity * trial_desk._execution_config()["fee_bps"] / 10_000,
                 metadata={
                     "session_day": now_iso[:10],
                     "strategy": "manual",
@@ -842,22 +774,32 @@ async def place_manual_trial_order(
                     "product_type": "CNC",
                 },
             )
-            return {"status": "success", "position": position, "account": trial_desk.review()}
-
-        # SELL: close matching open position quantity on the unified ledger
+        # Manual trial exits close one complete position.
         open_match = next(
-            (p for p in trial_desk.positions if p.get("status") == "OPEN" and p.get("symbol") == clean_symbol),
+            (p for p in trial_desk.positions
+             if p.get("status") == "OPEN" and p.get("symbol") == clean_symbol and p["quantity"] == req.quantity),
             None,
         )
         if not open_match:
-            raise HTTPException(400, f"No open paper position found for {clean_symbol} to sell.")
-        closed = trial_desk.close_position(
+            raise ValueError(f"No open paper position for {req.quantity} shares of {clean_symbol} to sell")
+        return trial_desk.close_position(
             open_match["id"],
             exit_price=float(req.price),
             reason="MANUAL_EXIT",
             exit_time=now_iso,
         )
-        return {"status": "success", "position": closed, "account": trial_desk.review()}
+
+    try:
+        fingerprint = trade_fingerprint({
+            **req.model_dump(exclude={"idempotency_key", "symbol", "side"}),
+            "symbol": clean_symbol, "side": side,
+        })
+        position, replay = trial_desk.apply_manual_order(req.idempotency_key, fingerprint, execute)
+        return {"status": "success", "position": position, "account": trial_desk.review(), "duplicate": replay}
+    except IdempotencyConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -865,6 +807,12 @@ async def place_manual_trial_order(
 @router.put("/auto-trial")
 async def set_auto_trial(req: TrialControl, auth: bool = Depends(verify_api_key)):
     trial_desk.set_enabled(req.enabled)
+    return trial_desk.review()
+
+
+@router.post("/auto-trial/reconcile-resume")
+async def reconcile_auto_trial(_operator=Depends(require_operator)):
+    trial_desk.reconcile_and_resume()
     return trial_desk.review()
 
 
@@ -1040,9 +988,8 @@ async def approve_trial_strategy_endpoint(
             expected_config_hash=req.expected_config_hash,
             artifact_id=req.artifact_id,
             artifact_hash=req.artifact_hash,
+            activate_live=req.activate_live,
         )
-        if req.activate_live:
-            trial_desk.set_strategy_modes({strategy_id: "live"})
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return {
@@ -1108,12 +1055,9 @@ async def get_risk_config(auth: bool = Depends(verify_api_key)):
 @router.put("/auto-trial/risk-config")
 async def update_risk_config(req: RiskConfigUpdate, auth: bool = Depends(verify_api_key)):
     try:
-        if req.selection_mode is not None:
-            trial_desk.set_selection_mode(req.selection_mode, req.fixed_strategy_id)
-        if req.product_type is not None:
-            trial_desk.set_product_type(req.product_type)
-        if req.risk_config is not None:
-            trial_desk.set_risk_config(req.risk_config)
+        trial_desk.update_risk_controls(
+            req.selection_mode, req.fixed_strategy_id, req.product_type, req.risk_config,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     return {
@@ -1261,7 +1205,10 @@ async def paper_trial_loop():
     windows = []
     while True:
         now = datetime.now(IST)
-        if trial_desk.auto_trade_enabled or any(p["status"] == "OPEN" for p in trial_desk.positions):
+        trial_desk.refresh_suspension()
+        if not trial_desk.execution_suspended and (
+            trial_desk.auto_trade_enabled or any(p["status"] == "OPEN" for p in trial_desk.positions)
+        ):
             try:
                 if next_schedule_attempt is None or now >= next_schedule_attempt:
                     next_schedule_attempt = now + timedelta(minutes=5)
@@ -1279,9 +1226,15 @@ async def paper_trial_loop():
                     trial_desk.status = "schedule_unavailable"
             except HTTPException:
                 trial_desk.schedule_available = schedule_day == now.date()
-                trial_desk.scan(upstox_engine, now, windows if trial_desk.schedule_available else [])
-                if not trial_desk.schedule_available:
-                    trial_desk.status = "schedule_unavailable"
+                try:
+                    trial_desk.scan(upstox_engine, now, windows if trial_desk.schedule_available else [])
+                except PersistenceError:
+                    logger.exception("Paper trial execution suspended")
+                else:
+                    if not trial_desk.schedule_available:
+                        trial_desk.status = "schedule_unavailable"
+            except PersistenceError:
+                logger.exception("Paper trial execution suspended")
             except Exception:
                 trial_desk.status = "scan_error"
                 logger.exception("Paper trial scan failed")
@@ -1302,7 +1255,8 @@ async def paper_trial_backfill_loop():
         if tape and tape.start != tape_start:
             tape_start = tape.start
             attempted.clear()
-        if (trial_desk.auto_trade_enabled and trial_desk.status in {"scanning", "warming_up"}
+        if (not trial_desk.execution_suspended and trial_desk.auto_trade_enabled
+                and trial_desk.status in {"scanning", "warming_up"}
                 and tape and tape.end and tape.start + timedelta(minutes=15) <= now < tape.end):
             symbols = [symbol for symbol in tape.quotes if tape.has_candle_gap(symbol, now)
                        and now - attempted.get(symbol, tape.start) >= timedelta(minutes=2)]

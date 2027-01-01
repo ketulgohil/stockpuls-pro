@@ -6,7 +6,7 @@ import ssl
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Dict, Tuple
 
-from sqlalchemy import MetaData, create_engine
+from sqlalchemy import MetaData, create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -92,12 +92,27 @@ class Base(DeclarativeBase):
 # ---------------------------------------------------------------------------
 # Engines & Session Factories
 # ---------------------------------------------------------------------------
-# Async engine for FastAPI request lifecycle
+def _int_env(name: str, default: int, *, min_value: int = 1, max_value: int = 50) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+        return max(min_value, min(max_value, value))
+    except (TypeError, ValueError):
+        return default
+
+
+# Async engine for FastAPI request lifecycle (bounded for Neon efficiency)
 async_engine = create_async_engine(
     ASYNC_DATABASE_URL,
     echo=False,
     pool_pre_ping=True,
-    **({"poolclass": NullPool} if os.getenv("TESTING") == "1" else {"pool_size": 10, "max_overflow": 20}),
+    **({
+        "poolclass": NullPool,
+    } if os.getenv("TESTING") == "1" else {
+        "pool_size": _int_env("DB_ASYNC_POOL_SIZE", 5),
+        "max_overflow": _int_env("DB_ASYNC_MAX_OVERFLOW", 10, min_value=0),
+        "pool_recycle": _int_env("DB_POOL_RECYCLE_SECONDS", 300, min_value=30, max_value=3600),
+        "pool_timeout": _int_env("DB_POOL_TIMEOUT_SECONDS", 10, min_value=1, max_value=60),
+    }),
     connect_args=ASYNC_CONNECT_ARGS,
 )
 
@@ -116,6 +131,10 @@ sync_engine = create_engine(
     sync_url,
     echo=False,
     pool_pre_ping=True,
+    pool_size=_int_env("DB_SYNC_POOL_SIZE", 3),
+    max_overflow=_int_env("DB_SYNC_MAX_OVERFLOW", 5, min_value=0),
+    pool_recycle=_int_env("DB_POOL_RECYCLE_SECONDS", 300, min_value=30, max_value=3600),
+    pool_timeout=_int_env("DB_POOL_TIMEOUT_SECONDS", 10, min_value=1, max_value=60),
 )
 
 sync_session_factory = sessionmaker(sync_engine, expire_on_commit=False)
@@ -167,7 +186,7 @@ async def health_check() -> bool:
     """Verify database connectivity."""
     try:
         async with async_engine.connect() as conn:
-            await conn.execute("SELECT 1")
+            await conn.execute(text("SELECT 1"))
         return True
     except Exception:
         return False

@@ -64,6 +64,14 @@ def _conservation_ttl_multiplier() -> float:
         return 4.0
 
 
+def _record_redis_cmd(command: str, component: str = "cache_async", *, failed: bool = False, is_lua: bool = False) -> None:
+    try:
+        from core.resources.usage_tracker import get_resource_tracker
+        get_resource_tracker().record_redis_command(command, component=component, failed=failed, is_lua=is_lua)
+    except Exception:
+        pass
+
+
 def _record_cache_metric(name: str) -> None:
     with _metrics_lock:
         cache_metrics[name] += 1
@@ -304,8 +312,10 @@ class RedisCache:
             return False, None
         try:
             data = await self._client.get(key)
+            _record_redis_cmd("GET", "cache_async")
             return True, json.loads(data) if data is not None else None
         except Exception:
+            _record_redis_cmd("GET", "cache_async", failed=True)
             await self._disconnect()
             logger.warning("Redis GET failed; using local fallback")
             return False, None
@@ -343,10 +353,13 @@ class RedisCache:
                 if is_current is not None and not is_current():
                     return None
                 written = await client.eval(_FENCED_SET, 2, key, epoch_key, epoch, encoded, ttl or self.default_ttl)
+                _record_redis_cmd("EVAL", "cache_async", is_lua=True)
                 return True if written else None
             await client.set(key, encoded, ex=ttl or self.default_ttl)
+            _record_redis_cmd("SET", "cache_async")
             return True
         except Exception:
+            _record_redis_cmd("EVAL" if epoch_key is not None else "SET", "cache_async", failed=True, is_lua=epoch_key is not None)
             await self._disconnect()
             logger.warning("Redis SET failed; using local fallback")
             return False
@@ -357,10 +370,13 @@ class RedisCache:
         try:
             if epoch_key is not None:
                 await self._client.eval(_FENCED_DELETE, 2, key, epoch_key)
+                _record_redis_cmd("EVAL", "cache_async", is_lua=True)
             else:
                 await self._client.delete(key)
+                _record_redis_cmd("DEL", "cache_async")
             return True
         except Exception:
+            _record_redis_cmd("EVAL" if epoch_key is not None else "DEL", "cache_async", failed=True, is_lua=epoch_key is not None)
             await self._disconnect()
             logger.warning("Redis DELETE failed; local entries invalidated")
             return False

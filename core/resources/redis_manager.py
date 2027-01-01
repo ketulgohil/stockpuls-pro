@@ -71,7 +71,7 @@ def classify_redis_error(exc: BaseException) -> str:
 
 
 class CircuitBreaker:
-    """Exponential backoff + jitter circuit breaker with rate-limited warning logs."""
+    """Exponential backoff + jitter circuit breaker with single-flight half-open recovery."""
 
     def __init__(
         self,
@@ -88,6 +88,7 @@ class CircuitBreaker:
         self._lock = threading.Lock()
         self._failures = 0
         self._open_until = 0.0
+        self._half_open_probe_in_flight = False
         self._last_log_at = 0.0
         self._last_error_class: str | None = None
 
@@ -95,10 +96,24 @@ class CircuitBreaker:
         with self._lock:
             return time.monotonic() < self._open_until
 
+    def allow_request(self) -> bool:
+        """Allow normal requests when closed, or exactly ONE probe when half-open."""
+        with self._lock:
+            now = time.monotonic()
+            if self._failures == 0:
+                return True
+            if now < self._open_until:
+                return False
+            if self._half_open_probe_in_flight:
+                return False
+            self._half_open_probe_in_flight = True
+            return True
+
     def record_success(self) -> None:
         with self._lock:
             self._failures = 0
             self._open_until = 0.0
+            self._half_open_probe_in_flight = False
             self._last_error_class = None
 
     def record_failure(self, exc: BaseException | str) -> str:
@@ -108,6 +123,7 @@ class CircuitBreaker:
         delay = self.base_delay
         with self._lock:
             self._failures += 1
+            self._half_open_probe_in_flight = False
             self._last_error_class = error_class
             exp_delay = min(self.max_delay, self.base_delay * (2 ** min(self._failures - 1, 6)))
             jitter = random.uniform(0.0, exp_delay * 0.25)
@@ -127,8 +143,14 @@ class CircuitBreaker:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             remaining = max(0.0, self._open_until - time.monotonic())
+            state = "closed"
+            if self._half_open_probe_in_flight:
+                state = "half_open"
+            elif remaining > 0:
+                state = "open"
             return {
                 "name": self.name,
+                "state": state,
                 "open": remaining > 0,
                 "failures": self._failures,
                 "retry_in_seconds": round(remaining, 2),
@@ -158,7 +180,7 @@ def get_shared_sync_redis_client(url: str | None = None) -> Any:
     target_url = url if url is not None else (os.getenv("REDIS_URL") or os.getenv("CACHE_REDIS_URL"))
     if not target_url:
         return None
-    if _SHARED_SYNC_BREAKER.is_open():
+    if not _SHARED_SYNC_BREAKER.allow_request():
         return None
 
     validation = validate_redis_url(target_url)

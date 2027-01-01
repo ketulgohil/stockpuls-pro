@@ -9,6 +9,7 @@ Design constraints:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import threading
 import time
 from typing import Any
@@ -54,7 +55,37 @@ class ResourceUsageTracker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._started_at = time.time()
+        self._billing_period = self._current_billing_period()
         self.reset()
+
+    @staticmethod
+    def _current_billing_period() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m")
+
+    def maybe_rollover(self, billing_period: str | None = None) -> bool:
+        """Roll over monthly counters cleanly when the UTC billing month advances."""
+        current = billing_period or self._current_billing_period()
+        with self._lock:
+            if current == self._billing_period:
+                return False
+            self._billing_period = current
+            self._pg = {
+                "queries_executed": 0,
+                "estimated_result_bytes": 0,
+                "rows_returned": 0,
+                "duration_ms_sum": 0.0,
+                "duration_ms_max": 0.0,
+                "failed_queries": 0,
+            }
+            self._redis["commands_total"] = 0
+            self._redis["lua_executions"] = 0
+            self._redis["commands_by_component"] = {k: 0 for k in sorted(_KNOWN_REDIS_COMPONENTS)}
+            self._redis["commands_by_type"] = {k: 0 for k in sorted(_KNOWN_REDIS_COMMANDS)}
+            self._inngest["function_executions"] = 0
+            self._inngest["step_executions"] = 0
+            self._inngest["failed_runs"] = 0
+            self._inngest["retries"] = 0
+            return True
 
     def reset(self) -> None:
         with self._lock:
@@ -200,6 +231,7 @@ class ResourceUsageTracker:
             overhead_snap = dict(self._overhead)
         uptime_seconds = max(0.0, time.time() - self._started_at)
         return {
+            "billing_period": self._billing_period,
             "uptime_seconds": round(uptime_seconds, 2),
             "postgres": {
                 **pg,

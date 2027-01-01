@@ -233,3 +233,33 @@ def get_policy_engine() -> ResourcePolicyEngine:
         if _DEFAULT_POLICY_ENGINE is None:
             _DEFAULT_POLICY_ENGINE = ResourcePolicyEngine()
         return _DEFAULT_POLICY_ENGINE
+
+
+def enforce_workload(
+    resource: str,
+    workload: WorkloadClass,
+    *,
+    available: bool = True,
+) -> PolicyDecision:
+    """Evaluate and return a live runtime policy decision from current metrics."""
+    from core.resources.budget_manager import get_budget_manager
+    from core.resources.provider_metrics import collect_provider_metrics
+
+    engine = get_policy_engine()
+    if not available:
+        return engine.decide(resource, workload, None, available=False)
+
+    manager = get_budget_manager()
+    budget = manager.get_budget(resource)
+    if budget is None:
+        return engine.decide(resource, workload, None, available=True)
+
+    metrics = collect_provider_metrics()
+    provider_metric = metrics.get("providers", {}).get(resource, {})
+    reported = provider_metric.get("provider_reported")
+    estimated = provider_metric.get("app_estimated", 0.0)
+    consumed = reported if reported is not None else estimated
+    source = provider_metric.get("source", "app_estimated")
+    has_signal = (reported is not None) or (float(estimated or 0.0) > 0.0)
+    forecast = manager.forecast(resource, consumed, measurement_source=source) if has_signal else None
+    return engine.decide(resource, workload, forecast, available=True)

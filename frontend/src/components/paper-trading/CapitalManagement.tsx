@@ -2,12 +2,21 @@
 import * as React from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
+import { ApiError } from '@/api/client';
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import {
+  isPaperExecutionSuspendedMessage,
+  paperAutoTrialOptions,
+  reconcileAndResumeAutoTrial,
+  TRIAL_KEY,
+  updateAutoTrialCapital,
+} from '@/features/trading/paperAutoTrial';
 import { usePaperTradingStore } from '@/stores/usePaperTradingStore';
 import { Plus, Minus, RotateCcw, Shield, Target, AlertTriangle, Wallet } from 'lucide-react';
 import { cn, formatCurrency, formatPercent } from '@/components/ui/cn';
@@ -24,9 +33,10 @@ const capitalSchema = z.object({
 type CapitalFormData = z.infer<typeof capitalSchema>;
 
 export function CapitalManagement() {
+  const queryClient = useQueryClient();
   const {
-    cash,
-    initialCapital,
+    cash: localCash,
+    initialCapital: localInitialCapital,
     capitalConfig,
     setCapitalConfig,
     deposit,
@@ -37,21 +47,75 @@ export function CapitalManagement() {
     getMaxDrawdown,
   } = usePaperTradingStore();
 
+  const autoTrial = useQuery({
+    ...paperAutoTrialOptions,
+    refetchInterval: query => query.state.error instanceof ApiError && query.state.error.status === 401 ? false : 15000,
+  });
+
+  const serverData = autoTrial.data;
+  const cash = serverData ? serverData.cash : localCash;
+  const initialCapital = serverData ? serverData.initial_capital : localInitialCapital;
+
   const [showDepositModal, setShowDepositModal] = React.useState(false);
   const [showWithdrawModal, setShowWithdrawModal] = React.useState(false);
   const [modalAmount, setModalAmount] = React.useState('');
   const [isEditing, setIsEditing] = React.useState(false);
   const [showResetDialog, setShowResetDialog] = React.useState(false);
+  const [capitalFeedback, setCapitalFeedback] = React.useState<{ error: boolean; message: string } | null>(null);
 
   const form = useForm<CapitalFormData>({
     resolver: zodResolver(capitalSchema),
-    defaultValues: capitalConfig,
+    defaultValues: { ...capitalConfig, initialCapital },
     mode: 'onChange',
   });
 
-  const totalPnl = getTotalPnl();
-  const totalPnlPct = getTotalPnlPct();
-  const currentEquity = initialCapital + totalPnl;
+  React.useEffect(() => {
+    if (!isEditing && serverData?.initial_capital != null) {
+      form.setValue('initialCapital', serverData.initial_capital, { shouldValidate: true });
+    }
+  }, [isEditing, serverData?.initial_capital, form]);
+
+  const updateServerCapital = useMutation({
+    mutationFn: (newCapital: number) => updateAutoTrialCapital(newCapital),
+    onSuccess: (account, newCapital) => {
+      queryClient.setQueryData(TRIAL_KEY, account);
+      void queryClient.invalidateQueries({ queryKey: TRIAL_KEY });
+      setCapitalFeedback({
+        error: false,
+        message: `Initial capital updated to ${formatCurrency(newCapital)} for both browser simulator and Auto Trade.`,
+      });
+    },
+    onError: (err: unknown) => {
+      const detail = err instanceof ApiError && err.details && typeof err.details === 'object' && 'detail' in err.details && typeof err.details.detail === 'string'
+        ? err.details.detail
+        : 'Browser simulator updated, but could not update server Auto Trade capital.';
+      setCapitalFeedback({ error: true, message: detail });
+    },
+  });
+
+  const isSuspended =
+    serverData?.status === 'persistence_suspended'
+    || serverData?.execution_suspended === true
+    || isPaperExecutionSuspendedMessage(capitalFeedback?.message);
+
+  const resumeMutation = useMutation({
+    mutationFn: () => reconcileAndResumeAutoTrial(),
+    onSuccess: (account) => {
+      queryClient.setQueryData(TRIAL_KEY, account);
+      void queryClient.invalidateQueries({ queryKey: TRIAL_KEY });
+      setCapitalFeedback({ error: false, message: 'Paper execution reconciled and resumed. You can save capital changes now.' });
+    },
+    onError: (err: unknown) => {
+      const detail = err instanceof ApiError && err.details && typeof err.details === 'object' && 'detail' in err.details && typeof err.details.detail === 'string'
+        ? err.details.detail
+        : 'Could not reconcile and resume paper execution.';
+      setCapitalFeedback({ error: true, message: detail });
+    },
+  });
+
+  const totalPnl = serverData ? (serverData.realized_pnl + serverData.unrealized_pnl) : getTotalPnl();
+  const totalPnlPct = initialCapital > 0 ? (totalPnl / initialCapital) * 100 : getTotalPnlPct();
+  const currentEquity = serverData ? serverData.total_portfolio_value : initialCapital + totalPnl;
   const maxDrawdown = getMaxDrawdown();
   const deployedCapital = Math.max(0, currentEquity - cash);
   const usedMargin = deployedCapital;
@@ -59,8 +123,14 @@ export function CapitalManagement() {
   const marginUsedPct = currentEquity > 0 ? (usedMargin / currentEquity) * 100 : 0;
 
   const handleSaveConfig = (data: CapitalFormData) => {
+    setCapitalFeedback(null);
     setCapitalConfig(data);
     setIsEditing(false);
+    if (serverData && data.initialCapital !== serverData.initial_capital) {
+      updateServerCapital.mutate(data.initialCapital);
+    } else {
+      setCapitalFeedback({ error: false, message: `Initial capital saved (${formatCurrency(data.initialCapital)}).` });
+    }
   };
 
   const handleDeposit = () => {
@@ -191,11 +261,32 @@ export function CapitalManagement() {
             <Button
               variant={isEditing ? 'primary' : 'outline'}
               size="sm"
-              onClick={() => setIsEditing(!isEditing)}
+              disabled={updateServerCapital.isPending}
+              onClick={() => {
+                if (isEditing) {
+                  void form.handleSubmit(handleSaveConfig)();
+                } else {
+                  setCapitalFeedback(null);
+                  setIsEditing(true);
+                }
+              }}
             >
-              {isEditing ? 'Save' : 'Edit'}
+              {isEditing ? (updateServerCapital.isPending ? 'Saving…' : 'Save') : 'Edit'}
             </Button>
           </div>
+          {isSuspended && (
+            <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+              <span className="text-warning">Paper execution is suspended. Reconcile &amp; resume to update Auto Trade capital.</span>
+              <Button variant="outline" size="sm" className="h-7 px-2.5 text-xs" disabled={resumeMutation.isPending} onClick={() => resumeMutation.mutate()}>
+                {resumeMutation.isPending ? 'Resuming…' : 'Reconcile & Resume'}
+              </Button>
+            </div>
+          )}
+          {capitalFeedback && (
+            <p role={capitalFeedback.error ? 'alert' : 'status'} className={cn('mb-3 text-xs', capitalFeedback.error ? 'text-destructive' : 'text-bullish')}>
+              {capitalFeedback.message}
+            </p>
+          )}
 
           <form onSubmit={form.handleSubmit(handleSaveConfig)} className="space-y-4">
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">

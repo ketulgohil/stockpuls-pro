@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowRight, ArrowUpRight, BarChart3, Bell, BellRing, Bookmark, Layers3, Pause, Plus, Search, Wallet, Zap } from 'lucide-react';
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, BarChart3, Bell, BellRing, Bookmark, Check, Layers3, LayoutGrid, Pause, Plus, RotateCcw, Search, Wallet, Zap } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, ApiError } from '@/api/client';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
@@ -877,7 +877,141 @@ function MarketBreadthSection() {
   );
 }
 
+type TopWidgetId = 'paper-auto' | 'portfolio';
+type ColumnWidgetId = 'watchlist-movers' | 'market-movers' | 'active-alerts' | 'market-breadth' | 'paper-simulator' | 'sentinel-alerts';
+
+interface DashboardLayout {
+  topPair: [TopWidgetId, TopWidgetId];
+  left: ColumnWidgetId[];
+  right: ColumnWidgetId[];
+}
+
+const LAYOUT_STORAGE_KEY = 'stockpulse.dashboard.layout.v1';
+
+const DEFAULT_LAYOUT: DashboardLayout = {
+  topPair: ['paper-auto', 'portfolio'],
+  left: ['watchlist-movers', 'market-movers'],
+  right: ['active-alerts', 'market-breadth', 'paper-simulator', 'sentinel-alerts'],
+};
+
+const WIDGET_LABELS: Record<TopWidgetId | ColumnWidgetId, string> = {
+  'paper-auto': 'Paper Auto Trade',
+  portfolio: 'Investment portfolio',
+  'watchlist-movers': 'Watchlist movers',
+  'market-movers': 'Market movers',
+  'active-alerts': 'Active alerts',
+  'market-breadth': 'Market breadth',
+  'paper-simulator': 'Paper simulator',
+  'sentinel-alerts': 'Sentinel alerts',
+};
+
+const ALL_COLUMN_WIDGETS: ColumnWidgetId[] = [
+  'watchlist-movers',
+  'market-movers',
+  'active-alerts',
+  'market-breadth',
+  'paper-simulator',
+  'sentinel-alerts',
+];
+
+function loadDashboardLayout(): DashboardLayout {
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return DEFAULT_LAYOUT;
+    const parsed = JSON.parse(raw) as Partial<DashboardLayout>;
+    const topPair: [TopWidgetId, TopWidgetId] =
+      Array.isArray(parsed.topPair)
+      && parsed.topPair.length === 2
+      && parsed.topPair.includes('paper-auto')
+      && parsed.topPair.includes('portfolio')
+        ? [parsed.topPair[0] as TopWidgetId, parsed.topPair[1] as TopWidgetId]
+        : DEFAULT_LAYOUT.topPair;
+
+    const validSet = new Set<ColumnWidgetId>(ALL_COLUMN_WIDGETS);
+    const seen = new Set<ColumnWidgetId>();
+    const cleanList = (arr: unknown): ColumnWidgetId[] => {
+      if (!Array.isArray(arr)) return [];
+      const out: ColumnWidgetId[] = [];
+      for (const item of arr) {
+        if (typeof item === 'string' && validSet.has(item as ColumnWidgetId) && !seen.has(item as ColumnWidgetId)) {
+          seen.add(item as ColumnWidgetId);
+          out.push(item as ColumnWidgetId);
+        }
+      }
+      return out;
+    };
+
+    const left = cleanList(parsed.left);
+    const right = cleanList(parsed.right);
+    for (const id of ALL_COLUMN_WIDGETS) {
+      if (!seen.has(id)) {
+        (DEFAULT_LAYOUT.left.includes(id) ? left : right).push(id);
+      }
+    }
+    return { topPair, left, right };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
+
+function renderTopWidget(id: TopWidgetId) {
+  if (id === 'paper-auto') {
+    return <ErrorBoundary name="Paper Auto Trade" level="widget"><PaperAutoSection /></ErrorBoundary>;
+  }
+  return <ErrorBoundary name="Investment portfolio" level="widget"><InvestmentSnapshot /></ErrorBoundary>;
+}
+
+function renderColumnWidget(id: ColumnWidgetId) {
+  switch (id) {
+    case 'watchlist-movers':
+      return <ErrorBoundary name="Watchlist movers" level="widget"><WatchlistGroupMoversSection /></ErrorBoundary>;
+    case 'market-movers':
+      return <ErrorBoundary name="Market movers" level="widget"><MarketMoversSection /></ErrorBoundary>;
+    case 'active-alerts':
+      return <ErrorBoundary name="Active alerts" level="widget"><ActiveAlertsSection /></ErrorBoundary>;
+    case 'market-breadth':
+      return <ErrorBoundary name="Market breadth" level="widget"><MarketBreadthSection /></ErrorBoundary>;
+    case 'paper-simulator':
+      return <ErrorBoundary name="Paper simulator" level="widget"><BrowserPaperSnapshot /></ErrorBoundary>;
+    case 'sentinel-alerts':
+      return <ErrorBoundary name="Sentinel alerts" level="widget"><SentinelFeedSection /></ErrorBoundary>;
+  }
+}
+
 export function Dashboard() {
+  const [layout, setLayout] = useState<DashboardLayout>(() => loadDashboardLayout());
+  const [customizing, setCustomizing] = useState(false);
+
+  const updateLayout = (next: DashboardLayout) => {
+    setLayout(next);
+    try {
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  };
+
+  const swapTopPair = () => {
+    updateLayout({ ...layout, topPair: [layout.topPair[1], layout.topPair[0]] });
+  };
+
+  const moveWidget = (col: 'left' | 'right', index: number, direction: 'up' | 'down' | 'other') => {
+    const other: 'left' | 'right' = col === 'left' ? 'right' : 'left';
+    const nextCol = [...layout[col]];
+    const nextOther = [...layout[other]];
+    if (direction === 'up' && index > 0) {
+      [nextCol[index - 1], nextCol[index]] = [nextCol[index], nextCol[index - 1]];
+    } else if (direction === 'down' && index < nextCol.length - 1) {
+      [nextCol[index + 1], nextCol[index]] = [nextCol[index], nextCol[index + 1]];
+    } else if (direction === 'other') {
+      const [item] = nextCol.splice(index, 1);
+      nextOther.unshift(item);
+    } else {
+      return;
+    }
+    updateLayout({ ...layout, [col]: nextCol, [other]: nextOther });
+  };
+
   return <div className="dash-workspace">
     <header className="dash-hero">
       <div><h1>Trading Dashboard</h1><p>Paper activity, market movers, and your portfolio.</p></div>
@@ -885,22 +1019,94 @@ export function Dashboard() {
         <Button asChild size="sm"><Link to="/chart">Open chart <ArrowUpRight size={14} aria-hidden="true" /></Link></Button>
         <Button asChild variant="outline" size="sm"><Link to="/watchlist">Watchlist</Link></Button>
         <Button asChild variant="outline" size="sm"><Link to="/paper-trading/analytics">Analytics</Link></Button>
+        {customizing && (
+          <Button variant="ghost" size="sm" onClick={() => updateLayout(DEFAULT_LAYOUT)}>
+            <RotateCcw size={14} className="mr-1" aria-hidden="true" />
+            Reset
+          </Button>
+        )}
+        <Button
+          variant={customizing ? 'primary' : 'outline'}
+          size="sm"
+          onClick={() => setCustomizing(v => !v)}
+          aria-pressed={customizing}
+        >
+          {customizing ? <Check size={14} className="mr-1" aria-hidden="true" /> : <LayoutGrid size={14} className="mr-1" aria-hidden="true" />}
+          {customizing ? 'Done' : 'Arrange'}
+        </Button>
       </nav>
     </header>
     <ErrorBoundary name="Quick launcher" level="widget"><QuickLauncherSection /></ErrorBoundary>
-    <ErrorBoundary name="Paper Auto Trade" level="widget"><PaperAutoSection /></ErrorBoundary>
-    <ErrorBoundary name="Investment portfolio" level="widget"><InvestmentSnapshot /></ErrorBoundary>
+    <div className="dash-pair">
+      {layout.topPair.map((id, index) => (
+        <div key={id} className={cn('dash-widget-slot', customizing && 'dash-widget-slot-editing')}>
+          {customizing && (
+            <div className="dash-widget-controls" role="toolbar" aria-label={`Arrange ${WIDGET_LABELS[id]}`}>
+              <span>{WIDGET_LABELS[id]}</span>
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={swapTopPair}
+                  aria-label={`Swap ${WIDGET_LABELS[id]} ${index === 0 ? 'right' : 'left'}`}
+                >
+                  {index === 0 ? <ArrowRight size={13} aria-hidden="true" /> : <ArrowLeft size={13} aria-hidden="true" />}
+                  <span className="ml-1">Swap</span>
+                </Button>
+              </div>
+            </div>
+          )}
+          {renderTopWidget(id)}
+        </div>
+      ))}
+    </div>
     <div className="dash-columns">
-      <div className="dash-stack">
-        <ErrorBoundary name="Watchlist movers" level="widget"><WatchlistGroupMoversSection /></ErrorBoundary>
-        <ErrorBoundary name="Market movers" level="widget"><MarketMoversSection /></ErrorBoundary>
-      </div>
-      <div className="dash-stack">
-        <ErrorBoundary name="Active alerts" level="widget"><ActiveAlertsSection /></ErrorBoundary>
-        <ErrorBoundary name="Market breadth" level="widget"><MarketBreadthSection /></ErrorBoundary>
-        <ErrorBoundary name="Paper simulator" level="widget"><BrowserPaperSnapshot /></ErrorBoundary>
-        <ErrorBoundary name="Sentinel alerts" level="widget"><SentinelFeedSection /></ErrorBoundary>
-      </div>
+      {(['left', 'right'] as const).map(col => (
+        <div key={col} className="dash-stack">
+          {layout[col].map((id, index) => (
+            <div key={id} className={cn('dash-widget-slot', customizing && 'dash-widget-slot-editing')}>
+              {customizing && (
+                <div className="dash-widget-controls" role="toolbar" aria-label={`Arrange ${WIDGET_LABELS[id]}`}>
+                  <span>{WIDGET_LABELS[id]}</span>
+                  <div>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-7 w-7"
+                      disabled={index === 0}
+                      onClick={() => moveWidget(col, index, 'up')}
+                      aria-label={`Move ${WIDGET_LABELS[id]} up`}
+                    >
+                      <ArrowUp size={13} aria-hidden="true" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-7 w-7"
+                      disabled={index === layout[col].length - 1}
+                      onClick={() => moveWidget(col, index, 'down')}
+                      aria-label={`Move ${WIDGET_LABELS[id]} down`}
+                    >
+                      <ArrowDown size={13} aria-hidden="true" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-7 w-7"
+                      onClick={() => moveWidget(col, index, 'other')}
+                      aria-label={`Move ${WIDGET_LABELS[id]} to ${col === 'left' ? 'right' : 'left'} column`}
+                    >
+                      {col === 'left' ? <ArrowRight size={13} aria-hidden="true" /> : <ArrowLeft size={13} aria-hidden="true" />}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {renderColumnWidget(id)}
+            </div>
+          ))}
+        </div>
+      ))}
     </div>
   </div>;
 }

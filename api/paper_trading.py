@@ -821,6 +821,19 @@ async def set_auto_trial(req: TrialControl, auth: bool = Depends(verify_api_key)
     return trial_desk.review()
 
 
+class TrialCapitalRequest(BaseModel):
+    initial_capital: float = Field(..., gt=0)
+
+
+@router.put("/auto-trial/capital")
+async def set_auto_trial_capital(req: TrialCapitalRequest, auth: bool = Depends(verify_api_key)):
+    try:
+        trial_desk.set_initial_capital(req.initial_capital)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return trial_desk.review()
+
+
 @router.post("/auto-trial/reconcile-resume")
 async def reconcile_auto_trial(_operator=Depends(require_operator)):
     trial_desk.reconcile_and_resume()

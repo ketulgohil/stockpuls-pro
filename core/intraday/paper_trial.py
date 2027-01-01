@@ -690,6 +690,23 @@ class PaperTrialDesk(PaperTradingDesk):
         self._save_state()
 
     @guarded_mutation
+    def set_initial_capital(self, initial_capital: float) -> dict:
+        """Update auto-trial initial capital and adjust available cash by the delta."""
+        new_cap = float(initial_capital)
+        if not math.isfinite(new_cap) or new_cap <= 0:
+            raise ValueError("initial_capital must be a positive finite number")
+        delta = round(new_cap - float(self.initial_capital), 2)
+        new_cash = round(float(self.cash) + delta, 2)
+        if new_cash < 0:
+            raise ValueError(
+                f"Cannot reduce initial capital by {abs(delta):.2f}; only {self.cash:.2f} available cash"
+            )
+        self.initial_capital = round(new_cap, 2)
+        self.cash = new_cash
+        self._save_state()
+        return {"initial_capital": self.initial_capital, "cash": self.cash, "delta": delta}
+
+    @guarded_mutation
     def update_position_levels(
         self,
         position_id: str,

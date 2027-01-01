@@ -60,9 +60,12 @@ def end_request(token) -> dict[str, int]:
             _request_metrics[f"{name}_sum"] += value
             _request_metrics[f"{name}_count"] += 1
             _request_metrics[f"{name}_max"] = max(_request_metrics[f"{name}_max"], value)
-    tracker = _get_tracker()
-    tracker.record_local(requests=1)
-    _enqueue_telemetry_persist(tracker)
+    try:
+        tracker = _get_tracker()
+        tracker.record_local(requests=1)
+        _enqueue_telemetry_persist(tracker)
+    except Exception:
+        logger.debug("Telemetry end_request failed; continuing HTTP response")
     return result
 
 
@@ -70,9 +73,12 @@ def record_query(result_bytes: int = 0):
     usage = _request_usage.get()
     if usage is not None:
         usage.add_query(result_bytes)
-    tracker = _get_tracker()
-    tracker.record_local(queries=1, result_bytes=max(0, int(result_bytes or 0)))
-    _enqueue_telemetry_persist(tracker)
+    try:
+        tracker = _get_tracker()
+        tracker.record_local(queries=1, result_bytes=max(0, int(result_bytes or 0)))
+        _enqueue_telemetry_persist(tracker)
+    except Exception:
+        pass
 
 
 def record_result_bytes(result_bytes: int):
@@ -80,9 +86,12 @@ def record_result_bytes(result_bytes: int):
     usage = _request_usage.get()
     if usage is not None:
         usage.add_bytes(amount)
-    tracker = _get_tracker()
-    tracker.record_local(result_bytes=amount)
-    _enqueue_telemetry_persist(tracker)
+    try:
+        tracker = _get_tracker()
+        tracker.record_local(result_bytes=amount)
+        _enqueue_telemetry_persist(tracker)
+    except Exception:
+        pass
 
 
 def request_metrics_snapshot():
@@ -136,10 +145,14 @@ return result
         self.clock = clock or _now
         self.redis_client = redis_client
         self.lock = threading.RLock()
+        # Short-lived, I/O-free lock strictly for request-path in-memory pending deltas.
+        # NEVER hold `_pending_lock` during Redis, filesystem, or network I/O.
+        self._pending_lock = threading.Lock()
         self.last_flush = 0.0
         self._dirty_periods: set[tuple[str, str]] = set()
         self._pending_local: dict[tuple[str, str], dict[str, int]] = {}
         self._inflight: list[tuple[str, tuple[tuple[str, str], ...], dict[str, int]]] = []
+        self._inflight_totals: dict[tuple[str, str], dict[str, int]] = {}
         self.data: dict[str, Any] = {"daily": {}, "monthly": {}}
         try:
             self.data = json.loads(self.path.read_text())
@@ -219,7 +232,7 @@ return result
         if self.redis_client is None:
             try:
                 from core.resources.redis_manager import record_shared_sync_success
-                record_shared_sync_success()
+                record_shared_sync_success(client)
             except Exception:
                 pass
         if result and isinstance(result[0], dict):
@@ -394,30 +407,28 @@ return result
             self._flush_if_due()
 
     def record_local(self, queries=0, result_bytes=0, requests=0):
-        """Update the local snapshot without doing request-path I/O."""
-        with self.lock:
-            day, month = self._period()
-            delta = {
-                "queries": int(queries or 0),
-                "result_bytes": int(result_bytes or 0),
-                "requests": int(requests or 0),
-            }
-            for period, key in (("daily", day), ("monthly", month)):
-                self._dirty_periods.add((period, key))
-                pending_key = (period, key)
-                if pending_key not in self._pending_local:
-                    self._pending_local[pending_key] = {
-                        field: 0 for field in self._FIELDS
-                    }
-                for field, amount in delta.items():
-                    self._pending_local[pending_key][field] += amount
-            self._publish_visible()
+        """O(1) non-blocking counter update; never touches I/O or `self.lock`."""
+        day, month = self._period()
+        q = int(queries or 0)
+        b = int(result_bytes or 0)
+        r = int(requests or 0)
+        with self._pending_lock:
+            self._dirty_periods.add(("daily", day))
+            self._dirty_periods.add(("monthly", month))
+            for pending_key in (("daily", day), ("monthly", month)):
+                bucket = self._pending_local.get(pending_key)
+                if bucket is None:
+                    bucket = {"queries": 0, "result_bytes": 0, "requests": 0}
+                    self._pending_local[pending_key] = bucket
+                bucket["queries"] += q
+                bucket["result_bytes"] += b
+                bucket["requests"] += r
 
     def _flush_if_due(self):
         try:
-            interval = max(0.0, float(os.getenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "120")))
+            interval = max(0.0, float(os.getenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "180")))
         except ValueError:
-            interval = 120.0
+            interval = 180.0
         if time.monotonic() - self.last_flush >= interval:
             self.flush()
 
@@ -438,14 +449,16 @@ return result
                 has_file_operations = bool(shared_preview.get("_usage_operations"))
             except (OSError, ValueError, TypeError):
                 has_file_operations = False
-        if client is not None and file_lock is not None and (self._dirty_periods or has_file_operations):
+        with self._pending_lock:
+            reconciled_dirty = set(self._dirty_periods)
+        if client is not None and file_lock is not None and (reconciled_dirty or has_file_operations):
             try:
                 self._replay_file_operations(client, file_locked=True)
                 current_day, current_month = self._period()
                 self._redis_apply(
                     client, (("daily", current_day), ("monthly", current_month)), {},
                 )
-                for period, key in sorted(self._dirty_periods):
+                for period, key in sorted(reconciled_dirty):
                     if period == "daily" and key != current_day:
                         self._redis_apply(
                             client, (("daily", key), ("monthly", key[:7])), {},
@@ -533,7 +546,10 @@ return result
             os.replace(temp_path, self.path)
             self.last_flush = time.monotonic()
             if redis_reconciled:
-                self._dirty_periods.clear()
+                with self._pending_lock:
+                    # Only clear periods captured before reconciliation so concurrently
+                    # dirtied periods are never accidentally dropped.
+                    self._dirty_periods -= reconciled_dirty
             if not self._inflight and not self._pending_local:
                 self._publish_visible()
             return True
@@ -550,10 +566,20 @@ return result
                 file_lock.__exit__(None, None, None)
 
     def flush(self):
+        # Acquire persistence lock FIRST (request-path `record_local` never touches
+        # `self.lock`), then atomically move `_pending_local` -> `_inflight_totals`
+        # and `self._inflight` so `_publish_visible` can never wipe another flush's batch.
         with self.lock:
-            if self._pending_local:
+            with self._pending_lock:
+                drained_pending = self._pending_local
+                self._pending_local = {}
+                for key, delta in drained_pending.items():
+                    bucket = self._inflight_totals.setdefault(key, {f: 0 for f in self._FIELDS})
+                    for field in self._FIELDS:
+                        bucket[field] += int(delta.get(field, 0))
+            if drained_pending:
                 grouped: dict[tuple[int, ...], list[tuple[str, str]]] = {}
-                for period, pending in self._pending_local.items():
+                for period, pending in drained_pending.items():
                     delta_key = tuple(pending.get(field, 0) for field in self._FIELDS)
                     grouped.setdefault(delta_key, []).append(period)
                 for delta_key, periods in grouped.items():
@@ -563,7 +589,6 @@ return result
                         self._inflight.append(
                             (uuid.uuid4().hex, tuple(period_batch), delta)
                         )
-                self._pending_local.clear()
             for operation in list(self._inflight):
                 operation_id, periods, delta = operation
                 if self._apply_deltas(periods, delta, operation_id=operation_id):
@@ -574,27 +599,46 @@ return result
             self._publish_visible()
 
     def _publish_visible(self):
-        data = json.loads(json.dumps(self.data))
         inflight = [
             (period, delta)
             for _, periods, delta in self._inflight for period in periods
         ]
-        for pending in (self._pending_local.items(), inflight):
-            for (period, key), delta in pending:
-                entry = self._entry(data[period], key)
-                for field, amount in delta.items():
-                    entry[field] += int(amount)
-        self._visible_data = data
+        data = json.loads(json.dumps(self.data))
+        for (period, key), delta in inflight:
+            entry = self._entry(data[period], key)
+            for field, amount in delta.items():
+                entry[field] += int(amount)
+        # Swap visible base + clear inflight totals atomically under `_pending_lock`
+        # while holding `self.lock` so totals never dip or double-count.
+        with self._pending_lock:
+            self._visible_data = data
+            self._inflight_totals = {}
 
     def snapshot(self):
-        with self.lock:
-            return json.loads(json.dumps(self._visible_data))
+        # Non-destructive: read `_visible_data` + `_pending_local` + `_inflight_totals`
+        # atomically under `_pending_lock` without blocking on `self.lock` or mutating state.
+        with self._pending_lock:
+            data = json.loads(json.dumps(self._visible_data))
+            for source in (self._pending_local, self._inflight_totals):
+                for (period, key), delta in source.items():
+                    entry = self._entry(data[period], key)
+                    for field in self._FIELDS:
+                        entry[field] += int(delta.get(field, 0))
+        return data
 
     def current_snapshot(self):
         day, month = self._period()
-        data = self._visible_data
-        return {"day": dict(data["daily"].get(day, {})),
-                "month": dict(data["monthly"].get(month, {}))}
+        with self._pending_lock:
+            data = self._visible_data
+            day_entry = dict(data["daily"].get(day, {}))
+            month_entry = dict(data["monthly"].get(month, {}))
+            for source in (self._pending_local, self._inflight_totals):
+                for key, target in ((("daily", day), day_entry), (("monthly", month), month_entry)):
+                    pending = source.get(key)
+                    if pending:
+                        for field in self._FIELDS:
+                            target[field] = int(target.get(field, 0)) + int(pending.get(field, 0))
+        return {"day": day_entry, "month": month_entry}
 
 
 _tracker_lock = threading.Lock()
@@ -788,35 +832,40 @@ class NeonQuotaMonitor:
                         stale=self.cached is not None,
                         error=self.last_error,
                     )
-        with self.lock:
             if value is None:
-                self.last_error = "provider_unavailable"
-                return self._retained_snapshot(
-                    stale=self.cached is not None,
-                    error=self.last_error,
-                )
+                with self.lock:
+                    self.last_error = "provider_unavailable"
+                    return self._retained_snapshot(
+                        stale=self.cached is not None,
+                        error=self.last_error,
+                    )
             observed_at = _now().isoformat()
             tracker = _get_tracker()
+            # Persist checkpoint OUTSIDE `self.lock` so `conservation_policy()` and
+            # `provider_snapshot()` never block on Redis, filesystem, or network I/O.
             with tracker.lock:
                 previous_provider = tracker.data.get("neon_provider")
                 tracker.data["neon_provider"] = {
                     "provider_bytes": value,
                     "observed_at": observed_at,
                 }
-                if not tracker._flush_locked():
+                flushed = tracker._flush_locked()
+                if not flushed:
                     if previous_provider is None:
                         tracker.data.pop("neon_provider", None)
                     else:
                         tracker.data["neon_provider"] = previous_provider
+            with self.lock:
+                if not flushed:
                     self.last_error = "checkpoint_persistence_failed"
                     return self._retained_snapshot(
                         stale=self.cached is not None,
                         error=self.last_error,
                     )
-            self.cached, self.cached_at = value, time.monotonic()
-            self.observed_at = observed_at
-            self.last_error = None
-            return self._retained_snapshot(stale=False)
+                self.cached, self.cached_at = value, time.monotonic()
+                self.observed_at = observed_at
+                self.last_error = None
+                return self._retained_snapshot(stale=False)
     def snapshot(self, refresh=False):
         if refresh:
             return self.refresh()

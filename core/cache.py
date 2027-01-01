@@ -319,12 +319,18 @@ class RedisCache:
         try:
             data = await self._client.get(key)
             _record_redis_cmd("GET", "cache_async")
-            return True, json.loads(data) if data is not None else None
         except Exception:
             _record_redis_cmd("GET", "cache_async", failed=True)
             await self._disconnect()
             logger.warning("Redis GET failed; using local fallback")
             return False, None
+        if data is None:
+            return True, None
+        try:
+            return True, json.loads(data)
+        except (TypeError, ValueError):
+            logger.warning("Malformed JSON in async Redis cache; treating as miss")
+            return True, None
 
     async def capture_write_epoch(self, epoch_key: str) -> tuple[bool, Optional[str]]:
         """Capture the namespace write epoch before source retrieval."""
@@ -334,10 +340,12 @@ class RedisCache:
             epoch = await self._client.eval(
                 _GET_WRITE_EPOCH, 1, epoch_key, uuid4().hex, _EPOCH_TTL,
             )
+            _record_redis_cmd("EVAL", "cache_async", is_lua=True)
             if not isinstance(epoch, str) or not epoch:
                 return False, None
             return True, epoch
         except Exception:
+            _record_redis_cmd("EVAL", "cache_async", failed=True, is_lua=True)
             await self._disconnect()
             logger.warning("Redis epoch capture failed; using local fallback")
             return False, None
@@ -351,8 +359,12 @@ class RedisCache:
         if not await self._ensure_connected():
             return False
         try:
-            client = self._client
             encoded = json.dumps(value)
+        except (TypeError, ValueError):
+            logger.warning("Non-JSON-serializable value skipped for async Redis cache write")
+            return None
+        try:
+            client = self._client
             if epoch_key is not None:
                 if epoch is None:
                     return None
@@ -835,7 +847,11 @@ class Cache:
             if client is not None:
                 self._sync_next_connect_at = time.monotonic() + 5
         _record_cache_metric("redis_errors")
-        logger.warning("Redis sync cache unavailable; using local fallback")
+        now = time.monotonic()
+        last_warn = getattr(self, "_last_sync_warn_at", 0.0)
+        if now - last_warn >= 30.0:
+            self._last_sync_warn_at = now
+            logger.warning("Redis sync cache unavailable; using local fallback")
         if client is not None:
             try:
                 client.close()
@@ -981,13 +997,19 @@ class Cache:
                     epoch = client.eval(
                         _GET_WRITE_EPOCH, 1, self._epoch_key, uuid4().hex, _EPOCH_TTL,
                     )
+                    _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
                     if not isinstance(epoch, str) or not epoch:
                         shared_allowed = False
                         epoch = None
-                except Exception:
-                    self._sync_failure(client)
+                except Exception as exc:
+                    _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)
+                    self._sync_failure(client, exc)
                     shared_allowed = False
                     epoch = None
+                else:
+                    if self._sync_client is None and epoch is not None:
+                        from core.resources.redis_manager import record_shared_sync_success
+                        record_shared_sync_success(client)
         return _FillGeneration(cache_key, version, clear_generation, epoch, shared_allowed)
 
     def _publish_invalidation_sync(self, client, cache_key: str) -> None:
@@ -1001,8 +1023,13 @@ class Cache:
     def _invalidate_redis_sync(self, client, cache_key: str, version: int) -> tuple[bool, bool]:
         try:
             removed = bool(client.eval(_FENCED_DELETE, 2, cache_key, self._epoch_key))
-        except Exception:
-            self._sync_failure(client)
+            _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
+            if self._sync_client is None:
+                from core.resources.redis_manager import record_shared_sync_success
+                record_shared_sync_success(client)
+        except Exception as exc:
+            _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)
+            self._sync_failure(client, exc)
             return False, False
         ready = self._finish_invalidation(cache_key, version)
         self._publish_invalidation_sync(client, cache_key)
@@ -1023,11 +1050,19 @@ class Cache:
                 _record_redis_cmd("GET", "cache_sync")
                 if self._sync_client is None:
                     from core.resources.redis_manager import record_shared_sync_success
-                    record_shared_sync_success()
-                return self._read_result(cache_key, version, True, json.loads(data) if data is not None else None)
+                    record_shared_sync_success(client)
             except Exception as exc:
                 _record_redis_cmd("GET", "cache_sync", failed=True)
                 self._sync_failure(client, exc)
+            else:
+                if data is None:
+                    return self._read_result(cache_key, version, True, None)
+                try:
+                    decoded = json.loads(data)
+                except (TypeError, ValueError):
+                    logger.warning("Malformed JSON in Redis cache; treating as miss")
+                    return self._read_result(cache_key, version, True, None)
+                return self._read_result(cache_key, version, True, decoded)
         return self._read_result(cache_key, version, False)
 
     def set(self, key: str, value: Any, *, generation: Optional[_FillGeneration] = None):
@@ -1049,23 +1084,28 @@ class Cache:
             if client is not None:
                 try:
                     encoded = json.dumps(value)
-                    with self._state_lock:
-                        if not self._generation_is_current_locked(generation):
+                except (TypeError, ValueError):
+                    logger.warning("Non-JSON-serializable value skipped for Redis cache write")
+                    encoded = None
+                if encoded is not None:
+                    try:
+                        with self._state_lock:
+                            if not self._generation_is_current_locked(generation):
+                                return
+                        if not self._can_write_shared(cache_key, version):
                             return
-                    if not self._can_write_shared(cache_key, version):
-                        return
-                    committed = client.eval(
-                        _FENCED_SET, 2, cache_key, self._epoch_key,
-                        generation.epoch, encoded, effective_ttl,
-                    )
-                    _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
-                    if self._sync_client is None:
-                        from core.resources.redis_manager import record_shared_sync_success
-                        record_shared_sync_success()
-                    written = True if committed else None
-                except Exception as exc:
-                    _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)
-                    self._sync_failure(client, exc)
+                        committed = client.eval(
+                            _FENCED_SET, 2, cache_key, self._epoch_key,
+                            generation.epoch, encoded, effective_ttl,
+                        )
+                        _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
+                        if self._sync_client is None:
+                            from core.resources.redis_manager import record_shared_sync_success
+                            record_shared_sync_success(client)
+                        written = True if committed else None
+                    except Exception as exc:
+                        _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)
+                        self._sync_failure(client, exc)
         if generation.shared_allowed and generation.epoch is not None and not written:
             written = None
         self._write_result(

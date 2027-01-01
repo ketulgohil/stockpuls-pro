@@ -1,0 +1,227 @@
+"""Bounded in-memory resource telemetry aggregator.
+
+Design constraints:
+- Zero per-query / per-request Redis or PostgreSQL writes.
+- Fixed, bounded label sets for components and commands to prevent cardinality growth.
+- Never stores credentials, DSNs, access tokens, or request payloads.
+- Remains fully operational during Redis and PostgreSQL outages.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any
+
+_KNOWN_REDIS_COMPONENTS = frozenset({
+    "cache_async",
+    "cache_sync",
+    "usage_tracker",
+    "wakeup",
+    "outbox",
+    "other",
+})
+
+_KNOWN_REDIS_COMMANDS = frozenset({
+    "GET",
+    "SET",
+    "DEL",
+    "EVAL",
+    "SCAN",
+    "HGET",
+    "HSET",
+    "HSETNX",
+    "HINCRBY",
+    "PING",
+    "PUBLISH",
+    "SUBSCRIBE",
+    "EXPIRE",
+    "HDEL",
+    "OTHER",
+})
+
+
+def _bound_label(value: str, allowed: frozenset[str], fallback: str) -> str:
+    normalized = str(value or "").strip()
+    if normalized in allowed:
+        return normalized
+    return fallback
+
+
+class ResourceUsageTracker:
+    """Thread-safe, bounded in-memory metrics for Postgres, Redis, Inngest & overhead."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._started_at = time.time()
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._pg = {
+                "queries_executed": 0,
+                "estimated_result_bytes": 0,
+                "rows_returned": 0,
+                "duration_ms_sum": 0.0,
+                "duration_ms_max": 0.0,
+                "failed_queries": 0,
+            }
+            self._redis = {
+                "commands_total": 0,
+                "cache_hits": 0,
+                "cache_misses": 0,
+                "cache_fallbacks": 0,
+                "lua_executions": 0,
+                "command_failures": 0,
+                "connection_attempts": 0,
+                "connection_failures": 0,
+                "estimated_memory_bytes": None,
+                "commands_by_component": {k: 0 for k in sorted(_KNOWN_REDIS_COMPONENTS)},
+                "commands_by_type": {k: 0 for k in sorted(_KNOWN_REDIS_COMMANDS)},
+            }
+            self._inngest = {
+                "function_executions": 0,
+                "step_executions": 0,
+                "failed_runs": 0,
+                "retries": 0,
+                "queue_depth": 0,
+            }
+            self._overhead = {
+                "record_calls": 0,
+                "flush_count": 0,
+                "last_flush_duration_ms": 0.0,
+            }
+
+    # --- PostgreSQL ---
+    def record_pg_query(
+        self,
+        *,
+        duration_ms: float = 0.0,
+        estimated_bytes: int = 0,
+        rows: int = 0,
+        failed: bool = False,
+    ) -> None:
+        dur = max(0.0, float(duration_ms or 0.0))
+        est = max(0, int(estimated_bytes or 0))
+        row_count = max(0, int(rows or 0))
+        with self._lock:
+            self._pg["queries_executed"] += 1
+            self._pg["estimated_result_bytes"] += est
+            self._pg["rows_returned"] += row_count
+            self._pg["duration_ms_sum"] += dur
+            if dur > self._pg["duration_ms_max"]:
+                self._pg["duration_ms_max"] = dur
+            if failed:
+                self._pg["failed_queries"] += 1
+            self._overhead["record_calls"] += 1
+
+    # --- Redis ---
+    def record_redis_command(
+        self,
+        command: str,
+        *,
+        component: str = "other",
+        count: int = 1,
+        failed: bool = False,
+        is_lua: bool = False,
+    ) -> None:
+        cmd_label = _bound_label(str(command or "").upper(), _KNOWN_REDIS_COMMANDS, "OTHER")
+        comp_label = _bound_label(str(component or "").lower(), _KNOWN_REDIS_COMPONENTS, "other")
+        delta = max(1, int(count or 1))
+        with self._lock:
+            self._redis["commands_total"] += delta
+            self._redis["commands_by_component"][comp_label] += delta
+            self._redis["commands_by_type"][cmd_label] += delta
+            if is_lua or cmd_label == "EVAL":
+                self._redis["lua_executions"] += delta
+            if failed:
+                self._redis["command_failures"] += delta
+            self._overhead["record_calls"] += 1
+
+    def record_redis_connection(self, *, failed: bool = False) -> None:
+        with self._lock:
+            self._redis["connection_attempts"] += 1
+            if failed:
+                self._redis["connection_failures"] += 1
+            self._overhead["record_calls"] += 1
+
+    def record_redis_cache_event(self, event: str) -> None:
+        with self._lock:
+            if event == "hit":
+                self._redis["cache_hits"] += 1
+            elif event == "miss":
+                self._redis["cache_misses"] += 1
+            elif event == "fallback":
+                self._redis["cache_fallbacks"] += 1
+            self._overhead["record_calls"] += 1
+
+    def set_redis_estimated_memory(self, memory_bytes: int | None) -> None:
+        with self._lock:
+            self._redis["estimated_memory_bytes"] = (
+                max(0, int(memory_bytes)) if memory_bytes is not None else None
+            )
+
+    # --- Inngest ---
+    def record_inngest_execution(
+        self,
+        *,
+        steps: int = 0,
+        failed: bool = False,
+        retried: bool = False,
+    ) -> None:
+        with self._lock:
+            self._inngest["function_executions"] += 1
+            self._inngest["step_executions"] += max(0, int(steps or 0))
+            if failed:
+                self._inngest["failed_runs"] += 1
+            if retried:
+                self._inngest["retries"] += 1
+            self._overhead["record_calls"] += 1
+
+    def set_inngest_queue_depth(self, depth: int) -> None:
+        with self._lock:
+            self._inngest["queue_depth"] = max(0, int(depth or 0))
+
+    # --- Observability overhead ---
+    def record_flush(self, duration_ms: float) -> None:
+        with self._lock:
+            self._overhead["flush_count"] += 1
+            self._overhead["last_flush_duration_ms"] = max(0.0, float(duration_ms or 0.0))
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            pg = dict(self._pg)
+            redis_snap = {
+                **{k: v for k, v in self._redis.items() if not isinstance(v, dict)},
+                "commands_by_component": dict(self._redis["commands_by_component"]),
+                "commands_by_type": dict(self._redis["commands_by_type"]),
+            }
+            inngest_snap = dict(self._inngest)
+            overhead_snap = dict(self._overhead)
+        uptime_seconds = max(0.0, time.time() - self._started_at)
+        return {
+            "uptime_seconds": round(uptime_seconds, 2),
+            "postgres": {
+                **pg,
+                "measurement_source": "app_estimated",
+                "duration_ms_avg": (
+                    round(pg["duration_ms_sum"] / pg["queries_executed"], 3)
+                    if pg["queries_executed"] else 0.0
+                ),
+            },
+            "redis": redis_snap,
+            "inngest": inngest_snap,
+            "observability_overhead": overhead_snap,
+        }
+
+
+_DEFAULT_TRACKER: ResourceUsageTracker | None = None
+_DEFAULT_TRACKER_LOCK = threading.Lock()
+
+
+def get_resource_tracker() -> ResourceUsageTracker:
+    global _DEFAULT_TRACKER
+    with _DEFAULT_TRACKER_LOCK:
+        if _DEFAULT_TRACKER is None:
+            _DEFAULT_TRACKER = ResourceUsageTracker()
+        return _DEFAULT_TRACKER

@@ -449,14 +449,18 @@ return result
                 has_file_operations = bool(shared_preview.get("_usage_operations"))
             except (OSError, ValueError, TypeError):
                 has_file_operations = False
-        if client is not None and file_lock is not None and (self._dirty_periods or has_file_operations):
+        with self._pending_lock:
+            has_dirty = bool(self._dirty_periods)
+        if client is not None and file_lock is not None and (has_dirty or has_file_operations):
             try:
                 self._replay_file_operations(client, file_locked=True)
                 current_day, current_month = self._period()
                 self._redis_apply(
                     client, (("daily", current_day), ("monthly", current_month)), {},
                 )
-                for period, key in sorted(self._dirty_periods):
+                with self._pending_lock:
+                    dirty_snapshot = set(self._dirty_periods)
+                for period, key in sorted(dirty_snapshot):
                     if period == "daily" and key != current_day:
                         self._redis_apply(
                             client, (("daily", key), ("monthly", key[:7])), {},
@@ -544,7 +548,8 @@ return result
             os.replace(temp_path, self.path)
             self.last_flush = time.monotonic()
             if redis_reconciled:
-                self._dirty_periods.clear()
+                with self._pending_lock:
+                    self._dirty_periods.clear()
             if not self._inflight and not self._pending_local:
                 self._publish_visible()
             return True
@@ -617,7 +622,13 @@ return result
     def snapshot(self):
         with self.lock:
             self._publish_visible()
-            return json.loads(json.dumps(self._visible_data))
+            data = json.loads(json.dumps(self._visible_data))
+        with self._pending_lock:
+            for (period, key), delta in self._pending_local.items():
+                entry = self._entry(data[period], key)
+                for field in self._FIELDS:
+                    entry[field] += int(delta.get(field, 0))
+        return data
 
     def current_snapshot(self):
         day, month = self._period()
@@ -825,35 +836,40 @@ class NeonQuotaMonitor:
                         stale=self.cached is not None,
                         error=self.last_error,
                     )
-        with self.lock:
             if value is None:
-                self.last_error = "provider_unavailable"
-                return self._retained_snapshot(
-                    stale=self.cached is not None,
-                    error=self.last_error,
-                )
+                with self.lock:
+                    self.last_error = "provider_unavailable"
+                    return self._retained_snapshot(
+                        stale=self.cached is not None,
+                        error=self.last_error,
+                    )
             observed_at = _now().isoformat()
             tracker = _get_tracker()
+            # Persist checkpoint OUTSIDE `self.lock` so `conservation_policy()` and
+            # `provider_snapshot()` never block on Redis, filesystem, or network I/O.
             with tracker.lock:
                 previous_provider = tracker.data.get("neon_provider")
                 tracker.data["neon_provider"] = {
                     "provider_bytes": value,
                     "observed_at": observed_at,
                 }
-                if not tracker._flush_locked():
+                flushed = tracker._flush_locked()
+                if not flushed:
                     if previous_provider is None:
                         tracker.data.pop("neon_provider", None)
                     else:
                         tracker.data["neon_provider"] = previous_provider
+            with self.lock:
+                if not flushed:
                     self.last_error = "checkpoint_persistence_failed"
                     return self._retained_snapshot(
                         stale=self.cached is not None,
                         error=self.last_error,
                     )
-            self.cached, self.cached_at = value, time.monotonic()
-            self.observed_at = observed_at
-            self.last_error = None
-            return self._retained_snapshot(stale=False)
+                self.cached, self.cached_at = value, time.monotonic()
+                self.observed_at = observed_at
+                self.last_error = None
+                return self._retained_snapshot(stale=False)
     def snapshot(self, refresh=False):
         if refresh:
             return self.refresh()

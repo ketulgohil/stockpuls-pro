@@ -319,12 +319,18 @@ class RedisCache:
         try:
             data = await self._client.get(key)
             _record_redis_cmd("GET", "cache_async")
-            return True, json.loads(data) if data is not None else None
         except Exception:
             _record_redis_cmd("GET", "cache_async", failed=True)
             await self._disconnect()
             logger.warning("Redis GET failed; using local fallback")
             return False, None
+        if data is None:
+            return True, None
+        try:
+            return True, json.loads(data)
+        except (TypeError, ValueError):
+            logger.warning("Malformed JSON in async Redis cache; treating as miss")
+            return True, None
 
     async def capture_write_epoch(self, epoch_key: str) -> tuple[bool, Optional[str]]:
         """Capture the namespace write epoch before source retrieval."""
@@ -334,10 +340,12 @@ class RedisCache:
             epoch = await self._client.eval(
                 _GET_WRITE_EPOCH, 1, epoch_key, uuid4().hex, _EPOCH_TTL,
             )
+            _record_redis_cmd("EVAL", "cache_async", is_lua=True)
             if not isinstance(epoch, str) or not epoch:
                 return False, None
             return True, epoch
         except Exception:
+            _record_redis_cmd("EVAL", "cache_async", failed=True, is_lua=True)
             await self._disconnect()
             logger.warning("Redis epoch capture failed; using local fallback")
             return False, None
@@ -351,8 +359,12 @@ class RedisCache:
         if not await self._ensure_connected():
             return False
         try:
-            client = self._client
             encoded = json.dumps(value)
+        except (TypeError, ValueError):
+            logger.warning("Non-JSON-serializable value skipped for async Redis cache write")
+            return None
+        try:
+            client = self._client
             if epoch_key is not None:
                 if epoch is None:
                     return None

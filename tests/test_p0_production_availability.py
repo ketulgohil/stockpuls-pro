@@ -151,3 +151,108 @@ def test_homepage_serves_without_redis_or_neon():
         assert client.get("/health").status_code == 200
     finally:
         redis_manager._SHARED_SYNC_BREAKER.record_success()
+
+
+def test_neon_refresh_blocked_persistence_never_blocks_policy_or_snapshot(monkeypatch):
+    """`conservation_policy()` and `provider_snapshot()` must never wait on flush I/O."""
+    monitor = db_usage._neon_monitor
+    entered_flush = threading.Event()
+    release_flush = threading.Event()
+    tracker = db_usage._get_tracker()
+
+    def slow_flush(*_args, **_kwargs):
+        entered_flush.set()
+        release_flush.wait(timeout=2.0)
+        return True
+
+    monkeypatch.setattr(monitor, "_fetch", lambda: 123_456)
+    monkeypatch.setattr(tracker, "_flush_locked", slow_flush)
+
+    t = threading.Thread(target=monitor.refresh, daemon=True)
+    t.start()
+    assert entered_flush.wait(timeout=1.0)
+    try:
+        t0 = time.perf_counter()
+        _ = db_usage.provider_snapshot()
+        _ = db_usage.conservation_policy()
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert elapsed_ms < 50.0, f"policy/snapshot blocked for {elapsed_ms:.2f}ms"
+    finally:
+        release_flush.set()
+        t.join(timeout=2.0)
+
+
+def test_stale_client_failure_and_success_do_not_corrupt_active_breaker():
+    active = object()
+    obsolete = object()
+    with redis_manager._SHARED_SYNC_LOCK:
+        prev = redis_manager._SHARED_SYNC_CLIENT
+        redis_manager._SHARED_SYNC_CLIENT = active
+    try:
+        redis_manager._SHARED_SYNC_BREAKER.record_success()
+        redis_manager.record_shared_sync_failure(TimeoutError("old err"), failed_client=obsolete)
+        assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["state"] == "closed"
+        assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["failures"] == 0
+
+        # Active client fails -> breaker opens; obsolete success must NOT close it.
+        redis_manager.record_shared_sync_failure(TimeoutError("active err"), failed_client=active)
+        assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["state"] == "open"
+        with redis_manager._SHARED_SYNC_LOCK:
+            redis_manager._SHARED_SYNC_CLIENT = active
+        redis_manager.record_shared_sync_success(client=obsolete)
+        assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["state"] == "open"
+    finally:
+        with redis_manager._SHARED_SYNC_LOCK:
+            redis_manager._SHARED_SYNC_CLIENT = prev
+        redis_manager._SHARED_SYNC_BREAKER.record_success()
+
+
+def test_snapshot_includes_pending_and_inflight_totals(tmp_path):
+    tracker = db_usage.UsageTracker(path=str(tmp_path / "u.json"))
+    tracker.record_local(queries=7, result_bytes=700, requests=3)
+    snap = tracker.snapshot()
+    day, _ = tracker._period()
+    assert snap["daily"][day]["queries"] == 7
+    assert snap["daily"][day]["result_bytes"] == 700
+    assert snap["daily"][day]["requests"] == 3
+
+
+def test_async_redis_cache_serialization_and_epoch_accounting():
+    import asyncio
+    from core.cache import RedisCache
+    from core.resources.usage_tracker import get_resource_tracker
+
+    class _FakeAsyncClient:
+        def __init__(self):
+            self.closed = False
+
+        async def get(self, _k):
+            return "{bad-json"
+
+        async def eval(self, *_args):
+            return "epoch-abc"
+
+        async def aclose(self):
+            self.closed = True
+
+    rc = RedisCache(url="rediss://default:x@sample.upstash.io:6379")
+    rc._client = _FakeAsyncClient()
+    rc._connected = True
+    rc._last_ping_at = time.monotonic()
+
+    async def run():
+        ok, val = await rc.lookup("k")
+        assert ok is True and val is None
+        assert rc._connected is True  # malformed JSON must NOT disconnect Redis
+
+        res = await rc.set("k", {"bad": object()})
+        assert res is None
+        assert rc._connected is True  # unserializable value must NOT disconnect Redis
+
+        before = get_resource_tracker().snapshot()["redis"]["lua_executions"]
+        e_ok, epoch = await rc.capture_write_epoch("ep")
+        assert e_ok is True and epoch == "epoch-abc"
+        after = get_resource_tracker().snapshot()["redis"]["lua_executions"]
+        assert after == before + 1
+
+    asyncio.run(run())

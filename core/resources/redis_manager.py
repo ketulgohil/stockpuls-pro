@@ -237,8 +237,16 @@ def get_shared_sync_redis_client(url: str | None = None) -> Any:
             return None
 
 
-def record_shared_sync_success() -> None:
-    """Confirm a live sync Redis operation succeeded and close any half-open probe."""
+def record_shared_sync_success(client: Any = None) -> None:
+    """Confirm a live sync Redis operation succeeded and close any half-open probe.
+
+    Ignores successes reported by obsolete clients so a stale request cannot reset
+    a newer client's failure state.
+    """
+    if client is not None:
+        with _SHARED_SYNC_LOCK:
+            if _SHARED_SYNC_CLIENT is not None and _SHARED_SYNC_CLIENT is not client:
+                return
     _SHARED_SYNC_BREAKER.record_success()
 
 
@@ -250,19 +258,23 @@ def release_shared_sync_probe() -> None:
 def record_shared_sync_failure(exc: BaseException, failed_client: Any = None) -> str:
     """Record a failure on the shared sync client and close it cleanly.
 
-    Never trips the global connection circuit breaker for payload serialization errors.
+    Never trips the global connection circuit breaker for payload serialization
+    errors or for obsolete clients replaced by a newer healthy connection.
     """
     global _SHARED_SYNC_CLIENT, _SHARED_SYNC_URL
     error_class = classify_redis_error(exc)
     if error_class == "serialization":
         return error_class
-    _SHARED_SYNC_BREAKER.record_failure(error_class)
     to_close = None
     with _SHARED_SYNC_LOCK:
+        if failed_client is not None and _SHARED_SYNC_CLIENT is not None and _SHARED_SYNC_CLIENT is not failed_client:
+            # Ignore failures from obsolete clients before modifying breaker state.
+            return error_class
         if failed_client is None or _SHARED_SYNC_CLIENT is failed_client:
             to_close = _SHARED_SYNC_CLIENT
             _SHARED_SYNC_CLIENT = None
             _SHARED_SYNC_URL = None
+    _SHARED_SYNC_BREAKER.record_failure(error_class)
     if to_close is not None:
         try:
             to_close.close()

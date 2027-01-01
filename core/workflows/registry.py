@@ -6,7 +6,9 @@ before executing expensive steps. Deferrals return cleanly without retry storms.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import logging
+import threading
 import time
 from typing import Any
 
@@ -30,6 +32,27 @@ from core.workflows.telemetry import get_workflow_telemetry
 
 logger = logging.getLogger(__name__)
 
+_COMPLETED_OPS_LOCK = threading.Lock()
+_COMPLETED_OPS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_MAX_COMPLETED_OPS = 2000
+
+
+def _get_completed_op(op_id: str) -> dict[str, Any] | None:
+    with _COMPLETED_OPS_LOCK:
+        cached = _COMPLETED_OPS.get(op_id)
+        if cached is not None:
+            _COMPLETED_OPS.move_to_end(op_id)
+            return dict(cached)
+    return None
+
+
+def _record_completed_op(op_id: str, payload: dict[str, Any]) -> None:
+    with _COMPLETED_OPS_LOCK:
+        _COMPLETED_OPS[op_id] = dict(payload)
+        _COMPLETED_OPS.move_to_end(op_id)
+        while len(_COMPLETED_OPS) > _MAX_COMPLETED_OPS:
+            _COMPLETED_OPS.popitem(last=False)
+
 
 async def run_guarded_workflow(
     workflow: str,
@@ -38,9 +61,14 @@ async def run_guarded_workflow(
     *,
     workload: WorkloadClass = WorkloadClass.P2_SCHEDULED,
     require_trading_day: bool = False,
+    bucket: str | None = None,
 ) -> dict[str, Any]:
     """Execute one idempotent, policy-gated workflow step with telemetry."""
-    op_id = deterministic_operation_id(workflow, scope)
+    op_id = deterministic_operation_id(workflow, scope, bucket=bucket)
+    existing = _get_completed_op(op_id)
+    if existing is not None:
+        return {**existing, "deduplicated": True}
+
     allowed, reason = check_workflow_allowed(
         workflow, workload=workload, require_trading_day=require_trading_day
     )
@@ -61,7 +89,9 @@ async def run_guarded_workflow(
     telemetry.record_outcome(
         workflow, steps=1, failed=False, duration_ms=(time.monotonic() - t0) * 1000.0
     )
-    return {"status": "ok", "workflow": workflow, "operation_id": op_id, "result": result}
+    outcome = {"status": "ok", "workflow": workflow, "operation_id": op_id, "result": result}
+    _record_completed_op(op_id, outcome)
+    return outcome
 
 
 def build_registered_functions() -> list[Any]:
@@ -115,6 +145,8 @@ def build_registered_functions() -> list[Any]:
 async def _execute_workflow_body(workflow: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Delegate directly to existing domain modules without duplicating logic."""
     import asyncio
+    from datetime import datetime
+    from core.trader_core import IST
 
     if workflow == "resource_monitoring":
         from core.db_usage import _neon_monitor
@@ -124,5 +156,35 @@ async def _execute_workflow_body(workflow: str, payload: dict[str, Any]) -> dict
         from core.db_usage import flush_usage
         await asyncio.to_thread(flush_usage)
         return {"flushed": True}
-    # Other workflows reuse existing domain entry points when invoked with validated IDs.
-    return {"workflow": workflow, "accepted": True, "keys": sorted(payload.keys())[:10]}
+    if workflow == "daily_scan":
+        from api import paper_trading
+        result = await asyncio.to_thread(paper_trading.trial_desk.run_discovery, datetime.now(IST))
+        return {"workflow": workflow, "ran": True, "has_result": result is not None}
+    if workflow == "market_report":
+        from core.telegram_digest import send_daily_digest
+        sent = await asyncio.to_thread(send_daily_digest)
+        return {"workflow": workflow, "sent": bool(sent)}
+    if workflow == "ai_recommendations":
+        from core.portfolio_recommendations import run_daily_portfolio_recommendations
+        result = await asyncio.to_thread(run_daily_portfolio_recommendations)
+        return {"workflow": workflow, "ran": True, "has_result": result is not None}
+    if workflow == "backtesting":
+        from core.backtest import run_backtest
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        if not symbol:
+            return {"workflow": workflow, "skipped": True, "reason": "missing_symbol"}
+        res = await asyncio.to_thread(
+            run_backtest,
+            symbol,
+            str(payload.get("strategy") or "sma_crossover"),
+            period=str(payload.get("period") or "6mo"),
+        )
+        return {"workflow": workflow, "symbol": symbol, "completed": res is not None}
+    if workflow == "strategy_validation":
+        from core.strategy_lab.validation import validate_strategy_by_id
+        strategy_id = payload.get("strategy_id")
+        if not strategy_id:
+            return {"workflow": workflow, "skipped": True, "reason": "missing_strategy_id"}
+        res = await asyncio.to_thread(validate_strategy_by_id, str(strategy_id))
+        return {"workflow": workflow, "strategy_id": str(strategy_id), "completed": res is not None}
+    return {"workflow": workflow, "accepted": False, "reason": "unknown_workflow"}

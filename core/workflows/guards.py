@@ -24,15 +24,21 @@ def is_legacy_owner(workflow: str) -> bool:
 
 
 def is_trading_day(now: datetime | None = None) -> bool:
-    """Return True if `now` (IST) falls on a regular NSE trading weekday."""
+    """Return True iff `now` (IST) is a confirmed NSE trading day.
+
+    Fails conservatively (returns False) if the market calendar is unavailable.
+    """
     current = (now or datetime.now(IST)).astimezone(IST)
     if current.weekday() >= 5:
         return False
     try:
-        from core.trader_core.calendar import is_nse_holiday
-        return not is_nse_holiday(current.date())
+        from core.trader_core import get_default_calendar
+        cal = get_default_calendar()
+        if hasattr(cal, "is_trading_day"):
+            return bool(cal.is_trading_day(current.date()))
+        return False
     except Exception:
-        return True
+        return False
 
 
 def check_workflow_allowed(

@@ -279,6 +279,12 @@ class RedisCache:
                 return True
             if time.monotonic() < self._next_connect_at:
                 return False
+            from core.resources.redis_manager import validate_redis_url
+            validation = validate_redis_url(self.url)
+            if not validation.valid:
+                await self._disconnect()
+                logger.warning("Redis cache URL rejected (reason=%s); using local fallback", validation.reason)
+                return False
             try:
                 retry = Retry(ExponentialBackoff(cap=0.25), 1)
                 client = redis.from_url(

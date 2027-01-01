@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, HTTPException, Query, Path, WebSocket, WebSocketDisconnect, Depends
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
@@ -393,6 +394,7 @@ async def monitor_manual_paper_risk():
     """Background risk monitor for manual paper stop-loss / target execution.
 
     Runs only from the background worker loop, never from GET endpoints.
+    Handles each position independently so one failure cannot block others.
     """
     if paper_repo._execution_control("manual_desk").locally_blocked:
         return 0
@@ -405,21 +407,48 @@ async def monitor_manual_paper_risk():
     for pos in draft.positions:
         if pos["status"] != "OPEN":
             continue
-        quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
-        validated = draft._validated_quote(pos["symbol"], quote) if quote else None
-        if not quote or not validated:
-            continue
-        price = quote.get("last_price") or quote.get("ltp")
-        if not isinstance(price, (int, float)) or price <= 0:
-            continue
-        if price <= pos["stop_loss"] or price >= pos["target"]:
-            reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
-            await close_paper_position(pos["id"], PaperCloseRequest(
-                reason=reason, exit_price=price,
-                idempotency_key=f"auto-close:{pos['id']}:{reason}",
-            ))
-            closed += 1
+        try:
+            quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
+            validated = draft._validated_quote(pos["symbol"], quote) if quote else None
+            if not quote or not validated:
+                continue
+            price = quote.get("last_price") or quote.get("ltp")
+            if not isinstance(price, (int, float)) or price <= 0:
+                continue
+            if price <= pos["stop_loss"] or price >= pos["target"]:
+                reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
+                await close_paper_position(pos["id"], PaperCloseRequest(
+                    reason=reason, exit_price=price,
+                    idempotency_key=f"auto-close:{pos['id']}:{reason}",
+                ))
+                closed += 1
+        except PersistenceError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Manual paper risk check failed for position %s", pos.get("id")
+            )
     return closed
+
+
+async def manual_paper_risk_loop(interval_seconds: float = 15.0):
+    """Market-aware background worker for manual paper SL/target monitoring."""
+    import asyncio
+    from core.trader_core import IST, get_session_phase
+
+    logger = logging.getLogger(__name__)
+    while True:
+        try:
+            phase = get_session_phase(datetime.now(IST))
+            if phase in {"orb", "active", "pre-close"}:
+                await monitor_manual_paper_risk()
+        except asyncio.CancelledError:
+            raise
+        except PersistenceError:
+            logger.exception("Manual paper risk monitoring suspended due to persistence failure")
+        except Exception:
+            logger.exception("Manual paper risk loop iteration failed")
+        await asyncio.sleep(max(5.0, float(interval_seconds)))
 
 @router.post(
     "/paper/reset",

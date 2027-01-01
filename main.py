@@ -274,6 +274,7 @@ app.state.worker_runtime = worker_runtime
 
 _WORKER_TASK_NAMES = (
     "portfolio_recommendation_task",
+    "manual_paper_risk_task",
     "paper_trial_task",
     "paper_discovery_task",
     "paper_trial_backfill_task",
@@ -288,10 +289,15 @@ _WORKER_TASK_NAMES = (
 
 async def _start_background_workers():
     sentinel_engine.start()
+    from core.workflows.guards import is_legacy_owner
     from core.db_usage import neon_quota_refresh_loop
-    app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
-    app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
+    if is_legacy_owner("resource_monitoring"):
+        app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
+    if is_legacy_owner("daily_scan"):
+        app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
+    # Real-time risk monitoring MUST NEVER be disabled by Inngest flags.
     app.state.paper_trial_task = asyncio.create_task(paper_trading.paper_trial_loop())
+    app.state.manual_paper_risk_task = asyncio.create_task(upstox_trading.manual_paper_risk_loop())
     from core.intraday.paper_telegram import paper_telegram_loop
     from core.cache import RedisWakeup
     app.state.redis_wakeup = RedisWakeup()
@@ -299,13 +305,15 @@ async def _start_background_workers():
         paper_telegram_loop(paper_trading.trial_desk.storage_file, wakeup=app.state.redis_wakeup)
     )
     app.state.paper_trial_backfill_task = asyncio.create_task(paper_trading.paper_trial_backfill_loop())
-    app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
+    if is_legacy_owner("ai_recommendations"):
+        app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
     from core.strategy_lab.inbox_watcher import inbox_watcher_loop
     app.state.strategy_lab_inbox_task = asyncio.create_task(inbox_watcher_loop())
     from core.telegram_bot import telegram_bot_loop
     app.state.telegram_bot_task = asyncio.create_task(telegram_bot_loop())
     from core.telegram_digest import telegram_digest_loop
-    app.state.telegram_digest_task = asyncio.create_task(telegram_digest_loop())
+    if is_legacy_owner("market_report"):
+        app.state.telegram_digest_task = asyncio.create_task(telegram_digest_loop())
     app.state.alerts_monitor_task = asyncio.create_task(alerts.alert_monitor_loop())
     if upstox_engine.client.is_authenticated:
         upstox_engine.start()
@@ -431,7 +439,13 @@ FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
-inngest.fast_api.serve(app, inngest_client, inngest_functions)
+from core.workflows.config import load_inngest_config
+from core.workflows.registry import build_registered_functions
+
+if load_inngest_config().enabled:
+    _active_inngest_fns = build_registered_functions()
+    if _active_inngest_fns:
+        inngest.fast_api.serve(app, inngest_client, _active_inngest_fns)
 
 
 # ===== WebSocket Live Price Streaming =====

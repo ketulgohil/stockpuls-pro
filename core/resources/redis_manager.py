@@ -80,15 +80,17 @@ class CircuitBreaker:
         base_delay: float = 1.0,
         max_delay: float = 60.0,
         log_interval_seconds: float = 60.0,
+        half_open_timeout_seconds: float = 10.0,
     ) -> None:
         self.name = name
         self.base_delay = max(0.1, float(base_delay))
         self.max_delay = max(self.base_delay, float(max_delay))
         self.log_interval_seconds = max(1.0, float(log_interval_seconds))
+        self.half_open_timeout_seconds = max(1.0, float(half_open_timeout_seconds))
         self._lock = threading.Lock()
         self._failures = 0
         self._open_until = 0.0
-        self._half_open_probe_in_flight = False
+        self._half_open_probe_started_at: float | None = None
         self._last_log_at = 0.0
         self._last_error_class: str | None = None
 
@@ -97,23 +99,34 @@ class CircuitBreaker:
             return time.monotonic() < self._open_until
 
     def allow_request(self) -> bool:
-        """Allow normal requests when closed, or exactly ONE probe when half-open."""
+        """Allow normal requests when closed, or exactly ONE probe when half-open.
+
+        If a previous probe was abandoned/cancelled without reporting success or
+        failure, automatically release it after `half_open_timeout_seconds` so
+        the breaker can never become permanently stuck.
+        """
         with self._lock:
             now = time.monotonic()
             if self._failures == 0:
                 return True
             if now < self._open_until:
                 return False
-            if self._half_open_probe_in_flight:
-                return False
-            self._half_open_probe_in_flight = True
+            if self._half_open_probe_started_at is not None:
+                if (now - self._half_open_probe_started_at) < self.half_open_timeout_seconds:
+                    return False
+            self._half_open_probe_started_at = now
             return True
+
+    def release_probe(self) -> None:
+        """Clear an in-flight half-open probe on cancellation without counting failure."""
+        with self._lock:
+            self._half_open_probe_started_at = None
 
     def record_success(self) -> None:
         with self._lock:
             self._failures = 0
             self._open_until = 0.0
-            self._half_open_probe_in_flight = False
+            self._half_open_probe_started_at = None
             self._last_error_class = None
 
     def record_failure(self, exc: BaseException | str) -> str:
@@ -123,7 +136,7 @@ class CircuitBreaker:
         delay = self.base_delay
         with self._lock:
             self._failures += 1
-            self._half_open_probe_in_flight = False
+            self._half_open_probe_started_at = None
             self._last_error_class = error_class
             exp_delay = min(self.max_delay, self.base_delay * (2 ** min(self._failures - 1, 6)))
             jitter = random.uniform(0.0, exp_delay * 0.25)
@@ -144,7 +157,7 @@ class CircuitBreaker:
         with self._lock:
             remaining = max(0.0, self._open_until - time.monotonic())
             state = "closed"
-            if self._half_open_probe_in_flight:
+            if self._half_open_probe_started_at is not None:
                 state = "half_open"
             elif remaining > 0:
                 state = "open"
@@ -212,6 +225,16 @@ def get_shared_sync_redis_client(url: str | None = None) -> Any:
         except Exception as exc:
             _SHARED_SYNC_BREAKER.record_failure(exc)
             return None
+
+
+def record_shared_sync_success() -> None:
+    """Confirm a live sync Redis operation succeeded and close any half-open probe."""
+    _SHARED_SYNC_BREAKER.record_success()
+
+
+def release_shared_sync_probe() -> None:
+    """Release an abandoned half-open probe without marking failure."""
+    _SHARED_SYNC_BREAKER.release_probe()
 
 
 def record_shared_sync_failure(exc: BaseException, failed_client: Any = None) -> str:

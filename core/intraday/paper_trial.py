@@ -387,9 +387,10 @@ class PaperTrialDesk(PaperTradingDesk):
                         int(getattr(self, "reset_generation", 0)),
                         int(getattr(self, "_revision", 0)),
                     )
-                    # Never let a slower refresh overwrite a newer committed revision.
+                    # Store detached read projection without mutating shared execution desk
+                    # or clearing _persisted_critical_fingerprint.
                     if (not self._authoritative_loaded) or incoming_key >= current_key:
-                        self._load_trial_payload(payload)
+                        self._read_projection_payload = payload
                         self._authoritative_loaded = True
                         self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
                         from core.paper_read_snapshot import write_verified_snapshot
@@ -405,9 +406,16 @@ class PaperTrialDesk(PaperTradingDesk):
                 self._next_portfolio_probe = now + 30
                 self._handle_persistence_failure(exc)
         suspended = self._execution_control.locally_blocked
+        projection = getattr(self, "_read_projection_payload", None)
         if self._authoritative_loaded:
+            if isinstance(projection, dict):
+                draft = self.draft(projection)
+                draft._load_trial_payload(projection)
+                review_data = draft.review()
+            else:
+                review_data = self.review()
             return {
-                **self.review(), "data_status": "fresh", "data_source": "postgres",
+                **review_data, "data_status": "fresh", "data_source": "postgres",
                 "last_successful_sync_at": self._last_successful_sync_at,
                 "snapshot_at": None, "execution_suspended": suspended,
                 "suspension_reason": "persistence_failure" if suspended else None,

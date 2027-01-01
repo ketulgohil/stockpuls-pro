@@ -151,6 +151,12 @@ return result
         except (OSError, ValueError, TypeError):
             pass
         self._visible_data = json.loads(json.dumps(self.data))
+        if isinstance(self.data.get("_resource_monthly"), dict):
+            try:
+                from core.resources.usage_tracker import get_resource_tracker
+                get_resource_tracker().restore_monthly_state(self.data["_resource_monthly"])
+            except Exception:
+                pass
 
     @contextmanager
     def _file_lock(self):
@@ -501,6 +507,11 @@ return result
             self.path.parent.mkdir(parents=True, exist_ok=True)
             checkpoint = dict(self.data)
             checkpoint["_checkpoint_version"] = 1
+            try:
+                from core.resources.usage_tracker import get_resource_tracker
+                checkpoint["_resource_monthly"] = get_resource_tracker().export_monthly_state()
+            except Exception:
+                pass
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
                                              prefix=f".{self.path.name}.", delete=False) as temp:
                 temp_path = temp.name

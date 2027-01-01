@@ -35,11 +35,10 @@ def test_usage_tracker_billing_period_rollover():
     tracker.record_inngest_execution(steps=1)
 
     assert tracker.maybe_rollover("2099-02") is True
-    snap = tracker.snapshot()
-    assert snap["billing_period"] == "2099-02"
-    assert snap["postgres"]["queries_executed"] == 0
-    assert snap["redis"]["commands_total"] == 0
-    assert snap["inngest"]["function_executions"] == 0
+    assert tracker._billing_period == "2099-02"
+    assert tracker._pg["queries_executed"] == 0
+    assert tracker._redis["commands_total"] == 0
+    assert tracker._inngest["function_executions"] == 0
     assert tracker.maybe_rollover("2099-02") is False
 
 

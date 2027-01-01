@@ -219,7 +219,57 @@ class ResourceUsageTracker:
             self._overhead["flush_count"] += 1
             self._overhead["last_flush_duration_ms"] = max(0.0, float(duration_ms or 0.0))
 
+    def export_monthly_state(self) -> dict[str, Any]:
+        """Export bounded month-to-date Redis/Inngest counters for durable checkpointing."""
+        self.maybe_rollover()
+        with self._lock:
+            return {
+                "billing_period": self._billing_period,
+                "redis_commands_total": self._redis["commands_total"],
+                "redis_lua_executions": self._redis["lua_executions"],
+                "redis_by_component": dict(self._redis["commands_by_component"]),
+                "inngest_function_executions": self._inngest["function_executions"],
+                "inngest_step_executions": self._inngest["step_executions"],
+                "inngest_failed_runs": self._inngest["failed_runs"],
+                "inngest_retries": self._inngest["retries"],
+            }
+
+    def restore_monthly_state(self, state: dict[str, Any] | None) -> bool:
+        """Restore month-to-date counters on startup only if billing period matches."""
+        if not isinstance(state, dict):
+            return False
+        current = self._current_billing_period()
+        if state.get("billing_period") != current:
+            return False
+        with self._lock:
+            self._billing_period = current
+            self._redis["commands_total"] = max(
+                self._redis["commands_total"], int(state.get("redis_commands_total", 0) or 0)
+            )
+            self._redis["lua_executions"] = max(
+                self._redis["lua_executions"], int(state.get("redis_lua_executions", 0) or 0)
+            )
+            for comp, val in (state.get("redis_by_component") or {}).items():
+                if comp in self._redis["commands_by_component"]:
+                    self._redis["commands_by_component"][comp] = max(
+                        self._redis["commands_by_component"][comp], int(val or 0)
+                    )
+            self._inngest["function_executions"] = max(
+                self._inngest["function_executions"], int(state.get("inngest_function_executions", 0) or 0)
+            )
+            self._inngest["step_executions"] = max(
+                self._inngest["step_executions"], int(state.get("inngest_step_executions", 0) or 0)
+            )
+            self._inngest["failed_runs"] = max(
+                self._inngest["failed_runs"], int(state.get("inngest_failed_runs", 0) or 0)
+            )
+            self._inngest["retries"] = max(
+                self._inngest["retries"], int(state.get("inngest_retries", 0) or 0)
+            )
+            return True
+
     def snapshot(self) -> dict[str, Any]:
+        self.maybe_rollover()
         with self._lock:
             pg = dict(self._pg)
             redis_snap = {

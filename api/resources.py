@@ -59,6 +59,28 @@ async def get_resource_status(request: Request):
         lag_monitor=lag_monitor,
     )
 
+    from core.workflows.config import load_inngest_config
+    from core.workflows.telemetry import get_workflow_telemetry
+
+    wf_cfg = load_inngest_config()
+    wf_telemetry = get_workflow_telemetry().snapshot()
+
+    paper_safety = {}
+    try:
+        from api import paper_trading
+        desk = paper_trading.trial_desk
+        control = getattr(desk, "_execution_control", None)
+        suspended = bool(control.locally_blocked) if control is not None else False
+        paper_safety = {
+            "execution_suspended": suspended,
+            "requires_reconciliation": suspended,
+            "last_successful_sync_at": getattr(desk, "_last_successful_sync_at", None),
+            "authoritative_loaded": bool(getattr(desk, "_authoritative_loaded", False)),
+            "status": getattr(desk, "status", "unknown"),
+        }
+    except Exception:
+        paper_safety = {"status": "unavailable"}
+
     return {
         "captured_at": metrics["captured_at"],
         "providers": providers,
@@ -72,7 +94,13 @@ async def get_resource_status(request: Request):
             **metrics["redis"],
             "shared_sync_circuit_breaker": _SHARED_SYNC_BREAKER.snapshot(),
         },
-        "inngest": metrics["inngest"],
+        "inngest": {
+            **metrics["inngest"],
+            "enabled": wf_cfg.enabled,
+            "monthly_budget": wf_cfg.monthly_budget,
+            "workflows": wf_telemetry,
+        },
+        "paper_safety": paper_safety,
         "runtime": runtime,
         "observability_overhead": metrics["observability_overhead"],
     }

@@ -63,3 +63,48 @@ def test_default_db_probe_caches_within_ttl(monkeypatch):
     assert worker_runtime.default_db_probe() == (True, "ok")
     assert worker_runtime.default_db_probe() == (True, "ok")
     assert calls == 1
+
+
+def test_default_db_probe_single_flight_concurrent(monkeypatch):
+    import threading
+    import time
+    from core import worker_runtime
+
+    calls = 0
+    lock = threading.Lock()
+
+    class SlowConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, _stmt):
+            nonlocal calls
+            time.sleep(0.05)
+            with lock:
+                calls += 1
+
+    class SlowEngine:
+        def connect(self):
+            return SlowConn()
+
+    monkeypatch.setenv("READY_DB_PROBE_TTL_SECONDS", "30")
+    monkeypatch.setattr(worker_runtime, "_DB_PROBE_CACHE", None)
+    import db.database
+    monkeypatch.setattr(db.database, "sync_engine", SlowEngine())
+
+    results = []
+
+    def hit():
+        results.append(worker_runtime.default_db_probe())
+
+    threads = [threading.Thread(target=hit) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(results) == 8
+    assert all(r == (True, "ok") for r in results)
+    assert calls == 1

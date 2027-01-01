@@ -484,11 +484,12 @@ def _ready_db_probe_ttl() -> float:
 
 
 _DB_PROBE_CACHE_LOCK = threading.Lock()
+_DB_PROBE_FLIGHT_LOCK = threading.Lock()
 _DB_PROBE_CACHE: Tuple[float, Tuple[bool, str]] | None = None
 
 
 def default_db_probe() -> Tuple[bool, str]:
-    """Run a lightweight cached read-only SELECT 1 against the configured database."""
+    """Run a single-flight, TTL-cached read-only SELECT 1 against the database."""
     global _DB_PROBE_CACHE
     ttl = _ready_db_probe_ttl()
     now = time.monotonic()
@@ -496,20 +497,27 @@ def default_db_probe() -> Tuple[bool, str]:
         with _DB_PROBE_CACHE_LOCK:
             if _DB_PROBE_CACHE is not None and (now - _DB_PROBE_CACHE[0]) < ttl:
                 return _DB_PROBE_CACHE[1]
-    try:
-        from sqlalchemy import text
-        from db.database import sync_engine
+    # Single-flight: concurrent callers wait for the one in-progress probe.
+    with _DB_PROBE_FLIGHT_LOCK:
+        now = time.monotonic()
+        if ttl > 0:
+            with _DB_PROBE_CACHE_LOCK:
+                if _DB_PROBE_CACHE is not None and (now - _DB_PROBE_CACHE[0]) < ttl:
+                    return _DB_PROBE_CACHE[1]
+        try:
+            from sqlalchemy import text
+            from db.database import sync_engine
 
-        with sync_engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        result = (True, "ok")
-    except Exception as exc:
-        # Never expose raw exception text (may contain DSNs/hostnames) on /ready.
-        result = (False, type(exc).__name__)
-    if ttl > 0:
-        with _DB_PROBE_CACHE_LOCK:
-            _DB_PROBE_CACHE = (time.monotonic(), result)
-    return result
+            with sync_engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            result = (True, "ok")
+        except Exception as exc:
+            # Never expose raw exception text (may contain DSNs/hostnames) on /ready.
+            result = (False, type(exc).__name__)
+        if ttl > 0:
+            with _DB_PROBE_CACHE_LOCK:
+                _DB_PROBE_CACHE = (time.monotonic(), result)
+        return result
 
 
 def evaluate_readiness(

@@ -27,6 +27,9 @@ def test_resources_status_returns_safe_payload():
         assert "postgres" in body
         assert "redis" in body
         assert "shared_sync_circuit_breaker" in body["redis"]
+        assert "inngest" in body
+        assert "workflows" in body["inngest"]
+        assert "paper_safety" in body
         assert "runtime" in body
         assert "observability_overhead" in body
         # Never expose DSNs or credentials.

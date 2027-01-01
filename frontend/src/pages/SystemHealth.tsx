@@ -69,6 +69,21 @@ interface ResourceStatusResponse {
     failed_runs: number;
     retries: number;
     queue_depth: number;
+    enabled?: boolean;
+    monthly_budget?: number;
+    workflows?: {
+      succeeded: number;
+      deferred: number;
+      last_success_at: number | null;
+      last_duration_ms: number;
+    };
+  };
+  paper_safety?: {
+    execution_suspended?: boolean;
+    requires_reconciliation?: boolean;
+    last_successful_sync_at?: string | null;
+    authoritative_loaded?: boolean;
+    status?: string;
   };
   runtime: {
     deployment_version: string;
@@ -324,6 +339,57 @@ export default function SystemHealth() {
               <span>
                 {data.runtime.memory_rss_bytes != null
                   ? formatAmount(data.runtime.memory_rss_bytes, 'bytes')
+                  : 'N/A'}
+              </span>
+            </div>
+          </CardBody>
+        </Card>
+      </section>
+
+      <section aria-label="Workflows and Safety" className="grid gap-4 md:grid-cols-2">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2 font-medium">
+            <span>Inngest Workflows</span>
+            <Badge variant={data.inngest.enabled ? 'info' : 'default'} size="sm">
+              {data.inngest.enabled ? 'ENABLED' : 'DISABLED'}
+            </Badge>
+          </CardHeader>
+          <CardBody className="space-y-1.5 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Executions / Steps</span>
+              <span>
+                {data.inngest.function_executions} / {data.inngest.step_executions}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Deferred / Failed / Retried</span>
+              <span>
+                {data.inngest.workflows?.deferred ?? 0} / {data.inngest.failed_runs} / {data.inngest.retries}
+              </span>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2 font-medium">
+            <span>Paper Execution Safety</span>
+            <Badge
+              variant={data.paper_safety?.execution_suspended ? 'destructive' : 'success'}
+              size="sm"
+            >
+              {data.paper_safety?.execution_suspended ? 'SUSPENDED' : 'ACTIVE'}
+            </Badge>
+          </CardHeader>
+          <CardBody className="space-y-1.5 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Reconciliation Required</span>
+              <span>{data.paper_safety?.requires_reconciliation ? 'Yes' : 'No'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Last Auth Sync</span>
+              <span>
+                {data.paper_safety?.last_successful_sync_at
+                  ? new Date(data.paper_safety.last_successful_sync_at).toLocaleTimeString()
                   : 'N/A'}
               </span>
             </div>

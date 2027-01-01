@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, Query, Path, WebSocket, WebSocketD
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 from core.execution_policy import calculate_fill_price
 from core.upstox.client import UpstoxClient
@@ -185,7 +185,36 @@ def get_signals_scanner_results():
     description="Calculates live MTM for all open paper positions."
 )
 async def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
-    summary = await marked_manual_portfolio()
+    try:
+        summary = await marked_manual_portfolio()
+    except PersistenceError:
+        from core.paper_read_snapshot import read_verified_snapshot
+
+        snapshot = read_verified_snapshot("manual_desk", paper_desk.storage_file)
+        if snapshot is None:
+            raise HTTPException(503, {
+                "data_status": "unavailable", "data_source": "none",
+                "execution_suspended": True, "requires_reconciliation": True,
+                "message": "Portfolio data unavailable",
+            }) from None
+        summary = paper_desk.draft(snapshot["payload"]).get_summary()
+        summary.update({
+            "data_status": "stale", "data_source": "local_snapshot",
+            "snapshot_at": snapshot["snapshot_at"],
+            "last_successful_sync_at": snapshot["snapshot_at"],
+            "execution_suspended": True,
+            "suspension_reason": "database_unavailable",
+            "requires_reconciliation": True,
+        })
+    else:
+        suspended = paper_repo._execution_control("manual_desk").locally_blocked
+        summary.update({
+            "data_status": "fresh", "data_source": "postgres",
+            "snapshot_at": None, "last_successful_sync_at": datetime.now(timezone.utc).isoformat(),
+            "execution_suspended": suspended,
+            "suspension_reason": "persistence_failure" if suspended else None,
+            "requires_reconciliation": suspended,
+        })
     summary["virtual_cash"] = summary.get("cash", 0.0)
     return summary
 

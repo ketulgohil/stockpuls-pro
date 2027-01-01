@@ -44,7 +44,7 @@ from api import (
     correlation, breadth, fundamentals, analysis, alerts, export, ai, gemini, advanced, more, features,
     mutual_funds, block_deals, quarterly_results, screener_strategies, downstox, sentinel, upstox_trading,
     exit, budget, risk, scanner, entry, timemachine, analyst, alerts, broker, institutional, news, dashboard, auth,
-    portfolio_recommendations, paper_trading, gold, experiment, strategy_lab, strategy_lab_analysis, creator_monitoring, strategy_lab_indicators, strategy_lab_strategies, strategy_lab_paper, strategy_lab_reports, chart_workspace, nse_mcp, users
+    portfolio_recommendations, paper_trading, gold, experiment, strategy_lab, strategy_lab_analysis, creator_monitoring, strategy_lab_indicators, strategy_lab_strategies, strategy_lab_paper, strategy_lab_reports, chart_workspace, nse_mcp, users, resources
 )
 from core.auth import verify_api_key
 import inngest.fast_api
@@ -425,6 +425,7 @@ app.include_router(experiment.router)
 app.include_router(chart_workspace.router)
 app.include_router(nse_mcp.router)
 app.include_router(users.router)
+app.include_router(resources.router)
 
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 if (FRONTEND_DIST / "assets").is_dir():

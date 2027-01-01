@@ -226,6 +226,12 @@ def _initial_cash():
     return paper_desk.cash, paper_desk.initial_capital
 
 
+def _project_manual_account(account: Dict[str, Any]) -> None:
+    """Post-commit callback: project desk state AND update dedicated risk projection."""
+    paper_desk.project_account(account)
+    update_manual_risk_projection(account)
+
+
 async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, price, change):
     available_cash, initial_capital = _initial_cash()
     fee = price * quantity * paper_desk._execution_config()["fee_bps"] / 10_000
@@ -241,7 +247,7 @@ async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, pr
         order_id=order_id, symbol=symbol, side=side, quantity=quantity, price=price,
         available_cash=available_cash, initial_capital=initial_capital, fees=fee,
         fingerprint=fingerprint, position_change=position_change,
-        project_account=paper_desk.project_account, require_positions=paper_desk.authoritative,
+        project_account=_project_manual_account, require_positions=paper_desk.authoritative,
     )
     if not created:
         return await paper_repo.lookup_trade(order_id, fingerprint), True
@@ -251,7 +257,7 @@ async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, pr
         # An offline desk can be paired with a cash-only repository adapter.
         draft = paper_desk.draft({})
         position = change(draft, fee)
-        paper_desk.project_account({**draft._account_payload(), "cash": cash})
+        _project_manual_account({**draft._account_payload(), "cash": cash})
     return position, False
 
 
@@ -534,7 +540,7 @@ async def reset_paper_portfolio(
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    paper_desk.project_account(account)
+    _project_manual_account(account)
     summary = paper_desk.get_summary()
     summary["virtual_cash"] = summary.get("cash", 0.0)
     summary["archive_file"] = archive_file
@@ -547,7 +553,7 @@ async def reset_paper_portfolio(
 async def reconcile_paper_portfolio(_operator=Depends(require_operator)):
     account = await paper_repo.reconcile_manual_account()
     if account:
-        paper_desk.project_account(account)
+        _project_manual_account(account)
     return {"status": "success", "account": "manual_desk"}
 
 @router.post(

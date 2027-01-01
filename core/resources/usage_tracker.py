@@ -14,6 +14,7 @@ import os
 import threading
 import time
 from typing import Any
+from uuid import uuid4
 
 _KNOWN_REDIS_COMPONENTS = frozenset({
     "cache_async",
@@ -59,10 +60,11 @@ class ResourceUsageTracker:
         self._process_id = str(
             process_id
             or os.getenv("STOCKPULSE_PROCESS_ID")
-            or f"pid-{os.getpid()}"
+            or f"proc-{os.getpid()}-{uuid4().hex[:8]}"
         ).strip()[:64]
         self._started_at = time.time()
         self._billing_period = self._current_billing_period()
+        self._peer_monthly: dict[str, dict[str, Any]] = {}
         self.reset()
 
     def _current_billing_period(self) -> str:
@@ -91,6 +93,7 @@ class ResourceUsageTracker:
         self._inngest["step_executions"] = 0
         self._inngest["failed_runs"] = 0
         self._inngest["retries"] = 0
+        self._peer_monthly = {}
         return True
 
     def maybe_rollover(self, billing_period: str | None = None) -> bool:
@@ -253,65 +256,100 @@ class ResourceUsageTracker:
             }
 
     def restore_monthly_state(self, state: dict[str, Any] | None) -> bool:
-        """Restore this process's own monotonic counters only if billing period matches.
+        """Restore this process's own monotonic counters AND peer checkpoints separately.
 
-        Never absorbs another process's counters into `self._process_id`, preventing
-        double-counting when `merge_monthly_states()` sums across distinct processes.
+        - Own counters restore from `by_process[self._process_id]` (if present).
+        - Other processes' counters (and legacy checkpoints under `__legacy__`)
+          are stored in `self._peer_monthly` so `snapshot()` reflects combined
+          usage across workers/restarts without ever double-counting on export.
         """
         if not isinstance(state, dict):
             return False
         current = self._current_billing_period()
         if state.get("billing_period") != current:
             return False
-        by_proc = state.get("by_process")
-        if isinstance(by_proc, dict):
-            own_state = by_proc.get(self._process_id)
-            if not isinstance(own_state, dict):
-                return False
-            target = own_state
-        else:
-            target = state
+        normalized_by_proc = _normalize_by_process(state)
         with self._lock:
             self._billing_period = current
-            self._redis["commands_total"] = max(
-                self._redis["commands_total"], int(target.get("redis_commands_total", 0) or 0)
-            )
-            self._redis["lua_executions"] = max(
-                self._redis["lua_executions"], int(target.get("redis_lua_executions", 0) or 0)
-            )
-            for comp, val in (target.get("redis_by_component") or {}).items():
-                if comp in self._redis["commands_by_component"]:
-                    self._redis["commands_by_component"][comp] = max(
-                        self._redis["commands_by_component"][comp], int(val or 0)
+            for pid_id, entry in normalized_by_proc.items():
+                if pid_id == self._process_id:
+                    self._redis["commands_total"] = max(
+                        self._redis["commands_total"], int(entry.get("redis_commands_total", 0) or 0)
                     )
-            self._inngest["function_executions"] = max(
-                self._inngest["function_executions"], int(target.get("inngest_function_executions", 0) or 0)
-            )
-            self._inngest["step_executions"] = max(
-                self._inngest["step_executions"], int(target.get("inngest_step_executions", 0) or 0)
-            )
-            self._inngest["failed_runs"] = max(
-                self._inngest["failed_runs"], int(target.get("inngest_failed_runs", 0) or 0)
-            )
-            self._inngest["retries"] = max(
-                self._inngest["retries"], int(target.get("inngest_retries", 0) or 0)
-            )
+                    self._redis["lua_executions"] = max(
+                        self._redis["lua_executions"], int(entry.get("redis_lua_executions", 0) or 0)
+                    )
+                    for comp, val in (entry.get("redis_by_component") or {}).items():
+                        if comp in self._redis["commands_by_component"]:
+                            self._redis["commands_by_component"][comp] = max(
+                                self._redis["commands_by_component"][comp], int(val or 0)
+                            )
+                    self._inngest["function_executions"] = max(
+                        self._inngest["function_executions"], int(entry.get("inngest_function_executions", 0) or 0)
+                    )
+                    self._inngest["step_executions"] = max(
+                        self._inngest["step_executions"], int(entry.get("inngest_step_executions", 0) or 0)
+                    )
+                    self._inngest["failed_runs"] = max(
+                        self._inngest["failed_runs"], int(entry.get("inngest_failed_runs", 0) or 0)
+                    )
+                    self._inngest["retries"] = max(
+                        self._inngest["retries"], int(entry.get("inngest_retries", 0) or 0)
+                    )
+                else:
+                    existing = self._peer_monthly.get(pid_id)
+                    if existing is None:
+                        self._peer_monthly[pid_id] = dict(entry)
+                    else:
+                        for k in _SCALAR_MONTHLY_KEYS:
+                            existing[k] = max(int(existing.get(k, 0) or 0), int(entry.get(k, 0) or 0))
+                        merged_comp = dict(existing.get("redis_by_component") or {})
+                        for c, v in (entry.get("redis_by_component") or {}).items():
+                            merged_comp[c] = max(int(merged_comp.get(c, 0) or 0), int(v or 0))
+                        existing["redis_by_component"] = merged_comp
             return True
 
     def snapshot(self) -> dict[str, Any]:
         self.maybe_rollover()
         with self._lock:
             pg = dict(self._pg)
+            local_redis_total = self._redis["commands_total"]
+            local_lua_total = self._redis["lua_executions"]
+            peer_redis_total = sum(int(p.get("redis_commands_total", 0) or 0) for p in self._peer_monthly.values())
+            peer_lua_total = sum(int(p.get("redis_lua_executions", 0) or 0) for p in self._peer_monthly.values())
+            comp_combined = dict(self._redis["commands_by_component"])
+            for p in self._peer_monthly.values():
+                for c, v in (p.get("redis_by_component") or {}).items():
+                    if c in comp_combined:
+                        comp_combined[c] += int(v or 0)
             redis_snap = {
                 **{k: v for k, v in self._redis.items() if not isinstance(v, dict)},
-                "commands_by_component": dict(self._redis["commands_by_component"]),
+                "commands_total": local_redis_total + peer_redis_total,
+                "local_commands_total": local_redis_total,
+                "lua_executions": local_lua_total + peer_lua_total,
+                "commands_by_component": comp_combined,
                 "commands_by_type": dict(self._redis["commands_by_type"]),
             }
-            inngest_snap = dict(self._inngest)
+            inngest_snap = {
+                **self._inngest,
+                "function_executions": self._inngest["function_executions"] + sum(
+                    int(p.get("inngest_function_executions", 0) or 0) for p in self._peer_monthly.values()
+                ),
+                "step_executions": self._inngest["step_executions"] + sum(
+                    int(p.get("inngest_step_executions", 0) or 0) for p in self._peer_monthly.values()
+                ),
+                "failed_runs": self._inngest["failed_runs"] + sum(
+                    int(p.get("inngest_failed_runs", 0) or 0) for p in self._peer_monthly.values()
+                ),
+                "retries": self._inngest["retries"] + sum(
+                    int(p.get("inngest_retries", 0) or 0) for p in self._peer_monthly.values()
+                ),
+            }
             overhead_snap = dict(self._overhead)
+            billing_period = self._billing_period
         uptime_seconds = max(0.0, time.time() - self._started_at)
         return {
-            "billing_period": self._billing_period,
+            "billing_period": billing_period,
             "uptime_seconds": round(uptime_seconds, 2),
             "postgres": {
                 **pg,
@@ -349,11 +387,39 @@ _SCALAR_MONTHLY_KEYS = (
 )
 
 
+def _normalize_by_process(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Extract per-process checkpoints, migrating legacy scalar checkpoints under `__legacy__`."""
+    raw = state.get("by_process")
+    if isinstance(raw, dict) and raw:
+        return {
+            str(pid_id): {
+                **{k: int(entry.get(k, 0) or 0) for k in _SCALAR_MONTHLY_KEYS},
+                "redis_by_component": {
+                    c: int(v or 0) for c, v in (entry.get("redis_by_component") or {}).items()
+                },
+            }
+            for pid_id, entry in raw.items()
+            if isinstance(entry, dict)
+        }
+    # Legacy checkpoint without `by_process`: migrate scalar totals once under stable key.
+    has_any = any(int(state.get(k, 0) or 0) > 0 for k in _SCALAR_MONTHLY_KEYS)
+    if not has_any:
+        return {}
+    return {
+        "__legacy__": {
+            **{k: int(state.get(k, 0) or 0) for k in _SCALAR_MONTHLY_KEYS},
+            "redis_by_component": {
+                c: int(v or 0) for c, v in (state.get("redis_by_component") or {}).items()
+            },
+        }
+    }
+
+
 def merge_monthly_states(local_state: dict[str, Any], shared_state: dict[str, Any] | None) -> dict[str, Any]:
     """Combine independent per-process monotonic checkpoints by summing across processes.
 
-    For the same process_id, takes max (idempotent replay); across distinct
-    process_ids, sums so two workers contributing 10 and 40 produce 50.
+    For the same process_id (including `__legacy__`), takes max (idempotent replay);
+    across distinct process_ids, sums so two workers contributing 10 and 40 produce 50.
     """
     if not isinstance(shared_state, dict):
         return dict(local_state)
@@ -365,19 +431,13 @@ def merge_monthly_states(local_state: dict[str, Any], shared_state: dict[str, An
         return dict(local_state)
 
     merged_procs: dict[str, dict[str, Any]] = {}
-    for source in (shared_state.get("by_process") or {}, local_state.get("by_process") or {}):
-        if not isinstance(source, dict):
-            continue
+    for source in (_normalize_by_process(shared_state), _normalize_by_process(local_state)):
         for pid_id, entry in source.items():
-            if not isinstance(entry, dict):
-                continue
             existing = merged_procs.get(pid_id)
             if existing is None:
                 merged_procs[pid_id] = {
                     **{k: int(entry.get(k, 0) or 0) for k in _SCALAR_MONTHLY_KEYS},
-                    "redis_by_component": {
-                        c: int(v or 0) for c, v in (entry.get("redis_by_component") or {}).items()
-                    },
+                    "redis_by_component": dict(entry.get("redis_by_component") or {}),
                 }
             else:
                 for k in _SCALAR_MONTHLY_KEYS:

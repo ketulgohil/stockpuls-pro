@@ -515,9 +515,13 @@ return result
             checkpoint["_checkpoint_version"] = 1
             try:
                 from core.resources.usage_tracker import get_resource_tracker, merge_monthly_states
-                local_rm = get_resource_tracker().export_monthly_state()
+                rt = get_resource_tracker()
+                local_rm = rt.export_monthly_state()
                 shared_rm = self.data.get("_resource_monthly")
-                checkpoint["_resource_monthly"] = merge_monthly_states(local_rm, shared_rm)
+                merged_rm = merge_monthly_states(local_rm, shared_rm)
+                checkpoint["_resource_monthly"] = merged_rm
+                # Immediately update this worker's peer view so live quota checks see combined totals.
+                rt.restore_monthly_state(merged_rm)
             except Exception:
                 pass
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,

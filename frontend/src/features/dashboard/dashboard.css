@@ -176,3 +176,18 @@
   background: var(--color-primary);
   color: var(--color-primary-foreground);
 }
+
+.dash-subvalue {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+}
+
+.dash-mobile-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}

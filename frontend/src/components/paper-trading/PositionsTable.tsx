@@ -3,7 +3,7 @@ import { TradeModeBadge } from '@/features/trading/tradeLabels';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { LivePrice } from '@/components/ui/LivePrice';
-import { paperAutoTrialOptions, TRIAL_KEY } from '@/features/trading/paperAutoTrial';
+import { paperAutoTrialOptions, sellAutoTrialPosition, TRIAL_KEY } from '@/features/trading/paperAutoTrial';
 import { api, ApiError } from '@/api/client';
 
 import { useState } from 'react';
@@ -159,23 +159,54 @@ export function PositionsTable() {
       }, 0) / positions.length
     : 0;
 
+  const sellAutoMutation = useMutation({
+    mutationFn: ({ symbol, quantity, price }: { symbol: string; quantity: number; price: number }) =>
+      sellAutoTrialPosition({ symbol, quantity, price, tag: 'Manual positions exit' }),
+    onSuccess: (result, variables) => {
+      if (result.account) {
+        queryClient.setQueryData(TRIAL_KEY, result.account);
+      }
+      void queryClient.invalidateQueries({ queryKey: TRIAL_KEY });
+      setCloseFeedback({
+        error: false,
+        message: `Sold ${variables.quantity} ${formatStockSymbol(variables.symbol)} paper position at ${formatQuotePrice(variables.price)}.`,
+      });
+    },
+    onError: (err: unknown) => {
+      const detail = err instanceof ApiError && err.details && typeof err.details === 'object' && 'detail' in err.details && typeof err.details.detail === 'string'
+        ? err.details.detail
+        : 'Could not sell auto paper position. Please retry.';
+      setCloseFeedback({ error: true, message: detail });
+    },
+  });
+
   const handleClose = (position: CombinedPosition) => {
-    if (position.source !== 'manual') return;
     setCloseFeedback(undefined);
     setPendingClose(position);
   };
 
   const confirmClose = () => {
-    if (pendingClose) {
-      const mark = quotes.isError ? undefined : quotes.data?.[pendingClose.symbol.toUpperCase()]?.price;
-      setPendingClose(null);
-      if (!mark || !Number.isFinite(mark)) {
-        setCloseFeedback({ error: true, message: 'A current quote is unavailable. Retry before closing the paper position.' });
+    if (!pendingClose) return;
+    const target = pendingClose;
+    setPendingClose(null);
+    if (target.source === 'auto') {
+      const mark = quotes.isError
+        ? target.currentPrice
+        : quotes.data?.[target.symbol.toUpperCase()]?.price ?? target.currentPrice;
+      if (!mark || !Number.isFinite(mark) || mark <= 0) {
+        setCloseFeedback({ error: true, message: 'A current quote is unavailable. Retry before selling the paper position.' });
         return;
       }
-      closePosition(pendingClose.symbol, mark);
-      setCloseFeedback({ error: false, message: `${formatStockSymbol(pendingClose.symbol)} paper position closed at ${formatQuotePrice(mark)}.` });
+      sellAutoMutation.mutate({ symbol: target.symbol, quantity: target.quantity, price: mark });
+      return;
     }
+    const mark = quotes.isError ? undefined : quotes.data?.[target.symbol.toUpperCase()]?.price;
+    if (!mark || !Number.isFinite(mark)) {
+      setCloseFeedback({ error: true, message: 'A current quote is unavailable. Retry before closing the paper position.' });
+      return;
+    }
+    closePosition(target.symbol, mark);
+    setCloseFeedback({ error: false, message: `${formatStockSymbol(target.symbol)} paper position closed at ${formatQuotePrice(mark)}.` });
   };
 
   const autoNeedsKey = autoTrial.error instanceof ApiError && autoTrial.error.status === 401;
@@ -306,6 +337,17 @@ export function PositionsTable() {
                                   <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                                 </Link>
                               </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-destructive hover:bg-destructive/10"
+                                disabled={sellAutoMutation.isPending || !Number.isFinite(pos.currentPrice) || pos.currentPrice <= 0}
+                                onClick={() => handleClose(pos)}
+                                aria-label={`Sell ${formatStockSymbol(pos.symbol)} paper position`}
+                                title="Sell position"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
                             </>
                           ) : (
                             <Button
@@ -404,6 +446,17 @@ export function PositionsTable() {
                           <Link to="/paper-trading/auto-trade" aria-label={`Manage ${formatStockSymbol(pos.symbol)} in Auto Trade`}>
                             <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                           </Link>
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs text-destructive"
+                          disabled={sellAutoMutation.isPending || !Number.isFinite(pos.currentPrice) || pos.currentPrice <= 0}
+                          onClick={() => handleClose(pos)}
+                          aria-label={`Sell ${formatStockSymbol(pos.symbol)} paper position`}
+                        >
+                          <X className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+                          Sell
                         </Button>
                       </>
                     ) : (

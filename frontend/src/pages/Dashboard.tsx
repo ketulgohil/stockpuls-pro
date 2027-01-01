@@ -9,12 +9,19 @@ import { useLivePortfolio } from '@/api/livePortfolio';
 import { sentinelQueries } from '@/api/sentinel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { SentinelTime } from '@/features/feeds/SentinelTime';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { summarizeWealth } from '@/features/research/wealth';
-import { formatTrialTime, PAPER_TRIAL_STATUS, paperAutoTrialOptions } from '@/features/trading/paperAutoTrial';
+import {
+  formatTrialTime,
+  PAPER_TRIAL_STATUS,
+  paperAutoTrialOptions,
+  sellAutoTrialPosition,
+  TRIAL_KEY,
+} from '@/features/trading/paperAutoTrial';
 import { formatStockSymbol } from '@/lib/stockSymbol';
 import { usePositionsStore } from '@/stores/paper-trading/usePositionsStore';
 import { useTradesStore } from '@/stores/paper-trading/useTradesStore';
@@ -31,6 +38,7 @@ function SectionLink({ to, children }: { to: string; children: React.ReactNode }
 }
 
 function PaperAutoSection() {
+  const queryClient = useQueryClient();
   const trial = useQuery({
     ...paperAutoTrialOptions,
     refetchInterval: query => isUnauthorized(query.state.error) ? false : 15000,
@@ -44,6 +52,46 @@ function PaperAutoSection() {
     const unrealizedPnl = Number.isFinite(mark) ? (mark - position.entry_price) * position.quantity : position.unrealized_pnl;
     return { ...position, mark, unrealizedPnl };
   });
+  const [pendingSell, setPendingSell] = useState<(typeof livePositions)[number] | null>(null);
+  const [sellFeedback, setSellFeedback] = useState<{ error: boolean; message: string } | null>(null);
+
+  const sellMutation = useMutation({
+    mutationFn: (position: (typeof livePositions)[number]) => sellAutoTrialPosition({
+      symbol: position.symbol,
+      quantity: position.quantity,
+      price: position.mark,
+      tag: 'Manual dashboard exit',
+    }),
+    onSuccess: (result, position) => {
+      if (result.account) {
+        queryClient.setQueryData(TRIAL_KEY, result.account);
+      }
+      void queryClient.invalidateQueries({ queryKey: TRIAL_KEY });
+      setSellFeedback({
+        error: false,
+        message: `Sold ${position.quantity} ${formatStockSymbol(position.symbol)} at ${formatQuotePrice(position.mark)}.`,
+      });
+    },
+    onError: (error) => {
+      const detail = error instanceof ApiError && error.details && typeof error.details === 'object' && 'detail' in error.details && typeof error.details.detail === 'string'
+        ? error.details.detail
+        : 'Could not sell paper position. Please retry.';
+      setSellFeedback({ error: true, message: detail });
+    },
+  });
+
+  const confirmSell = () => {
+    if (!pendingSell) return;
+    const target = pendingSell;
+    setPendingSell(null);
+    if (!Number.isFinite(target.mark) || target.mark <= 0) {
+      setSellFeedback({ error: true, message: `Live price unavailable for ${formatStockSymbol(target.symbol)}. Retry before selling.` });
+      return;
+    }
+    setSellFeedback(null);
+    sellMutation.mutate(target);
+  };
+
   const openPnl = livePositions.length > 0
     ? livePositions.reduce((sum, position) => sum + (Number.isFinite(position.unrealizedPnl) ? position.unrealizedPnl : 0), 0)
     : data?.unrealized_pnl;
@@ -74,6 +122,9 @@ function PaperAutoSection() {
       : trial.isError && <p className="dash-message text-warning" role="status">
         {data ? 'Refresh failed. Showing the last loaded paper account.' : 'Paper account unavailable.'}
       </p>}
+    {sellFeedback && <p className={cn('dash-message', sellFeedback.error ? 'text-destructive' : 'text-bullish')} role={sellFeedback.error ? 'alert' : 'status'}>
+      {sellFeedback.message}
+    </p>}
     {data && <>
       <dl className="dash-paper-metrics">
         <div><dt>Paper equity</dt><dd><LivePrice value={equity} /></dd><span>{formatQuotePrice(data.cash)} available cash</span></div>
@@ -87,11 +138,23 @@ function PaperAutoSection() {
           {positions.length ? <>
             <div className="dash-table-region dash-positions-desktop" tabIndex={0} role="region" aria-label="Open paper positions">
               <table className="dash-table">
-                <thead><tr>{['Symbol', 'Qty', 'Entry', 'Last mark', 'Gross P&L'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+                <thead><tr>{['Symbol', 'Qty', 'Entry', 'Last mark', 'Gross P&L', 'Action'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
                 <tbody>{livePositions.map(position => <tr key={position.id}>
                   <th scope="row"><Link to={`/chart?symbol=${encodeURIComponent(position.symbol)}`}>{formatStockSymbol(position.symbol)}</Link></th>
                   <td>{position.quantity}</td><td>{formatQuotePrice(position.entry_price)}</td>
                   <td><LivePrice value={position.mark} /></td><td className={pnlColor(position.unrealizedPnl)}><LivePrice value={position.unrealizedPnl} format={v => pnl(v ?? 0)} /></td>
+                  <td>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      disabled={sellMutation.isPending || !Number.isFinite(position.mark) || position.mark <= 0}
+                      onClick={() => { setSellFeedback(null); setPendingSell(position); }}
+                      aria-label={`Sell ${formatStockSymbol(position.symbol)} paper position`}
+                    >
+                      Sell
+                    </Button>
+                  </td>
                 </tr>)}</tbody>
               </table>
             </div>
@@ -101,11 +164,23 @@ function PaperAutoSection() {
                   <Link to={`/chart?symbol=${encodeURIComponent(position.symbol)}`}>{formatStockSymbol(position.symbol)}</Link>
                   <p>{position.quantity} qty · {formatQuotePrice(position.entry_price)} → <LivePrice value={position.mark} /></p>
                 </div>
-                <div className="dash-event-value">
-                  <strong className={pnlColor(position.unrealizedPnl)}>
-                    <LivePrice value={position.unrealizedPnl} format={v => pnl(v ?? 0)} />
-                  </strong>
-                  <span>Gross P&amp;L</span>
+                <div className="dash-mobile-actions">
+                  <div className="dash-event-value">
+                    <strong className={pnlColor(position.unrealizedPnl)}>
+                      <LivePrice value={position.unrealizedPnl} format={v => pnl(v ?? 0)} />
+                    </strong>
+                    <span>Gross P&amp;L</span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={sellMutation.isPending || !Number.isFinite(position.mark) || position.mark <= 0}
+                    onClick={() => { setSellFeedback(null); setPendingSell(position); }}
+                    aria-label={`Sell ${formatStockSymbol(position.symbol)} paper position`}
+                  >
+                    Sell
+                  </Button>
                 </div>
               </li>)}
             </ul>
@@ -113,6 +188,19 @@ function PaperAutoSection() {
         </section>
       </div>
     </>}
+    <ConfirmDialog
+      open={pendingSell !== null}
+      title={pendingSell ? `Sell ${formatStockSymbol(pendingSell.symbol)} paper position?` : 'Sell paper position?'}
+      description={
+        pendingSell
+          ? `This will manually close ${pendingSell.quantity} shares at ${formatQuotePrice(pendingSell.mark)} (est. gross P&L ${pnl(pendingSell.unrealizedPnl)}).`
+          : undefined
+      }
+      confirmLabel="Sell paper position"
+      destructive
+      onConfirm={confirmSell}
+      onCancel={() => setPendingSell(null)}
+    />
   </section>;
 }
 
@@ -156,21 +244,107 @@ function InvestmentSnapshot() {
   const needsKey = isUnauthorized(portfolio.error);
   const holdings = needsKey ? undefined : portfolio.data?.holdings;
   const summary = holdings ? summarizeWealth(holdings) : null;
+  const totalDayPnl = useMemo(() => {
+    if (!holdings?.length) return null;
+    if (portfolio.data?.summary?.totalDayPnl != null && Number.isFinite(portfolio.data.summary.totalDayPnl)) {
+      return portfolio.data.summary.totalDayPnl;
+    }
+    let sum = 0;
+    let hasAny = false;
+    for (const h of holdings) {
+      if (h.dayChange != null && Number.isFinite(h.dayChange)) {
+        sum += h.dayChange;
+        hasAny = true;
+      }
+    }
+    return hasAny ? sum : null;
+  }, [holdings, portfolio.data?.summary?.totalDayPnl]);
+  const dayPnlPct = summary && totalDayPnl != null && summary.value - totalDayPnl > 0
+    ? (totalDayPnl / (summary.value - totalDayPnl)) * 100
+    : null;
+
   return <section className="dash-panel" aria-labelledby="dash-portfolio-title">
     <header className="dash-panel-header">
       <div className="dash-heading"><span className="dash-icon"><Wallet size={17} aria-hidden="true" /></span>
-        <div><h2 id="dash-portfolio-title">Investment portfolio</h2><p>Saved holdings</p></div>
+        <div><h2 id="dash-portfolio-title">Investment portfolio</h2><p>Saved holdings · live changes</p></div>
       </div>
       <SectionLink to="/portfolio">{needsKey ? 'Connect portfolio' : 'Portfolio'}</SectionLink>
     </header>
     {portfolio.isPending && <p className="dash-message" role="status">Loading holdings…</p>}
     {portfolio.isError && <p className="dash-message" role="status">{needsKey ? 'Connect your portfolio to see its balances.'
       : holdings ? 'Refresh failed. Showing the last loaded holdings.' : 'Portfolio data unavailable.'}</p>}
-    {holdings && summary && (holdings.length ? <dl className="dash-small-metrics">
-      <div><dt>Priced holdings value</dt><dd>{summary.pricedCount ? formatQuotePrice(summary.value) : '—'}</dd></div>
-      <div><dt>Unrealized P&amp;L</dt><dd className={pnlColor(summary.pricedCount ? summary.pnl : null)}>{summary.pricedCount ? pnl(summary.pnl) : '—'}</dd></div>
-      <div><dt>Quote coverage</dt><dd>{summary.pricedCount} / {holdings.length}</dd></div>
-    </dl> : <p className="dash-message">No holdings saved yet.</p>)}
+    {holdings && summary && (holdings.length ? <>
+      <dl className="dash-paper-metrics">
+        <div>
+          <dt>Holdings value</dt>
+          <dd>{summary.pricedCount ? <LivePrice value={summary.value} /> : '—'}</dd>
+          <span>{formatQuotePrice(summary.invested)} invested</span>
+        </div>
+        <div>
+          <dt>Day change</dt>
+          <dd className={pnlColor(totalDayPnl)}>
+            {totalDayPnl != null ? <LivePrice value={totalDayPnl} format={v => pnl(v ?? 0)} /> : '—'}
+          </dd>
+          <span>{dayPnlPct != null ? formatQuoteChange(dayPnlPct) : 'Today'}</span>
+        </div>
+        <div>
+          <dt>Unrealized P&amp;L</dt>
+          <dd className={pnlColor(summary.pricedCount ? summary.pnl : null)}>
+            {summary.pricedCount ? <LivePrice value={summary.pnl} format={v => pnl(v ?? 0)} /> : '—'}
+          </dd>
+          <span>{summary.returnPct != null ? formatQuoteChange(summary.returnPct) : 'Overall return'}</span>
+        </div>
+        <div>
+          <dt>Quote coverage</dt>
+          <dd>{summary.pricedCount} / {holdings.length}</dd>
+          <span>{holdings.length} {holdings.length === 1 ? 'holding' : 'holdings'}</span>
+        </div>
+      </dl>
+      <div className="dash-paper-detail">
+        <section aria-labelledby="dash-portfolio-holdings">
+          <div className="dash-section-heading"><h3 id="dash-portfolio-holdings">Portfolio holdings</h3></div>
+          <div className="dash-table-region dash-positions-desktop" tabIndex={0} role="region" aria-label="Portfolio holdings">
+            <table className="dash-table">
+              <thead><tr>{['Symbol', 'Qty', 'Avg buy', 'Last price', 'Day chg', 'P&L'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+              <tbody>{holdings.map(holding => <tr key={holding.symbol}>
+                <th scope="row"><Link to={`/chart?symbol=${encodeURIComponent(holding.symbol)}`}>{formatStockSymbol(holding.symbol)}</Link></th>
+                <td>{holding.quantity}</td>
+                <td>{formatQuotePrice(holding.buyPrice)}</td>
+                <td>{holding.currentPrice != null ? <LivePrice value={holding.currentPrice} /> : '—'}</td>
+                <td className={pnlColor(holding.dayChange)}>
+                  {holding.dayChange != null ? <>
+                    <LivePrice value={holding.dayChange} format={v => pnl(v ?? 0)} />
+                    {holding.dayChangePercent != null && <span className="dash-subvalue">{formatQuoteChange(holding.dayChangePercent)}</span>}
+                  </> : '—'}
+                </td>
+                <td className={pnlColor(holding.pnl)}>
+                  {holding.pnl != null ? <>
+                    <LivePrice value={holding.pnl} format={v => pnl(v ?? 0)} />
+                    {holding.pnlPercent != null && <span className="dash-subvalue">{formatQuoteChange(holding.pnlPercent)}</span>}
+                  </> : '—'}
+                </td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <ul className="dash-events dash-positions-mobile" aria-label="Portfolio holdings">
+            {holdings.map(holding => <li key={holding.symbol}>
+              <div>
+                <Link to={`/chart?symbol=${encodeURIComponent(holding.symbol)}`}>{formatStockSymbol(holding.symbol)}</Link>
+                <p>{holding.quantity} qty · {formatQuotePrice(holding.buyPrice)} → {holding.currentPrice != null ? <LivePrice value={holding.currentPrice} /> : '—'}</p>
+              </div>
+              <div className="dash-event-value">
+                <strong className={pnlColor(holding.pnl)}>
+                  {holding.pnl != null ? <LivePrice value={holding.pnl} format={v => pnl(v ?? 0)} /> : '—'}
+                </strong>
+                <span className={pnlColor(holding.dayChange)}>
+                  Day {holding.dayChange != null ? `${pnl(holding.dayChange)}${holding.dayChangePercent != null ? ` (${formatQuoteChange(holding.dayChangePercent)})` : ''}` : '—'}
+                </span>
+              </div>
+            </li>)}
+          </ul>
+        </section>
+      </div>
+    </> : <p className="dash-message">No holdings saved yet.</p>)}
   </section>;
 }
 
@@ -673,11 +847,11 @@ export function Dashboard() {
     </header>
     <ErrorBoundary name="Quick launcher" level="widget"><QuickLauncherSection /></ErrorBoundary>
     <ErrorBoundary name="Paper Auto Trade" level="widget"><PaperAutoSection /></ErrorBoundary>
+    <ErrorBoundary name="Investment portfolio" level="widget"><InvestmentSnapshot /></ErrorBoundary>
     <div className="dash-columns">
       <div className="dash-stack">
         <ErrorBoundary name="Watchlist movers" level="widget"><WatchlistGroupMoversSection /></ErrorBoundary>
         <ErrorBoundary name="Market movers" level="widget"><MarketMoversSection /></ErrorBoundary>
-        <ErrorBoundary name="Investment portfolio" level="widget"><InvestmentSnapshot /></ErrorBoundary>
       </div>
       <div className="dash-stack">
         <ErrorBoundary name="Active alerts" level="widget"><ActiveAlertsSection /></ErrorBoundary>

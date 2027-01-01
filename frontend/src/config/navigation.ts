@@ -176,6 +176,13 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Rocket,
     category: 'tools',
   },
+  {
+    id: 'system-health',
+    label: 'System Health',
+    path: '/system-health',
+    icon: Activity,
+    category: 'tools',
+  },
 ];
 
 export const NAV_CATEGORIES: NavCategory[] = [

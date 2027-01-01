@@ -997,6 +997,7 @@ class Cache:
                     epoch = client.eval(
                         _GET_WRITE_EPOCH, 1, self._epoch_key, uuid4().hex, _EPOCH_TTL,
                     )
+                    _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
                     if not isinstance(epoch, str) or not epoch:
                         shared_allowed = False
                         epoch = None
@@ -1008,7 +1009,7 @@ class Cache:
                 else:
                     if self._sync_client is None and epoch is not None:
                         from core.resources.redis_manager import record_shared_sync_success
-                        record_shared_sync_success()
+                        record_shared_sync_success(client)
         return _FillGeneration(cache_key, version, clear_generation, epoch, shared_allowed)
 
     def _publish_invalidation_sync(self, client, cache_key: str) -> None:
@@ -1025,7 +1026,7 @@ class Cache:
             _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
             if self._sync_client is None:
                 from core.resources.redis_manager import record_shared_sync_success
-                record_shared_sync_success()
+                record_shared_sync_success(client)
         except Exception as exc:
             _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)
             self._sync_failure(client, exc)
@@ -1049,7 +1050,7 @@ class Cache:
                 _record_redis_cmd("GET", "cache_sync")
                 if self._sync_client is None:
                     from core.resources.redis_manager import record_shared_sync_success
-                    record_shared_sync_success()
+                    record_shared_sync_success(client)
             except Exception as exc:
                 _record_redis_cmd("GET", "cache_sync", failed=True)
                 self._sync_failure(client, exc)
@@ -1100,7 +1101,7 @@ class Cache:
                         _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
                         if self._sync_client is None:
                             from core.resources.redis_manager import record_shared_sync_success
-                            record_shared_sync_success()
+                            record_shared_sync_success(client)
                         written = True if committed else None
                     except Exception as exc:
                         _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)

@@ -256,3 +256,94 @@ def test_async_redis_cache_serialization_and_epoch_accounting():
         assert after == before + 1
 
     asyncio.run(run())
+
+
+def test_obsolete_client_rejected_when_shared_client_is_none():
+    obsolete = object()
+    with redis_manager._SHARED_SYNC_LOCK:
+        prev = redis_manager._SHARED_SYNC_CLIENT
+        redis_manager._SHARED_SYNC_CLIENT = None
+    try:
+        # Circuit open + shared client None: obsolete success MUST NOT close breaker.
+        redis_manager._SHARED_SYNC_BREAKER.record_failure(TimeoutError("down"))
+        redis_manager.record_shared_sync_success(client=obsolete)
+        assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["state"] == "open"
+
+        # Circuit closed + shared client None: obsolete failure MUST NOT open breaker.
+        redis_manager._SHARED_SYNC_BREAKER.record_success()
+        redis_manager.record_shared_sync_failure(TimeoutError("stale"), failed_client=obsolete)
+        assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["state"] == "closed"
+    finally:
+        with redis_manager._SHARED_SYNC_LOCK:
+            redis_manager._SHARED_SYNC_CLIENT = prev
+        redis_manager._SHARED_SYNC_BREAKER.record_success()
+
+
+def test_concurrent_flush_record_snapshot_never_dips_or_double_counts(tmp_path):
+    tracker = db_usage.UsageTracker(path=str(tmp_path / "conc.json"))
+    day, _ = tracker._period()
+    observed = []
+    errors = []
+
+    def writer():
+        try:
+            for _ in range(100):
+                tracker.record_local(queries=1, result_bytes=10, requests=1)
+        except Exception as exc:
+            errors.append(exc)
+
+    def flusher():
+        try:
+            for _ in range(10):
+                tracker.flush()
+                time.sleep(0.002)
+        except Exception as exc:
+            errors.append(exc)
+
+    def reader():
+        try:
+            for _ in range(50):
+                snap = tracker.snapshot()
+                observed.append(snap["daily"].get(day, {}).get("queries", 0))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=writer),
+        threading.Thread(target=flusher),
+        threading.Thread(target=flusher),
+        threading.Thread(target=reader),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert not errors
+    # Strictly non-decreasing across every concurrent snapshot.
+    assert observed == sorted(observed), f"Snapshot dipped: {observed}"
+    # Exact final total with zero lost or double-counted queries.
+    assert tracker.snapshot()["daily"][day]["queries"] == 100
+    assert tracker.current_snapshot()["day"]["queries"] == 100
+
+
+def test_sync_capture_write_epoch_accounts_lua_command(monkeypatch):
+    from core.resources.usage_tracker import get_resource_tracker
+
+    class _EpochRedis:
+        def eval(self, *_args):
+            return "epoch-sync-1"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cache_mod, "REDIS_URL", "rediss://default:x@sample.upstash.io:6379")
+    monkeypatch.setattr(redis_manager, "get_shared_sync_redis_client", lambda _url=None: _EpochRedis())
+    redis_manager._SHARED_SYNC_BREAKER.record_success()
+
+    c = Cache(ttl_seconds=60, namespace="epoch-sync-test")
+    before = get_resource_tracker().snapshot()["redis"]["lua_executions"]
+    gen = c.capture_generation_sync("k")
+    after = get_resource_tracker().snapshot()["redis"]["lua_executions"]
+    assert gen.epoch == "epoch-sync-1"
+    assert after == before + 1

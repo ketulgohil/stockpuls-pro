@@ -232,7 +232,7 @@ return result
         if self.redis_client is None:
             try:
                 from core.resources.redis_manager import record_shared_sync_success
-                record_shared_sync_success()
+                record_shared_sync_success(client)
             except Exception:
                 pass
         if result and isinstance(result[0], dict):
@@ -450,17 +450,15 @@ return result
             except (OSError, ValueError, TypeError):
                 has_file_operations = False
         with self._pending_lock:
-            has_dirty = bool(self._dirty_periods)
-        if client is not None and file_lock is not None and (has_dirty or has_file_operations):
+            reconciled_dirty = set(self._dirty_periods)
+        if client is not None and file_lock is not None and (reconciled_dirty or has_file_operations):
             try:
                 self._replay_file_operations(client, file_locked=True)
                 current_day, current_month = self._period()
                 self._redis_apply(
                     client, (("daily", current_day), ("monthly", current_month)), {},
                 )
-                with self._pending_lock:
-                    dirty_snapshot = set(self._dirty_periods)
-                for period, key in sorted(dirty_snapshot):
+                for period, key in sorted(reconciled_dirty):
                     if period == "daily" and key != current_day:
                         self._redis_apply(
                             client, (("daily", key), ("monthly", key[:7])), {},
@@ -549,7 +547,9 @@ return result
             self.last_flush = time.monotonic()
             if redis_reconciled:
                 with self._pending_lock:
-                    self._dirty_periods.clear()
+                    # Only clear periods captured before reconciliation so concurrently
+                    # dirtied periods are never accidentally dropped.
+                    self._dirty_periods -= reconciled_dirty
             if not self._inflight and not self._pending_local:
                 self._publish_visible()
             return True
@@ -566,17 +566,17 @@ return result
                 file_lock.__exit__(None, None, None)
 
     def flush(self):
-        # Step 1: Drain pending in-memory deltas under short-lived `_pending_lock`
-        # so HTTP request handlers never block waiting for Redis or filesystem I/O.
-        # Keep drained totals visible via `_inflight_totals` while Redis I/O runs.
-        with self._pending_lock:
-            drained_pending = self._pending_local
-            self._pending_local = {}
-            for key, delta in drained_pending.items():
-                bucket = self._inflight_totals.setdefault(key, {f: 0 for f in self._FIELDS})
-                for field in self._FIELDS:
-                    bucket[field] += int(delta.get(field, 0))
+        # Acquire persistence lock FIRST (request-path `record_local` never touches
+        # `self.lock`), then atomically move `_pending_local` -> `_inflight_totals`
+        # and `self._inflight` so `_publish_visible` can never wipe another flush's batch.
         with self.lock:
+            with self._pending_lock:
+                drained_pending = self._pending_local
+                self._pending_local = {}
+                for key, delta in drained_pending.items():
+                    bucket = self._inflight_totals.setdefault(key, {f: 0 for f in self._FIELDS})
+                    for field in self._FIELDS:
+                        bucket[field] += int(delta.get(field, 0))
             if drained_pending:
                 grouped: dict[tuple[int, ...], list[tuple[str, str]]] = {}
                 for period, pending in drained_pending.items():
@@ -603,31 +603,27 @@ return result
             (period, delta)
             for _, periods, delta in self._inflight for period in periods
         ]
-        remaining_totals: dict[tuple[str, str], dict[str, int]] = {}
-        for period, delta in inflight:
-            bucket = remaining_totals.setdefault(period, {f: 0 for f in self._FIELDS})
-            for field in self._FIELDS:
-                bucket[field] += int(delta.get(field, 0))
         data = json.loads(json.dumps(self.data))
         for (period, key), delta in inflight:
             entry = self._entry(data[period], key)
             for field, amount in delta.items():
                 entry[field] += int(amount)
-        # Swap visible base + inflight totals atomically under `_pending_lock`
-        # so `current_snapshot()` never double-counts or transiently drops inflight deltas.
+        # Swap visible base + clear inflight totals atomically under `_pending_lock`
+        # while holding `self.lock` so totals never dip or double-count.
         with self._pending_lock:
             self._visible_data = data
             self._inflight_totals = {}
 
     def snapshot(self):
-        with self.lock:
-            self._publish_visible()
-            data = json.loads(json.dumps(self._visible_data))
+        # Non-destructive: read `_visible_data` + `_pending_local` + `_inflight_totals`
+        # atomically under `_pending_lock` without blocking on `self.lock` or mutating state.
         with self._pending_lock:
-            for (period, key), delta in self._pending_local.items():
-                entry = self._entry(data[period], key)
-                for field in self._FIELDS:
-                    entry[field] += int(delta.get(field, 0))
+            data = json.loads(json.dumps(self._visible_data))
+            for source in (self._pending_local, self._inflight_totals):
+                for (period, key), delta in source.items():
+                    entry = self._entry(data[period], key)
+                    for field in self._FIELDS:
+                        entry[field] += int(delta.get(field, 0))
         return data
 
     def current_snapshot(self):

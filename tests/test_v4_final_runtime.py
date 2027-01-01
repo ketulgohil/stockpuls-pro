@@ -128,8 +128,10 @@ def test_shared_sync_redis_breaker_closes_after_real_cache_get_recovery(monkeypa
         def close(self):
             pass
 
+    flaky = _FlakyClient()
     monkeypatch.setattr(cache_mod, "REDIS_URL", "rediss://default:x@sample.upstash.io:6379")
-    monkeypatch.setattr(redis_manager, "get_shared_sync_redis_client", lambda _url=None: _FlakyClient())
+    monkeypatch.setattr(redis_manager, "_SHARED_SYNC_CLIENT", flaky)
+    monkeypatch.setattr(redis_manager, "get_shared_sync_redis_client", lambda _url=None: flaky)
     redis_manager._SHARED_SYNC_BREAKER.record_success()
 
     c = Cache(ttl_seconds=60, namespace="breaker-test")
@@ -141,9 +143,10 @@ def test_shared_sync_redis_breaker_closes_after_real_cache_get_recovery(monkeypa
     assert c.get("k1") is None
     assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["state"] == "open"
 
-    # Recovery via successful Cache.get() closes circuit breaker.
+    # Recovery via successful Cache.get() on the re-registered shared client closes breaker.
     state["fail"] = False
     redis_manager._SHARED_SYNC_BREAKER._open_until = 0.0
+    monkeypatch.setattr(redis_manager, "_SHARED_SYNC_CLIENT", flaky)
     assert c.get("k1") == {"ok": c._key("k1")}
     assert redis_manager._SHARED_SYNC_BREAKER.snapshot()["state"] == "closed"
 

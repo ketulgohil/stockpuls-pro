@@ -32,3 +32,34 @@ def test_health_is_async_and_fast():
 def test_live_price_cache_is_bounded():
     assert isinstance(main._live_price_cache, MemoryCache)
     assert main._live_price_cache.max_size <= 500
+
+
+def test_default_db_probe_caches_within_ttl(monkeypatch):
+    from core import worker_runtime
+
+    calls = 0
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, _stmt):
+            nonlocal calls
+            calls += 1
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    monkeypatch.setenv("READY_DB_PROBE_TTL_SECONDS", "30")
+    monkeypatch.setattr(worker_runtime, "_DB_PROBE_CACHE", None)
+    import db.database
+    monkeypatch.setattr(db.database, "sync_engine", FakeEngine())
+
+    assert worker_runtime.default_db_probe() == (True, "ok")
+    assert worker_runtime.default_db_probe() == (True, "ok")
+    assert worker_runtime.default_db_probe() == (True, "ok")
+    assert calls == 1

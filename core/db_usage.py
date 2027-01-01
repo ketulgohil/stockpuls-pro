@@ -216,6 +216,12 @@ return result
             pass
         result = client.eval(self._REDIS_RECONCILE_AND_INCREMENT, len(keys),
                              *keys, *checkpoints, *increments, operation_id)
+        if self.redis_client is None:
+            try:
+                from core.resources.redis_manager import record_shared_sync_success
+                record_shared_sync_success()
+            except Exception:
+                pass
         if result and isinstance(result[0], dict):
             totals = result
         else:
@@ -508,32 +514,10 @@ return result
             checkpoint = dict(self.data)
             checkpoint["_checkpoint_version"] = 1
             try:
-                from core.resources.usage_tracker import get_resource_tracker
+                from core.resources.usage_tracker import get_resource_tracker, merge_monthly_states
                 local_rm = get_resource_tracker().export_monthly_state()
                 shared_rm = self.data.get("_resource_monthly")
-                if (
-                    isinstance(shared_rm, dict)
-                    and shared_rm.get("billing_period") == local_rm.get("billing_period")
-                ):
-                    merged_rm = dict(local_rm)
-                    for k in (
-                        "redis_commands_total", "redis_lua_executions",
-                        "inngest_function_executions", "inngest_step_executions",
-                        "inngest_failed_runs", "inngest_retries",
-                    ):
-                        merged_rm[k] = max(int(local_rm.get(k, 0) or 0), int(shared_rm.get(k, 0) or 0))
-                    merged_by_comp = dict(local_rm.get("redis_by_component") or {})
-                    for comp, val in (shared_rm.get("redis_by_component") or {}).items():
-                        merged_by_comp[comp] = max(int(merged_by_comp.get(comp, 0) or 0), int(val or 0))
-                    merged_rm["redis_by_component"] = merged_by_comp
-                    checkpoint["_resource_monthly"] = merged_rm
-                elif (
-                    isinstance(shared_rm, dict)
-                    and str(shared_rm.get("billing_period") or "") > str(local_rm.get("billing_period") or "")
-                ):
-                    checkpoint["_resource_monthly"] = shared_rm
-                else:
-                    checkpoint["_resource_monthly"] = local_rm
+                checkpoint["_resource_monthly"] = merge_monthly_states(local_rm, shared_rm)
             except Exception:
                 pass
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,

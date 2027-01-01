@@ -392,15 +392,42 @@ async def marked_manual_portfolio():
 
 _MANUAL_RISK_LAST_DB_SYNC = 0.0
 _MANUAL_RISK_RECONCILE_SECONDS = 60.0
+_MANUAL_RISK_PROJECTION: Optional[Dict[str, Any]] = None
+_MANUAL_RISK_PROJECTION_KEY: tuple[int, int] = (-1, -1)
+
+
+def update_manual_risk_projection(account: Dict[str, Any]) -> bool:
+    """Update the dedicated in-memory risk projection from authoritative PG state.
+
+    Rejects outdated `(reset_generation, version)` revisions. Never accepts
+    unverified local display snapshots.
+    """
+    global _MANUAL_RISK_PROJECTION, _MANUAL_RISK_PROJECTION_KEY, _MANUAL_RISK_LAST_DB_SYNC
+    if not isinstance(account, dict) or "positions" not in account:
+        return False
+    import time as _time
+    incoming_key = (int(account.get("reset_generation", 0)), int(account.get("version", 0)))
+    if incoming_key < _MANUAL_RISK_PROJECTION_KEY:
+        return False
+    _MANUAL_RISK_PROJECTION = account
+    _MANUAL_RISK_PROJECTION_KEY = incoming_key
+    _MANUAL_RISK_LAST_DB_SYNC = _time.monotonic()
+    return True
+
+
+def invalidate_manual_risk_projection() -> None:
+    """Force the next risk check to re-sync from authoritative PostgreSQL."""
+    global _MANUAL_RISK_LAST_DB_SYNC
+    _MANUAL_RISK_LAST_DB_SYNC = 0.0
 
 
 async def monitor_manual_paper_risk():
     """Background risk monitor for manual paper stop-loss / target execution.
 
     Runs only from the background worker loop, never from GET endpoints.
-    Uses the verified snapshot projection between periodic PostgreSQL
-    reconciliations to cut redundant egress; every close mutation still uses
-    the authoritative PostgreSQL transaction inside ``close_paper_position``.
+    Uses a dedicated projection populated strictly from authoritative
+    PostgreSQL reads (never from local display snapshots), and revalidates
+    committed PostgreSQL position state + fresh quote before any close fill.
     """
     global _MANUAL_RISK_LAST_DB_SYNC
     if paper_repo._execution_control("manual_desk").locally_blocked:
@@ -410,18 +437,15 @@ async def monitor_manual_paper_risk():
         return 0
 
     import time as _time
-    from core.paper_read_snapshot import read_verified_snapshot
-
     now_mono = _time.monotonic()
-    account = None
-    if (now_mono - _MANUAL_RISK_LAST_DB_SYNC) < _MANUAL_RISK_RECONCILE_SECONDS:
-        snap = read_verified_snapshot("manual_desk", paper_desk.storage_file)
-        if snap is not None:
-            account = snap["payload"]
-
-    if account is None:
+    if (
+        _MANUAL_RISK_PROJECTION is not None
+        and (now_mono - _MANUAL_RISK_LAST_DB_SYNC) < _MANUAL_RISK_RECONCILE_SECONDS
+    ):
+        account = _MANUAL_RISK_PROJECTION
+    else:
         account = await paper_repo.load_manual_account(for_execution=True)
-        _MANUAL_RISK_LAST_DB_SYNC = now_mono
+        update_manual_risk_projection(account)
 
     draft = paper_desk.draft(account)
     closed = 0
@@ -437,12 +461,23 @@ async def monitor_manual_paper_risk():
             if not isinstance(price, (int, float)) or price <= 0:
                 continue
             if price <= pos["stop_loss"] or price >= pos["target"]:
-                reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
+                # Revalidate against authoritative committed PostgreSQL state before closing.
+                fresh_account = await paper_repo.load_manual_account(for_execution=True)
+                update_manual_risk_projection(fresh_account)
+                fresh_pos = next(
+                    (p for p in fresh_account.get("positions", []) if p.get("id") == pos["id"]),
+                    None,
+                )
+                if not fresh_pos or fresh_pos.get("status") != "OPEN":
+                    continue
+                if not (price <= fresh_pos["stop_loss"] or price >= fresh_pos["target"]):
+                    continue
+                reason = "STOP_LOSS_HIT" if price <= fresh_pos["stop_loss"] else "TARGET_HIT"
                 await close_paper_position(pos["id"], PaperCloseRequest(
                     reason=reason, exit_price=price,
                     idempotency_key=f"auto-close:{pos['id']}:{reason}",
                 ))
-                _MANUAL_RISK_LAST_DB_SYNC = 0.0  # Re-sync after mutation
+                invalidate_manual_risk_projection()
                 closed += 1
         except PersistenceError:
             raise

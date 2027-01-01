@@ -74,10 +74,22 @@ def test_every_workflow_body_calls_real_existing_entry_point(monkeypatch):
     monkeypatch.setattr(
         elig,
         "evaluate_strategy_execution_eligibility",
-        lambda _db, vid, **_kw: (called.append("strategy_validation"), {"eligible": True, "vid": vid})[1],
+        lambda _db, vid, **_kw: (
+            called.append("strategy_validation"),
+            {
+                "research_approved": True,
+                "shadow_eligible": True,
+                "paper_execution_allowed": False,
+                "reject_reason": "shadow_only_strategy",
+                "config_hash": "abc123",
+            },
+        )[1],
     )
     sv_res = registry._execute_workflow_body_sync("strategy_validation", {"strategy_version_id": "sv-1"})
-    assert sv_res["eligible"] is True
+    assert sv_res["paper_execution_allowed"] is False
+    assert sv_res["research_approved"] is True
+    assert sv_res["shadow_eligible"] is True
+    assert sv_res["reject_reason"] == "shadow_only_strategy"
 
     assert set(called) == {
         "resource_monitoring",
@@ -150,12 +162,12 @@ def test_atomic_billing_rollover_with_injectable_clock():
     assert snap["redis"]["commands_total"] == 5
 
 
-def test_cross_process_checkpoint_merge_preserves_higher_totals(tmp_path, monkeypatch):
+def test_cross_process_checkpoint_merge_sums_distinct_processes(tmp_path, monkeypatch):
     from core.resources import usage_tracker as ut_mod
 
     db_usage_path = tmp_path / "db_usage.json"
     period = datetime.now(timezone.utc).strftime("%Y-%m")
-    # Simulate another process having already persisted higher Redis command totals.
+    # Process A contributed 500 Redis commands; Process B contributes 10 -> combined = 510.
     db_usage_path.write_text(
         json.dumps({
             "_checkpoint_version": 1,
@@ -163,6 +175,17 @@ def test_cross_process_checkpoint_merge_preserves_higher_totals(tmp_path, monkey
             "monthly": {},
             "_resource_monthly": {
                 "billing_period": period,
+                "by_process": {
+                    "proc-a": {
+                        "redis_commands_total": 500,
+                        "redis_lua_executions": 12,
+                        "redis_by_component": {"cache_async": 480, "usage_tracker": 20},
+                        "inngest_function_executions": 3,
+                        "inngest_step_executions": 6,
+                        "inngest_failed_runs": 0,
+                        "inngest_retries": 0,
+                    }
+                },
                 "redis_commands_total": 500,
                 "redis_lua_executions": 12,
                 "redis_by_component": {"cache_async": 480, "usage_tracker": 20},
@@ -173,16 +196,20 @@ def test_cross_process_checkpoint_merge_preserves_higher_totals(tmp_path, monkey
             },
         })
     )
-    local_tracker = ResourceUsageTracker()
-    local_tracker.record_redis_command("GET", component="cache_async", count=10)
-    monkeypatch.setattr(ut_mod, "get_resource_tracker", lambda: local_tracker)
+    proc_b = ResourceUsageTracker(process_id="proc-b")
+    proc_b.record_redis_command("GET", component="cache_async", count=10)
+    monkeypatch.setattr(ut_mod, "get_resource_tracker", lambda: proc_b)
 
     tracker = UsageTracker(path=str(db_usage_path))
     tracker.flush()
     saved = json.loads(db_usage_path.read_text())
-    assert saved["_resource_monthly"]["redis_commands_total"] == 500
-    assert saved["_resource_monthly"]["redis_by_component"]["cache_async"] == 480
+    assert saved["_resource_monthly"]["redis_commands_total"] == 510
+    assert saved["_resource_monthly"]["redis_by_component"]["cache_async"] == 490
     assert saved["_resource_monthly"]["inngest_function_executions"] == 3
+    # Re-flushing the same proc-b state is idempotent (still 510, never double-counted).
+    tracker.flush()
+    saved2 = json.loads(db_usage_path.read_text())
+    assert saved2["_resource_monthly"]["redis_commands_total"] == 510
 
 
 def test_inngest_functions_configure_concurrency_timeouts_and_crons(monkeypatch):

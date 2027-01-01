@@ -305,8 +305,9 @@ async def _start_background_workers():
         paper_telegram_loop(paper_trading.trial_desk.storage_file, wakeup=app.state.redis_wakeup)
     )
     app.state.paper_trial_backfill_task = asyncio.create_task(paper_trading.paper_trial_backfill_loop())
-    if is_legacy_owner("ai_recommendations"):
-        app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
+    # Always run daily_portfolio_recommendation_loop so pending outcome evaluations
+    # continue even when scheduled scans are owned by Inngest (loop gates scans internally).
+    app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
     from core.strategy_lab.inbox_watcher import inbox_watcher_loop
     app.state.strategy_lab_inbox_task = asyncio.create_task(inbox_watcher_loop())
     from core.telegram_bot import telegram_bot_loop

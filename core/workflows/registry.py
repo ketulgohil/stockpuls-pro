@@ -170,7 +170,7 @@ def build_registered_functions() -> list[Any]:
         ("market_report", WorkloadClass.P2_SCHEDULED, True),
         ("backtesting", WorkloadClass.P3_DEFERRABLE, False),
         ("strategy_validation", WorkloadClass.P3_DEFERRABLE, False),
-        ("ai_recommendations", WorkloadClass.P2_SCHEDULED, False),
+        ("ai_recommendations", WorkloadClass.P2_SCHEDULED, True),
         ("resource_monitoring", WorkloadClass.P1_INTERACTIVE, False),
         ("maintenance", WorkloadClass.P3_DEFERRABLE, False),
     )
@@ -264,6 +264,7 @@ def _execute_workflow_body_sync(workflow: str, payload: dict[str, Any]) -> dict[
             "symbol": symbol,
             "strategy": strategy,
             "has_error": bool(isinstance(res, dict) and res.get("error")),
+            "result": res,
         }
 
     if workflow == "strategy_validation":
@@ -283,7 +284,13 @@ def _execute_workflow_body_sync(workflow: str, payload: dict[str, Any]) -> dict[
         return {
             "workflow": workflow,
             "strategy_version_id": version_id,
-            "eligible": bool(evidence.get("eligible")),
+            "paper_execution_allowed": bool(evidence.get("paper_execution_allowed")),
+            "research_approved": bool(evidence.get("research_approved")),
+            "shadow_eligible": bool(evidence.get("shadow_eligible")),
+            "reject_reason": evidence.get("reject_reason"),
+            "config_hash": evidence.get("config_hash"),
+            "validation_backtest_id": evidence.get("validation_backtest_id"),
+            "data_hash": evidence.get("data_hash"),
         }
 
     raise ValueError(f"Unknown workflow: {workflow}")

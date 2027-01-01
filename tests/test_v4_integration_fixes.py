@@ -71,6 +71,9 @@ def test_monitor_manual_paper_risk_closes_without_get_and_isolates_failures(monk
     class _ActiveControl:
         locally_blocked = False
 
+    monkeypatch.setattr(upstox_trading, "_MANUAL_RISK_PROJECTION", None)
+    monkeypatch.setattr(upstox_trading, "_MANUAL_RISK_PROJECTION_KEY", (-1, -1))
+    monkeypatch.setattr(upstox_trading, "_MANUAL_RISK_LAST_DB_SYNC", 0.0)
     monkeypatch.setattr(upstox_trading.paper_repo, "_execution_control", lambda _acct: _ActiveControl())
     monkeypatch.setattr(upstox_trading.paper_repo, "load_manual_account", fake_load)
     monkeypatch.setattr(upstox_trading, "close_paper_position", fake_close)

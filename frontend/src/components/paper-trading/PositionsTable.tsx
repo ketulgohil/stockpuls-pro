@@ -3,7 +3,13 @@ import { TradeModeBadge } from '@/features/trading/tradeLabels';
 import { formatResearchPriceChange } from '@/features/research/format';
 import { formatQuoteChange, formatQuotePrice, useLiveQuotes } from '@/api/liveQuotes';
 import { LivePrice } from '@/components/ui/LivePrice';
-import { paperAutoTrialOptions, sellAutoTrialPosition, TRIAL_KEY } from '@/features/trading/paperAutoTrial';
+import {
+  isPaperExecutionSuspendedMessage,
+  paperAutoTrialOptions,
+  reconcileAndResumeAutoTrial,
+  sellAutoTrialPosition,
+  TRIAL_KEY,
+} from '@/features/trading/paperAutoTrial';
 import { api, ApiError } from '@/api/client';
 
 import { useState } from 'react';
@@ -180,6 +186,31 @@ export function PositionsTable() {
     },
   });
 
+  const isAutoSuspended =
+    autoTrial.data?.status === 'persistence_suspended'
+    || autoTrial.data?.execution_suspended === true
+    || isPaperExecutionSuspendedMessage(closeFeedback?.message);
+
+  const resumeAutoMutation = useMutation({
+    mutationFn: () => reconcileAndResumeAutoTrial(),
+    onSuccess: (account) => {
+      if (account) {
+        queryClient.setQueryData(TRIAL_KEY, account);
+      }
+      void queryClient.invalidateQueries({ queryKey: TRIAL_KEY });
+      setCloseFeedback({
+        error: false,
+        message: 'Paper execution reconciled and resumed. You can now sell positions.',
+      });
+    },
+    onError: (err: unknown) => {
+      const detail = err instanceof ApiError && err.details && typeof err.details === 'object' && 'detail' in err.details && typeof err.details.detail === 'string'
+        ? err.details.detail
+        : 'Could not reconcile and resume paper execution. Check operator API key.';
+      setCloseFeedback({ error: true, message: detail });
+    },
+  });
+
   const handleClose = (position: CombinedPosition) => {
     setCloseFeedback(undefined);
     setPendingClose(position);
@@ -243,6 +274,20 @@ export function PositionsTable() {
             </Link>
           )}
         </div>
+        {isAutoSuspended && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 mt-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+            <span className="text-warning">Paper execution is suspended. Reconcile &amp; resume to enable manual sells.</span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              disabled={resumeAutoMutation.isPending}
+              onClick={() => resumeAutoMutation.mutate()}
+            >
+              {resumeAutoMutation.isPending ? 'Resuming…' : 'Reconcile & Resume'}
+            </Button>
+          </div>
+        )}
         {closeFeedback && <p role={closeFeedback.error ? 'alert' : 'status'} className={cn('text-sm mt-1', closeFeedback.error ? 'text-destructive' : 'text-muted-foreground')}>{closeFeedback.message}</p>}
         {quotes.isError && <div className="flex flex-wrap items-center gap-2 mt-1">
           <span role="status" className="text-sm text-warning">Position quotes unavailable.</span>

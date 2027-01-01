@@ -1,7 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import { api } from '@/api/client';
 
-interface TrialPosition {
+export interface TrialPosition {
   id: string;
   symbol: string;
   quantity: number;
@@ -153,6 +153,35 @@ export function summarizeTrialModes(trial?: Trial) {
 export const formatTrialTime = (value: string) => new Date(value).toLocaleString('en-IN', {
   timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
 });
+
+export function createTrialOrderIdempotencyKey(): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `ui-${random}`;
+}
+
+export interface SellTrialPositionInput {
+  symbol: string;
+  quantity: number;
+  price: number;
+  tag?: string;
+  idempotencyKey?: string;
+}
+
+export function sellAutoTrialPosition(input: SellTrialPositionInput) {
+  return api.post<{ status: string; position: TrialPosition; account?: Trial; duplicate?: boolean }>(
+    '/paper/auto-trial/order',
+    {
+      symbol: input.symbol,
+      side: 'SELL',
+      quantity: input.quantity,
+      price: input.price,
+      tag: input.tag ?? 'Manual exit',
+      idempotency_key: input.idempotencyKey ?? createTrialOrderIdempotencyKey(),
+    },
+  );
+}
 
 export function paperTradeActivity(trial?: Trial) {
   return (trial?.positions ?? []).flatMap(position => {

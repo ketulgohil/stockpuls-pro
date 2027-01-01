@@ -157,4 +157,35 @@ describe('Dashboard portfolio tracking and manual paper sell', () => {
 
     expect(await screen.findByText(/Sold 10 RELIANCE/i)).toBeInTheDocument();
   });
+
+  it('shows Reconcile & Resume button when execution is suspended and calls reconcile-resume endpoint', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (path) => {
+      if (path === '/paper/auto-trial') {
+        return { ...trialAccount, status: 'persistence_suspended', execution_suspended: true } as never;
+      }
+      if (path === '/portfolio/live-pnl') return portfolioPayload as never;
+      if (path === '/alerts/rules') return { rules: [] } as never;
+      if (path === '/chart/workspace') return { workspace: { groups: [] } } as never;
+      if (path === '/market/top-movers') return { gainers: [], losers: [] } as never;
+      if (path === '/market/breadth') return { session_date: null, as_of: null, covered: 0, total: 0, advances: 0, declines: 0, unchanged: 0 } as never;
+      if (path === '/market/pulse') return {} as never;
+      return { alerts: [] } as never;
+    });
+
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      ...trialAccount,
+      status: 'scanning',
+      execution_suspended: false,
+    } as never);
+
+    renderDashboard();
+
+    const resumeBtn = await screen.findByRole('button', { name: 'Reconcile & Resume' });
+    fireEvent.click(resumeBtn);
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith('/paper/auto-trial/reconcile-resume');
+    });
+    expect(await screen.findByText(/reconciled and resumed/i)).toBeInTheDocument();
+  });
 });

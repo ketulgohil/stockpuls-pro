@@ -84,6 +84,8 @@ export interface TrialStrategyConfig {
 export interface Trial {
   enabled: boolean;
   status: string;
+  execution_suspended?: boolean;
+  suspension_reason?: string | null;
   initial_capital: number;
   cash: number;
   total_portfolio_value: number;
@@ -125,6 +127,7 @@ export const PAPER_TRIAL_STATUS: Record<string, string> = {
   scanning: 'Scanning the current session',
   entries_closed: 'Closing positions before the session ends',
   kill_switch_active: 'Emergency kill switch active — new entries blocked',
+  persistence_suspended: 'Execution suspended — reconcile and resume required',
   scan_error: 'Scan failed. The server will retry.',
 };
 
@@ -181,6 +184,16 @@ export function sellAutoTrialPosition(input: SellTrialPositionInput) {
       idempotency_key: input.idempotencyKey ?? createTrialOrderIdempotencyKey(),
     },
   );
+}
+
+export function reconcileAndResumeAutoTrial() {
+  return api.post<Trial>('/paper/auto-trial/reconcile-resume');
+}
+
+export function isPaperExecutionSuspendedMessage(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return lower.includes('execution suspended') || lower.includes('reconcile and resume');
 }
 
 export function paperTradeActivity(trial?: Trial) {

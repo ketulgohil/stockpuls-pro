@@ -17,8 +17,10 @@ import { formatResearchPriceChange } from '@/features/research/format';
 import { summarizeWealth } from '@/features/research/wealth';
 import {
   formatTrialTime,
+  isPaperExecutionSuspendedMessage,
   PAPER_TRIAL_STATUS,
   paperAutoTrialOptions,
+  reconcileAndResumeAutoTrial,
   sellAutoTrialPosition,
   TRIAL_KEY,
 } from '@/features/trading/paperAutoTrial';
@@ -54,6 +56,31 @@ function PaperAutoSection() {
   });
   const [pendingSell, setPendingSell] = useState<(typeof livePositions)[number] | null>(null);
   const [sellFeedback, setSellFeedback] = useState<{ error: boolean; message: string } | null>(null);
+
+  const isSuspended =
+    data?.status === 'persistence_suspended'
+    || data?.execution_suspended === true
+    || isPaperExecutionSuspendedMessage(sellFeedback?.message);
+
+  const resumeMutation = useMutation({
+    mutationFn: () => reconcileAndResumeAutoTrial(),
+    onSuccess: (account) => {
+      if (account) {
+        queryClient.setQueryData(TRIAL_KEY, account);
+      }
+      void queryClient.invalidateQueries({ queryKey: TRIAL_KEY });
+      setSellFeedback({
+        error: false,
+        message: 'Paper execution reconciled and resumed. You can now sell positions.',
+      });
+    },
+    onError: (error) => {
+      const detail = error instanceof ApiError && error.details && typeof error.details === 'object' && 'detail' in error.details && typeof error.details.detail === 'string'
+        ? error.details.detail
+        : 'Could not reconcile and resume paper execution. Check operator API key.';
+      setSellFeedback({ error: true, message: detail });
+    },
+  });
 
   const sellMutation = useMutation({
     mutationFn: (position: (typeof livePositions)[number]) => sellAutoTrialPosition({
@@ -122,6 +149,21 @@ function PaperAutoSection() {
       : trial.isError && <p className="dash-message text-warning" role="status">
         {data ? 'Refresh failed. Showing the last loaded paper account.' : 'Paper account unavailable.'}
       </p>}
+    {isSuspended && (
+      <div className="dash-message flex flex-wrap items-center justify-between gap-2 border-t border-border bg-warning/10" role="alert">
+        <span className="text-warning">
+          Paper execution is suspended. Reconcile &amp; resume to enable manual sells.
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={resumeMutation.isPending}
+          onClick={() => resumeMutation.mutate()}
+        >
+          {resumeMutation.isPending ? 'Resuming…' : 'Reconcile & Resume'}
+        </Button>
+      </div>
+    )}
     {sellFeedback && <p className={cn('dash-message', sellFeedback.error ? 'text-destructive' : 'text-bullish')} role={sellFeedback.error ? 'alert' : 'status'}>
       {sellFeedback.message}
     </p>}

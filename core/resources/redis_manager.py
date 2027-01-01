@@ -49,24 +49,34 @@ def validate_redis_url(url: str | None) -> RedisUrlValidation:
 
 
 def classify_redis_error(exc: BaseException) -> str:
-    """Classify Redis exceptions into bounded diagnostic categories."""
+    """Classify Redis exceptions into bounded diagnostic categories without leaking URLs."""
     name = type(exc).__name__.lower()
     msg = str(exc).lower()
 
-    if "authentication" in name or "wrongpass" in msg or "noauth" in msg or "auth" in msg:
+    if isinstance(exc, (TypeError, ValueError)) or "jsondecodeerror" in name or "serializ" in msg:
+        return "serialization"
+    if "authentication" in name or "wrongpass" in msg or "noauth" in msg or "noperm" in msg or "auth" in msg:
         return "auth"
     if "ssl" in name or "tls" in name or "certificate" in msg or "ssl" in msg:
         return "tls"
-    if "gaierror" in name or "name or service not known" in msg or "nodename" in msg:
+    if "gaierror" in name or "name or service not known" in msg or "nodename" in msg or "dns" in msg:
         return "dns"
     if "timeout" in name or "timed out" in msg:
         return "timeout"
-    if "max request" in msg or "rate limit" in msg or "too many requests" in msg:
+    if "max request" in msg or "rate limit" in msg or "too many requests" in msg or "quota" in msg:
         return "rate_limit"
-    if "too many connections" in msg or "pool" in msg and "exhaust" in msg:
+    if "noscript" in msg or "lua" in msg or "err running script" in msg:
+        return "lua"
+    if "busyloading" in name or "loading the dataset" in msg:
+        return "busy_loading"
+    if "readonly" in name or "read only" in msg:
+        return "readonly"
+    if "too many connections" in msg or ("pool" in msg and "exhaust" in msg):
         return "pool_exhausted"
     if "connection" in name or "connection" in msg or "broken pipe" in msg or "reset by peer" in msg:
         return "connection"
+    if "responseerror" in name:
+        return "response_error"
     return "unknown"
 
 
@@ -238,9 +248,15 @@ def release_shared_sync_probe() -> None:
 
 
 def record_shared_sync_failure(exc: BaseException, failed_client: Any = None) -> str:
-    """Record a failure on the shared sync client and close it cleanly."""
+    """Record a failure on the shared sync client and close it cleanly.
+
+    Never trips the global connection circuit breaker for payload serialization errors.
+    """
     global _SHARED_SYNC_CLIENT, _SHARED_SYNC_URL
-    error_class = _SHARED_SYNC_BREAKER.record_failure(exc)
+    error_class = classify_redis_error(exc)
+    if error_class == "serialization":
+        return error_class
+    _SHARED_SYNC_BREAKER.record_failure(error_class)
     to_close = None
     with _SHARED_SYNC_LOCK:
         if failed_client is None or _SHARED_SYNC_CLIENT is failed_client:

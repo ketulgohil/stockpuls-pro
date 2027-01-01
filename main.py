@@ -103,7 +103,13 @@ _metrics_data = {
     "websocket_connections_active": 0,
 }
 
+_TELEMETRY_BYPASS_PREFIXES = ("/health", "/ready", "/metrics", "/assets/", "/favicon.ico")
+
+
 async def metrics_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith(_TELEMETRY_BYPASS_PREFIXES):
+        return await call_next(request)
     start_time = time.time()
     usage_token = start_request()
     _metrics_data["http_requests_total"] += 1
@@ -116,7 +122,10 @@ async def metrics_middleware(request: Request, call_next):
         _metrics_data["http_request_errors_total"] += 1
         raise
     finally:
-        end_request(usage_token)
+        try:
+            end_request(usage_token)
+        except Exception:
+            pass
         duration = time.time() - start_time
         _metrics_data["request_duration_sum_seconds"] += duration
 

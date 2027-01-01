@@ -390,18 +390,39 @@ async def marked_manual_portfolio():
     return draft.get_summary()
 
 
+_MANUAL_RISK_LAST_DB_SYNC = 0.0
+_MANUAL_RISK_RECONCILE_SECONDS = 60.0
+
+
 async def monitor_manual_paper_risk():
     """Background risk monitor for manual paper stop-loss / target execution.
 
     Runs only from the background worker loop, never from GET endpoints.
-    Handles each position independently so one failure cannot block others.
+    Uses the verified snapshot projection between periodic PostgreSQL
+    reconciliations to cut redundant egress; every close mutation still uses
+    the authoritative PostgreSQL transaction inside ``close_paper_position``.
     """
+    global _MANUAL_RISK_LAST_DB_SYNC
     if paper_repo._execution_control("manual_desk").locally_blocked:
         return 0
     quotes = upstox_engine.get_latest_quotes()
     if not quotes:
         return 0
-    account = await paper_repo.load_manual_account(for_execution=True)
+
+    import time as _time
+    from core.paper_read_snapshot import read_verified_snapshot
+
+    now_mono = _time.monotonic()
+    account = None
+    if (now_mono - _MANUAL_RISK_LAST_DB_SYNC) < _MANUAL_RISK_RECONCILE_SECONDS:
+        snap = read_verified_snapshot("manual_desk", paper_desk.storage_file)
+        if snap is not None:
+            account = snap["payload"]
+
+    if account is None:
+        account = await paper_repo.load_manual_account(for_execution=True)
+        _MANUAL_RISK_LAST_DB_SYNC = now_mono
+
     draft = paper_desk.draft(account)
     closed = 0
     for pos in draft.positions:
@@ -421,6 +442,7 @@ async def monitor_manual_paper_risk():
                     reason=reason, exit_price=price,
                     idempotency_key=f"auto-close:{pos['id']}:{reason}",
                 ))
+                _MANUAL_RISK_LAST_DB_SYNC = 0.0  # Re-sync after mutation
                 closed += 1
         except PersistenceError:
             raise

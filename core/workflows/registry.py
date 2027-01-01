@@ -1,13 +1,19 @@
 """Feature-flagged registry of resource-aware, idempotent Inngest workflows.
 
-Each workflow reuses existing domain logic and checks `check_workflow_allowed()`
-before executing expensive steps. Deferrals return cleanly without retry storms.
+Each workflow:
+- Uses real existing domain entry points (zero placeholder success stubs).
+- Uses the supported Inngest durable `step.run(...)` API, `Concurrency`,
+  `Timeouts`, and `idempotency` settings.
+- Checks `check_workflow_allowed()` before executing expensive work.
+- Defers cleanly on non-trading days or quota restrictions without retry storms.
 """
 
 from __future__ import annotations
 
 from collections import OrderedDict
+from datetime import datetime, timedelta
 import logging
+import re
 import threading
 import time
 from typing import Any
@@ -15,6 +21,7 @@ from typing import Any
 import inngest
 
 from core.resources.policy import WorkloadClass
+from core.trader_core import IST
 from core.workflows.config import load_inngest_config
 from core.workflows.events import (
     EVT_AI_RECOMMENDATIONS,
@@ -36,6 +43,38 @@ _COMPLETED_OPS_LOCK = threading.Lock()
 _COMPLETED_OPS: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _MAX_COMPLETED_OPS = 2000
 
+_SYMBOL_RE = re.compile(r"^[A-Z0-9^._-]{1,24}$")
+_ALLOWED_PERIODS = frozenset({"1mo", "3mo", "6mo", "1y", "2y", "5y"})
+_ALLOWED_BACKTEST_STRATEGIES = frozenset({"rsi", "macd", "sma_crossover"})
+
+# UTC cron expressions aligned to Asia/Kolkata (UTC+05:30).
+_WORKFLOW_TRIGGERS: dict[str, list[Any]] = {
+    "daily_scan": [
+        inngest.TriggerEvent(event=EVT_DAILY_SCAN),
+        inngest.TriggerCron(cron="30 3 * * 1-5"),  # 09:00 IST weekdays
+    ],
+    "market_report": [
+        inngest.TriggerEvent(event=EVT_MARKET_REPORT),
+        inngest.TriggerCron(cron="15 3 * * 1-5"),  # 08:45 IST pre-market
+        inngest.TriggerCron(cron="35 9 * * 1-5"),  # 15:05 IST MIS warning
+        inngest.TriggerCron(cron="15 10 * * 1-5"),  # 15:45 IST post-market
+    ],
+    "backtesting": [inngest.TriggerEvent(event=EVT_BACKTEST)],
+    "strategy_validation": [inngest.TriggerEvent(event=EVT_STRATEGY_VALIDATION)],
+    "ai_recommendations": [
+        inngest.TriggerEvent(event=EVT_AI_RECOMMENDATIONS),
+        inngest.TriggerCron(cron="30 10 * * 1-5"),  # 16:00 IST post-close
+    ],
+    "resource_monitoring": [
+        inngest.TriggerEvent(event=EVT_RESOURCE_MONITORING),
+        inngest.TriggerCron(cron="*/15 * * * *"),
+    ],
+    "maintenance": [
+        inngest.TriggerEvent(event=EVT_MAINTENANCE),
+        inngest.TriggerCron(cron="0 * * * *"),
+    ],
+}
+
 
 def _get_completed_op(op_id: str) -> dict[str, Any] | None:
     with _COMPLETED_OPS_LOCK:
@@ -54,6 +93,30 @@ def _record_completed_op(op_id: str, payload: dict[str, Any]) -> None:
             _COMPLETED_OPS.popitem(last=False)
 
 
+def _clear_completed_ops_for_tests() -> None:
+    with _COMPLETED_OPS_LOCK:
+        _COMPLETED_OPS.clear()
+
+
+def _validate_backtest_payload(payload: dict[str, Any]) -> tuple[str, str, str, float]:
+    symbol = str(payload.get("symbol") or "").strip().upper()
+    if not symbol or not _SYMBOL_RE.fullmatch(symbol):
+        raise ValueError("Invalid or missing backtest symbol")
+    strategy = str(payload.get("strategy") or "sma_crossover").strip().lower()
+    if strategy not in _ALLOWED_BACKTEST_STRATEGIES:
+        raise ValueError(f"Unsupported backtest strategy: {strategy}")
+    period = str(payload.get("period") or "1y").strip().lower()
+    if period not in _ALLOWED_PERIODS:
+        raise ValueError(f"Unsupported backtest period: {period}")
+    try:
+        capital = float(payload.get("initial_capital", 100_000.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid initial_capital") from exc
+    if not (1_000.0 <= capital <= 100_000_000.0):
+        raise ValueError("initial_capital out of allowed bounds")
+    return symbol, strategy, period, capital
+
+
 async def run_guarded_workflow(
     workflow: str,
     scope: str,
@@ -62,9 +125,10 @@ async def run_guarded_workflow(
     workload: WorkloadClass = WorkloadClass.P2_SCHEDULED,
     require_trading_day: bool = False,
     bucket: str | None = None,
+    operation_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute one idempotent, policy-gated workflow step with telemetry."""
-    op_id = deterministic_operation_id(workflow, scope, bucket=bucket)
+    op_id = operation_id or deterministic_operation_id(workflow, scope, bucket=bucket)
     existing = _get_completed_op(op_id)
     if existing is not None:
         return {**existing, "deduplicated": True}
@@ -102,18 +166,20 @@ def build_registered_functions() -> list[Any]:
 
     fns: list[Any] = []
     specs = (
-        ("daily_scan", EVT_DAILY_SCAN, WorkloadClass.P2_SCHEDULED, True),
-        ("market_report", EVT_MARKET_REPORT, WorkloadClass.P2_SCHEDULED, True),
-        ("backtesting", EVT_BACKTEST, WorkloadClass.P3_DEFERRABLE, False),
-        ("strategy_validation", EVT_STRATEGY_VALIDATION, WorkloadClass.P3_DEFERRABLE, False),
-        ("ai_recommendations", EVT_AI_RECOMMENDATIONS, WorkloadClass.P2_SCHEDULED, False),
-        ("resource_monitoring", EVT_RESOURCE_MONITORING, WorkloadClass.P1_INTERACTIVE, False),
-        ("maintenance", EVT_MAINTENANCE, WorkloadClass.P3_DEFERRABLE, False),
+        ("daily_scan", WorkloadClass.P2_SCHEDULED, True),
+        ("market_report", WorkloadClass.P2_SCHEDULED, True),
+        ("backtesting", WorkloadClass.P3_DEFERRABLE, False),
+        ("strategy_validation", WorkloadClass.P3_DEFERRABLE, False),
+        ("ai_recommendations", WorkloadClass.P2_SCHEDULED, False),
+        ("resource_monitoring", WorkloadClass.P1_INTERACTIVE, False),
+        ("maintenance", WorkloadClass.P3_DEFERRABLE, False),
     )
 
-    for wf_name, event_name, workload, trading_day_only in specs:
+    for wf_name, workload, trading_day_only in specs:
         if cfg.owner_for(wf_name) != "inngest":
             continue
+
+        triggers = _WORKFLOW_TRIGGERS[wf_name]
 
         async def _handler(
             ctx: inngest.Context,
@@ -122,69 +188,108 @@ def build_registered_functions() -> list[Any]:
             _wl: WorkloadClass = workload,
             _td: bool = trading_day_only,
         ) -> dict[str, Any]:
-            scope = str(ctx.event.data.get("scope") or ctx.event.id or "scheduled")
+            data = dict(ctx.event.data or {})
+            stable_op_id = str(data.get("operation_id") or "").strip() or None
+            scope = str(data.get("scope") or ctx.event.id or "scheduled")
 
-            async def _dispatch():
-                return await _execute_workflow_body(_wf, ctx.event.data)
+            async def _durable_dispatch():
+                return await step.run(
+                    f"execute-{_wf}",
+                    lambda: _execute_workflow_body_sync(_wf, data),
+                )
 
             return await run_guarded_workflow(
-                _wf, scope, _dispatch, workload=_wl, require_trading_day=_td
+                _wf,
+                scope,
+                _durable_dispatch,
+                workload=_wl,
+                require_trading_day=_td,
+                operation_id=stable_op_id,
             )
 
         fns.append(
             inngest_client.create_function(
                 fn_id=f"stockpulse-{wf_name.replace('_', '-')}",
                 name=f"StockPulse {wf_name.replace('_', ' ').title()}",
-                trigger=inngest.TriggerEvent(event=event_name),
+                trigger=triggers,
                 retries=cfg.default_retries,
+                concurrency=[inngest.Concurrency(limit=cfg.global_concurrency)],
+                timeouts=inngest.Timeouts(finish=timedelta(seconds=cfg.default_timeout_seconds)),
+                idempotency="event.data.operation_id",
             )(_handler)
         )
     return fns
 
 
-async def _execute_workflow_body(workflow: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Delegate directly to existing domain modules without duplicating logic."""
-    import asyncio
-    from datetime import datetime
-    from core.trader_core import IST
+def _execute_workflow_body_sync(workflow: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Invoke the REAL existing repository entry points synchronously (safe for step.run)."""
+    now_ist = datetime.now(IST)
 
     if workflow == "resource_monitoring":
         from core.db_usage import _neon_monitor
-        snap = await asyncio.to_thread(_neon_monitor.refresh)
-        return {"refreshed": True, "stale": bool(snap and snap.get("stale"))}
+        snap = _neon_monitor.refresh()
+        return {"workflow": workflow, "refreshed": True, "stale": bool(snap and snap.get("stale"))}
+
     if workflow == "maintenance":
         from core.db_usage import flush_usage
-        await asyncio.to_thread(flush_usage)
-        return {"flushed": True}
+        flush_usage()
+        return {"workflow": workflow, "flushed": True}
+
     if workflow == "daily_scan":
         from api import paper_trading
-        result = await asyncio.to_thread(paper_trading.trial_desk.run_discovery, datetime.now(IST))
+        result = paper_trading.trial_desk.run_discovery(now_ist)
         return {"workflow": workflow, "ran": True, "has_result": result is not None}
+
     if workflow == "market_report":
-        from core.telegram_digest import send_daily_digest
-        sent = await asyncio.to_thread(send_daily_digest)
-        return {"workflow": workflow, "sent": bool(sent)}
+        from core.telegram_digest import run_digest_tick
+        sent_kinds = run_digest_tick(now=now_ist)
+        return {"workflow": workflow, "sent": list(sent_kinds or [])}
+
     if workflow == "ai_recommendations":
-        from core.portfolio_recommendations import run_daily_portfolio_recommendations
-        result = await asyncio.to_thread(run_daily_portfolio_recommendations)
-        return {"workflow": workflow, "ran": True, "has_result": result is not None}
+        from core.portfolio_recommendations import scan_portfolio_recommendations
+        result = scan_portfolio_recommendations(trigger="inngest_scheduled")
+        return {"workflow": workflow, "status": result.get("status") if isinstance(result, dict) else "ok"}
+
     if workflow == "backtesting":
-        from core.backtest import run_backtest
-        symbol = str(payload.get("symbol") or "").strip().upper()
-        if not symbol:
-            return {"workflow": workflow, "skipped": True, "reason": "missing_symbol"}
-        res = await asyncio.to_thread(
-            run_backtest,
-            symbol,
-            str(payload.get("strategy") or "sma_crossover"),
-            period=str(payload.get("period") or "6mo"),
-        )
-        return {"workflow": workflow, "symbol": symbol, "completed": res is not None}
+        from core import backtest
+        symbol, strategy, period, capital = _validate_backtest_payload(payload)
+        if strategy == "rsi":
+            res = backtest.backtest_rsi(symbol, period=period, initial_capital=capital)
+        elif strategy == "macd":
+            res = backtest.backtest_macd(symbol, period=period, initial_capital=capital)
+        else:
+            res = backtest.backtest_sma_crossover(symbol, period=period, initial_capital=capital)
+        return {
+            "workflow": workflow,
+            "symbol": symbol,
+            "strategy": strategy,
+            "has_error": bool(isinstance(res, dict) and res.get("error")),
+        }
+
     if workflow == "strategy_validation":
-        from core.strategy_lab.validation import validate_strategy_by_id
-        strategy_id = payload.get("strategy_id")
-        if not strategy_id:
-            return {"workflow": workflow, "skipped": True, "reason": "missing_strategy_id"}
-        res = await asyncio.to_thread(validate_strategy_by_id, str(strategy_id))
-        return {"workflow": workflow, "strategy_id": str(strategy_id), "completed": res is not None}
-    return {"workflow": workflow, "accepted": False, "reason": "unknown_workflow"}
+        from core.strategy_lab import Store
+        from core.strategy_lab.eligibility import evaluate_strategy_execution_eligibility
+        version_id = str(payload.get("strategy_version_id") or payload.get("strategy_id") or "").strip()
+        if not version_id:
+            raise ValueError("strategy_version_id is required")
+        store = Store()
+        with store._transaction() as db:
+            evidence = evaluate_strategy_execution_eligibility(
+                db,
+                version_id,
+                strategy_id=payload.get("strategy_id"),
+                expected_config_hash=payload.get("expected_config_hash"),
+            )
+        return {
+            "workflow": workflow,
+            "strategy_version_id": version_id,
+            "eligible": bool(evidence.get("eligible")),
+        }
+
+    raise ValueError(f"Unknown workflow: {workflow}")
+
+
+async def _execute_workflow_body(workflow: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Async adapter calling the verified synchronous workflow implementations off-loop."""
+    import asyncio
+    return await asyncio.to_thread(_execute_workflow_body_sync, workflow, payload)

@@ -826,13 +826,14 @@ class Cache:
         from core.resources.redis_manager import get_shared_sync_redis_client
         return get_shared_sync_redis_client(REDIS_URL)
 
-    def _sync_failure(self, failed_client=None):
+    def _sync_failure(self, failed_client=None, exc: Optional[BaseException] = None):
         with self._sync_lock:
             if failed_client is not None and self._sync_client is not None and self._sync_client is not failed_client:
                 _record_cache_metric("redis_errors")
                 return
             client, self._sync_client = self._sync_client, None
-            self._sync_next_connect_at = time.monotonic() + 5
+            if client is not None:
+                self._sync_next_connect_at = time.monotonic() + 5
         _record_cache_metric("redis_errors")
         logger.warning("Redis sync cache unavailable; using local fallback")
         if client is not None:
@@ -843,7 +844,7 @@ class Cache:
         elif failed_client is not None:
             try:
                 from core.resources.redis_manager import record_shared_sync_failure
-                record_shared_sync_failure(ConnectionError("redis sync failure"), failed_client)
+                record_shared_sync_failure(exc or ConnectionError("redis sync failure"), failed_client)
             except Exception:
                 pass
 
@@ -1019,9 +1020,14 @@ class Cache:
         if client is not None and (pending is None or self._invalidate_redis_sync(client, cache_key, pending)[0]):
             try:
                 data = client.get(cache_key)
+                _record_redis_cmd("GET", "cache_sync")
+                if self._sync_client is None:
+                    from core.resources.redis_manager import record_shared_sync_success
+                    record_shared_sync_success()
                 return self._read_result(cache_key, version, True, json.loads(data) if data is not None else None)
-            except Exception:
-                self._sync_failure(client)
+            except Exception as exc:
+                _record_redis_cmd("GET", "cache_sync", failed=True)
+                self._sync_failure(client, exc)
         return self._read_result(cache_key, version, False)
 
     def set(self, key: str, value: Any, *, generation: Optional[_FillGeneration] = None):
@@ -1052,9 +1058,14 @@ class Cache:
                         _FENCED_SET, 2, cache_key, self._epoch_key,
                         generation.epoch, encoded, effective_ttl,
                     )
+                    _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
+                    if self._sync_client is None:
+                        from core.resources.redis_manager import record_shared_sync_success
+                        record_shared_sync_success()
                     written = True if committed else None
-                except Exception:
-                    self._sync_failure(client)
+                except Exception as exc:
+                    _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)
+                    self._sync_failure(client, exc)
         if generation.shared_allowed and generation.epoch is not None and not written:
             written = None
         self._write_result(

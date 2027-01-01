@@ -52,40 +52,45 @@ def _bound_label(value: str, allowed: frozenset[str], fallback: str) -> str:
 class ResourceUsageTracker:
     """Thread-safe, bounded in-memory metrics for Postgres, Redis, Inngest & overhead."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock=None) -> None:
         self._lock = threading.Lock()
+        self._clock = clock
         self._started_at = time.time()
         self._billing_period = self._current_billing_period()
         self.reset()
 
-    @staticmethod
-    def _current_billing_period() -> str:
-        return datetime.now(timezone.utc).strftime("%Y-%m")
+    def _current_billing_period(self) -> str:
+        now = self._clock() if self._clock is not None else datetime.now(timezone.utc)
+        return now.astimezone(timezone.utc).strftime("%Y-%m")
+
+    def _rollover_locked(self, billing_period: str | None = None) -> bool:
+        """Atomically roll over counters while caller holds `self._lock`."""
+        current = billing_period or self._current_billing_period()
+        if current == self._billing_period:
+            return False
+        self._billing_period = current
+        self._pg = {
+            "queries_executed": 0,
+            "estimated_result_bytes": 0,
+            "rows_returned": 0,
+            "duration_ms_sum": 0.0,
+            "duration_ms_max": 0.0,
+            "failed_queries": 0,
+        }
+        self._redis["commands_total"] = 0
+        self._redis["lua_executions"] = 0
+        self._redis["commands_by_component"] = {k: 0 for k in sorted(_KNOWN_REDIS_COMPONENTS)}
+        self._redis["commands_by_type"] = {k: 0 for k in sorted(_KNOWN_REDIS_COMMANDS)}
+        self._inngest["function_executions"] = 0
+        self._inngest["step_executions"] = 0
+        self._inngest["failed_runs"] = 0
+        self._inngest["retries"] = 0
+        return True
 
     def maybe_rollover(self, billing_period: str | None = None) -> bool:
         """Roll over monthly counters cleanly when the UTC billing month advances."""
-        current = billing_period or self._current_billing_period()
         with self._lock:
-            if current == self._billing_period:
-                return False
-            self._billing_period = current
-            self._pg = {
-                "queries_executed": 0,
-                "estimated_result_bytes": 0,
-                "rows_returned": 0,
-                "duration_ms_sum": 0.0,
-                "duration_ms_max": 0.0,
-                "failed_queries": 0,
-            }
-            self._redis["commands_total"] = 0
-            self._redis["lua_executions"] = 0
-            self._redis["commands_by_component"] = {k: 0 for k in sorted(_KNOWN_REDIS_COMPONENTS)}
-            self._redis["commands_by_type"] = {k: 0 for k in sorted(_KNOWN_REDIS_COMMANDS)}
-            self._inngest["function_executions"] = 0
-            self._inngest["step_executions"] = 0
-            self._inngest["failed_runs"] = 0
-            self._inngest["retries"] = 0
-            return True
+            return self._rollover_locked(billing_period)
 
     def reset(self) -> None:
         with self._lock:
@@ -136,6 +141,7 @@ class ResourceUsageTracker:
         est = max(0, int(estimated_bytes or 0))
         row_count = max(0, int(rows or 0))
         with self._lock:
+            self._rollover_locked()
             self._pg["queries_executed"] += 1
             self._pg["estimated_result_bytes"] += est
             self._pg["rows_returned"] += row_count
@@ -160,6 +166,7 @@ class ResourceUsageTracker:
         comp_label = _bound_label(str(component or "").lower(), _KNOWN_REDIS_COMPONENTS, "other")
         delta = max(1, int(count or 1))
         with self._lock:
+            self._rollover_locked()
             self._redis["commands_total"] += delta
             self._redis["commands_by_component"][comp_label] += delta
             self._redis["commands_by_type"][cmd_label] += delta
@@ -201,6 +208,7 @@ class ResourceUsageTracker:
         retried: bool = False,
     ) -> None:
         with self._lock:
+            self._rollover_locked()
             self._inngest["function_executions"] += 1
             self._inngest["step_executions"] += max(0, int(steps or 0))
             if failed:

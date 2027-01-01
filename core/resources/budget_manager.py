@@ -155,8 +155,11 @@ class ResourceBudgetManager:
             exhaustion_date = current.date().isoformat()
         elif daily_rate > 0:
             days_until_exhaustion = remaining / daily_rate
-            exhaustion_dt = current + timedelta(days=days_until_exhaustion)
-            exhaustion_date = exhaustion_dt.date().isoformat()
+            if days_until_exhaustion > 3650:
+                exhaustion_date = None
+            else:
+                exhaustion_dt = current + timedelta(days=days_until_exhaustion)
+                exhaustion_date = exhaustion_dt.date().isoformat()
         else:
             days_until_exhaustion = None
             exhaustion_date = None

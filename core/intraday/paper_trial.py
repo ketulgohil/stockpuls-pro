@@ -383,14 +383,17 @@ class PaperTrialDesk(PaperTradingDesk):
                     int(payload.get("_revision", 0)),
                 )
                 with self._mutation_lock:
-                    current_key = (
+                    exec_key = (
                         int(getattr(self, "reset_generation", 0)),
                         int(getattr(self, "_revision", 0)),
                     )
+                    last_read_key = getattr(self, "_last_accepted_read_key", (0, 0))
+                    floor_key = max(exec_key, last_read_key)
                     # Store detached read projection without mutating shared execution desk
-                    # or clearing _persisted_critical_fingerprint.
-                    if (not self._authoritative_loaded) or incoming_key >= current_key:
+                    # or allowing read revisions to ever move backwards.
+                    if (not self._authoritative_loaded) or incoming_key >= floor_key:
                         self._read_projection_payload = payload
+                        self._last_accepted_read_key = incoming_key
                         self._authoritative_loaded = True
                         self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
                         from core.paper_read_snapshot import write_verified_snapshot

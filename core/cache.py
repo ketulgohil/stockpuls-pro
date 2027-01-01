@@ -69,6 +69,17 @@ def _record_cache_metric(name: str) -> None:
         cache_metrics[name] += 1
         if name == "redis_hits":
             cache_metrics["hits"] += 1
+    try:
+        from core.resources.usage_tracker import get_resource_tracker
+        tracker = get_resource_tracker()
+        if name in {"hits", "redis_hits"}:
+            tracker.record_redis_cache_event("hit")
+        elif name == "misses":
+            tracker.record_redis_cache_event("miss")
+        elif name == "fallbacks":
+            tracker.record_redis_cache_event("fallback")
+    except Exception:
+        pass
 
 
 def record_db_query(_operation: str, result_bytes: int = 0) -> None:
@@ -788,24 +799,14 @@ class Cache:
             or time.monotonic() < self._sync_next_connect_at
         ):
             return None
-        if self._sync_client is None:
-            try:
-                self._sync_client = redis_sync.Redis.from_url(
-                    REDIS_URL,
-                    decode_responses=True,
-                    socket_connect_timeout=_positive_env("REDIS_CONNECT_TIMEOUT", 3),
-                    socket_timeout=_positive_env("REDIS_SOCKET_TIMEOUT", 3),
-                    max_connections=int(_positive_env("REDIS_MAX_CONNECTIONS", 10)),
-                    retry=SyncRetry(ExponentialBackoff(cap=0.25), 1),
-                    retry_on_error=[RedisConnectionError, RedisTimeoutError],
-                )
-            except Exception:
-                self._sync_failure()
-        return self._sync_client
+        if self._sync_client is not None:
+            return self._sync_client
+        from core.resources.redis_manager import get_shared_sync_redis_client
+        return get_shared_sync_redis_client(REDIS_URL)
 
     def _sync_failure(self, failed_client=None):
         with self._sync_lock:
-            if failed_client is not None and self._sync_client is not failed_client:
+            if failed_client is not None and self._sync_client is not None and self._sync_client is not failed_client:
                 _record_cache_metric("redis_errors")
                 return
             client, self._sync_client = self._sync_client, None
@@ -817,6 +818,12 @@ class Cache:
                 client.close()
             except Exception:
                 logger.warning("Redis sync cache connection cleanup failed")
+        elif failed_client is not None:
+            try:
+                from core.resources.redis_manager import record_shared_sync_failure
+                record_shared_sync_failure(ConnectionError("redis sync failure"), failed_client)
+            except Exception:
+                pass
 
     def _begin_invalidation(self, cache_key: str) -> tuple[int, bool]:
         with self._state_lock:

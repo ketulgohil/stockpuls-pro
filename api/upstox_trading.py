@@ -353,15 +353,18 @@ async def close_paper_position(
 
 
 async def marked_manual_portfolio():
-    """Mark a detached read view; any stop/target fill uses the normal transaction."""
+    """Strictly read-only mark-to-market projection on a detached draft.
+
+    Never executes stop-loss or target fills on GET requests and never requires
+    execution authorization to inspect committed portfolio state.
+    """
     quotes = upstox_engine.get_latest_quotes()
-    account = await paper_repo.load_manual_account(for_execution=True)
+    account = await paper_repo.load_manual_account(for_execution=False)
     draft = paper_desk.draft(account)
     for pos in draft.positions:
         if pos["status"] != "OPEN":
             continue
         quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
-        validated = draft._validated_quote(pos["symbol"], quote) if quote else None
         if not quote:
             continue
         price = quote.get("last_price") or quote.get("ltp")
@@ -369,26 +372,54 @@ async def marked_manual_portfolio():
             continue
         pos["current_price"] = price
         pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
-        if validated and (price <= pos["stop_loss"] or price >= pos["target"]):
+
+    # Bootstrap verified snapshot from committed read without requiring a trade.
+    if isinstance(account, dict) and "positions" in account:
+        from core.paper_read_snapshot import write_verified_snapshot
+        try:
+            write_verified_snapshot(
+                "manual_desk",
+                paper_desk.storage_file,
+                account,
+                int(account.get("version", 0)),
+                int(account.get("reset_generation", 0)),
+            )
+        except Exception:
+            pass
+    return draft.get_summary()
+
+
+async def monitor_manual_paper_risk():
+    """Background risk monitor for manual paper stop-loss / target execution.
+
+    Runs only from the background worker loop, never from GET endpoints.
+    """
+    if paper_repo._execution_control("manual_desk").locally_blocked:
+        return 0
+    quotes = upstox_engine.get_latest_quotes()
+    if not quotes:
+        return 0
+    account = await paper_repo.load_manual_account(for_execution=True)
+    draft = paper_desk.draft(account)
+    closed = 0
+    for pos in draft.positions:
+        if pos["status"] != "OPEN":
+            continue
+        quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
+        validated = draft._validated_quote(pos["symbol"], quote) if quote else None
+        if not quote or not validated:
+            continue
+        price = quote.get("last_price") or quote.get("ltp")
+        if not isinstance(price, (int, float)) or price <= 0:
+            continue
+        if price <= pos["stop_loss"] or price >= pos["target"]:
             reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
             await close_paper_position(pos["id"], PaperCloseRequest(
                 reason=reason, exit_price=price,
                 idempotency_key=f"auto-close:{pos['id']}:{reason}",
             ))
-
-    # A close may race another fill. Build the response from one fresh committed
-    # account read rather than mixing the initial positions with later desk cash.
-    account = await paper_repo.load_manual_account(for_execution=True)
-    final_view = paper_desk.draft(account)
-    for pos in final_view.positions:
-        if pos["status"] != "OPEN":
-            continue
-        quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
-        price = quote.get("last_price") or quote.get("ltp") if quote else None
-        if isinstance(price, (int, float)) and price > 0:
-            pos["current_price"] = price
-            pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
-    return final_view.get_summary()
+            closed += 1
+    return closed
 
 @router.post(
     "/paper/reset",

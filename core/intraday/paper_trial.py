@@ -378,10 +378,28 @@ class PaperTrialDesk(PaperTradingDesk):
                 payload = load_state(self._db_key, authoritative=True)
                 if not isinstance(payload, dict):
                     raise PersistenceError("Paper trial account is unavailable")
+                incoming_key = (
+                    int(payload.get("reset_generation", 0)),
+                    int(payload.get("_revision", 0)),
+                )
                 with self._mutation_lock:
-                    self._load_trial_payload(payload)
-                    self._authoritative_loaded = True
-                    self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
+                    current_key = (
+                        int(getattr(self, "reset_generation", 0)),
+                        int(getattr(self, "_revision", 0)),
+                    )
+                    # Never let a slower refresh overwrite a newer committed revision.
+                    if (not self._authoritative_loaded) or incoming_key >= current_key:
+                        self._load_trial_payload(payload)
+                        self._authoritative_loaded = True
+                        self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
+                        from core.paper_read_snapshot import write_verified_snapshot
+                        write_verified_snapshot(
+                            "auto_trial",
+                            self.storage_file,
+                            payload,
+                            incoming_key[1],
+                            incoming_key[0],
+                        )
             except PersistenceError as exc:
                 self._authoritative_loaded = False
                 self._next_portfolio_probe = now + 30

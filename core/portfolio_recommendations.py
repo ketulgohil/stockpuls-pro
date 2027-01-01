@@ -378,7 +378,8 @@ async def daily_portfolio_recommendation_loop() -> None:
 
             due = now.time() >= SCAN_TIME
             already = store.has_completed_scan(trade_date)
-            if due and not already:
+            from core.workflows.guards import is_legacy_owner
+            if due and not already and is_legacy_owner("ai_recommendations"):
                 try:
                     await asyncio.to_thread(scan_portfolio_recommendations, "scheduled")
                 except Exception:

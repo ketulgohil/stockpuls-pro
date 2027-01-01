@@ -64,11 +64,30 @@ def _conservation_ttl_multiplier() -> float:
         return 4.0
 
 
+def _record_redis_cmd(command: str, component: str = "cache_async", *, failed: bool = False, is_lua: bool = False) -> None:
+    try:
+        from core.resources.usage_tracker import get_resource_tracker
+        get_resource_tracker().record_redis_command(command, component=component, failed=failed, is_lua=is_lua)
+    except Exception:
+        pass
+
+
 def _record_cache_metric(name: str) -> None:
     with _metrics_lock:
         cache_metrics[name] += 1
         if name == "redis_hits":
             cache_metrics["hits"] += 1
+    try:
+        from core.resources.usage_tracker import get_resource_tracker
+        tracker = get_resource_tracker()
+        if name in {"hits", "redis_hits"}:
+            tracker.record_redis_cache_event("hit")
+        elif name == "misses":
+            tracker.record_redis_cache_event("miss")
+        elif name == "fallbacks":
+            tracker.record_redis_cache_event("fallback")
+    except Exception:
+        pass
 
 
 def record_db_query(_operation: str, result_bytes: int = 0) -> None:
@@ -260,6 +279,12 @@ class RedisCache:
                 return True
             if time.monotonic() < self._next_connect_at:
                 return False
+            from core.resources.redis_manager import validate_redis_url
+            validation = validate_redis_url(self.url)
+            if not validation.valid:
+                await self._disconnect()
+                logger.warning("Redis cache URL rejected (reason=%s); using local fallback", validation.reason)
+                return False
             try:
                 retry = Retry(ExponentialBackoff(cap=0.25), 1)
                 client = redis.from_url(
@@ -293,8 +318,10 @@ class RedisCache:
             return False, None
         try:
             data = await self._client.get(key)
+            _record_redis_cmd("GET", "cache_async")
             return True, json.loads(data) if data is not None else None
         except Exception:
+            _record_redis_cmd("GET", "cache_async", failed=True)
             await self._disconnect()
             logger.warning("Redis GET failed; using local fallback")
             return False, None
@@ -332,10 +359,13 @@ class RedisCache:
                 if is_current is not None and not is_current():
                     return None
                 written = await client.eval(_FENCED_SET, 2, key, epoch_key, epoch, encoded, ttl or self.default_ttl)
+                _record_redis_cmd("EVAL", "cache_async", is_lua=True)
                 return True if written else None
             await client.set(key, encoded, ex=ttl or self.default_ttl)
+            _record_redis_cmd("SET", "cache_async")
             return True
         except Exception:
+            _record_redis_cmd("EVAL" if epoch_key is not None else "SET", "cache_async", failed=True, is_lua=epoch_key is not None)
             await self._disconnect()
             logger.warning("Redis SET failed; using local fallback")
             return False
@@ -346,10 +376,13 @@ class RedisCache:
         try:
             if epoch_key is not None:
                 await self._client.eval(_FENCED_DELETE, 2, key, epoch_key)
+                _record_redis_cmd("EVAL", "cache_async", is_lua=True)
             else:
                 await self._client.delete(key)
+                _record_redis_cmd("DEL", "cache_async")
             return True
         except Exception:
+            _record_redis_cmd("EVAL" if epoch_key is not None else "DEL", "cache_async", failed=True, is_lua=epoch_key is not None)
             await self._disconnect()
             logger.warning("Redis DELETE failed; local entries invalidated")
             return False
@@ -788,28 +821,19 @@ class Cache:
             or time.monotonic() < self._sync_next_connect_at
         ):
             return None
-        if self._sync_client is None:
-            try:
-                self._sync_client = redis_sync.Redis.from_url(
-                    REDIS_URL,
-                    decode_responses=True,
-                    socket_connect_timeout=_positive_env("REDIS_CONNECT_TIMEOUT", 3),
-                    socket_timeout=_positive_env("REDIS_SOCKET_TIMEOUT", 3),
-                    max_connections=int(_positive_env("REDIS_MAX_CONNECTIONS", 10)),
-                    retry=SyncRetry(ExponentialBackoff(cap=0.25), 1),
-                    retry_on_error=[RedisConnectionError, RedisTimeoutError],
-                )
-            except Exception:
-                self._sync_failure()
-        return self._sync_client
+        if self._sync_client is not None:
+            return self._sync_client
+        from core.resources.redis_manager import get_shared_sync_redis_client
+        return get_shared_sync_redis_client(REDIS_URL)
 
-    def _sync_failure(self, failed_client=None):
+    def _sync_failure(self, failed_client=None, exc: Optional[BaseException] = None):
         with self._sync_lock:
-            if failed_client is not None and self._sync_client is not failed_client:
+            if failed_client is not None and self._sync_client is not None and self._sync_client is not failed_client:
                 _record_cache_metric("redis_errors")
                 return
             client, self._sync_client = self._sync_client, None
-            self._sync_next_connect_at = time.monotonic() + 5
+            if client is not None:
+                self._sync_next_connect_at = time.monotonic() + 5
         _record_cache_metric("redis_errors")
         logger.warning("Redis sync cache unavailable; using local fallback")
         if client is not None:
@@ -817,6 +841,12 @@ class Cache:
                 client.close()
             except Exception:
                 logger.warning("Redis sync cache connection cleanup failed")
+        elif failed_client is not None:
+            try:
+                from core.resources.redis_manager import record_shared_sync_failure
+                record_shared_sync_failure(exc or ConnectionError("redis sync failure"), failed_client)
+            except Exception:
+                pass
 
     def _begin_invalidation(self, cache_key: str) -> tuple[int, bool]:
         with self._state_lock:
@@ -990,9 +1020,14 @@ class Cache:
         if client is not None and (pending is None or self._invalidate_redis_sync(client, cache_key, pending)[0]):
             try:
                 data = client.get(cache_key)
+                _record_redis_cmd("GET", "cache_sync")
+                if self._sync_client is None:
+                    from core.resources.redis_manager import record_shared_sync_success
+                    record_shared_sync_success()
                 return self._read_result(cache_key, version, True, json.loads(data) if data is not None else None)
-            except Exception:
-                self._sync_failure(client)
+            except Exception as exc:
+                _record_redis_cmd("GET", "cache_sync", failed=True)
+                self._sync_failure(client, exc)
         return self._read_result(cache_key, version, False)
 
     def set(self, key: str, value: Any, *, generation: Optional[_FillGeneration] = None):
@@ -1023,9 +1058,14 @@ class Cache:
                         _FENCED_SET, 2, cache_key, self._epoch_key,
                         generation.epoch, encoded, effective_ttl,
                     )
+                    _record_redis_cmd("EVAL", "cache_sync", is_lua=True)
+                    if self._sync_client is None:
+                        from core.resources.redis_manager import record_shared_sync_success
+                        record_shared_sync_success()
                     written = True if committed else None
-                except Exception:
-                    self._sync_failure(client)
+                except Exception as exc:
+                    _record_redis_cmd("EVAL", "cache_sync", failed=True, is_lua=True)
+                    self._sync_failure(client, exc)
         if generation.shared_allowed and generation.epoch is not None and not written:
             written = None
         self._write_result(

@@ -44,7 +44,7 @@ from api import (
     correlation, breadth, fundamentals, analysis, alerts, export, ai, gemini, advanced, more, features,
     mutual_funds, block_deals, quarterly_results, screener_strategies, downstox, sentinel, upstox_trading,
     exit, budget, risk, scanner, entry, timemachine, analyst, alerts, broker, institutional, news, dashboard, auth,
-    portfolio_recommendations, paper_trading, gold, experiment, strategy_lab, strategy_lab_analysis, creator_monitoring, strategy_lab_indicators, strategy_lab_strategies, strategy_lab_paper, strategy_lab_reports, chart_workspace, nse_mcp, users
+    portfolio_recommendations, paper_trading, gold, experiment, strategy_lab, strategy_lab_analysis, creator_monitoring, strategy_lab_indicators, strategy_lab_strategies, strategy_lab_paper, strategy_lab_reports, chart_workspace, nse_mcp, users, resources
 )
 from core.auth import verify_api_key
 import inngest.fast_api
@@ -60,12 +60,14 @@ from core.trader_core import IST, get_session_phase
 from core.portfolio_recommendations import daily_portfolio_recommendation_loop
 from starlette.requests import Request
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import event
-from core.cache import metrics_snapshot, record_db_query, record_db_result_bytes
+from sqlalchemy import event, text
+from core.cache import MemoryCache, metrics_snapshot, record_db_query, record_db_result_bytes
 from core.db_usage import (
     conservation_policy, end_request, flush_usage, provider_snapshot,
     request_metrics_snapshot, start_request, usage_snapshot,
 )
+from core.resources.health import EventLoopLagMonitor, record_startup_duration_ms
+from core.resources.redis_manager import close_shared_sync_redis_client
 from db.database import async_engine, sync_engine
 from db.models import AppStateRecord
 
@@ -272,6 +274,7 @@ app.state.worker_runtime = worker_runtime
 
 _WORKER_TASK_NAMES = (
     "portfolio_recommendation_task",
+    "manual_paper_risk_task",
     "paper_trial_task",
     "paper_discovery_task",
     "paper_trial_backfill_task",
@@ -286,10 +289,15 @@ _WORKER_TASK_NAMES = (
 
 async def _start_background_workers():
     sentinel_engine.start()
+    from core.workflows.guards import is_legacy_owner
     from core.db_usage import neon_quota_refresh_loop
-    app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
-    app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
+    if is_legacy_owner("resource_monitoring"):
+        app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
+    if is_legacy_owner("daily_scan"):
+        app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
+    # Real-time risk monitoring MUST NEVER be disabled by Inngest flags.
     app.state.paper_trial_task = asyncio.create_task(paper_trading.paper_trial_loop())
+    app.state.manual_paper_risk_task = asyncio.create_task(upstox_trading.manual_paper_risk_loop())
     from core.intraday.paper_telegram import paper_telegram_loop
     from core.cache import RedisWakeup
     app.state.redis_wakeup = RedisWakeup()
@@ -297,13 +305,16 @@ async def _start_background_workers():
         paper_telegram_loop(paper_trading.trial_desk.storage_file, wakeup=app.state.redis_wakeup)
     )
     app.state.paper_trial_backfill_task = asyncio.create_task(paper_trading.paper_trial_backfill_loop())
+    # Always run daily_portfolio_recommendation_loop so pending outcome evaluations
+    # continue even when scheduled scans are owned by Inngest (loop gates scans internally).
     app.state.portfolio_recommendation_task = asyncio.create_task(daily_portfolio_recommendation_loop())
     from core.strategy_lab.inbox_watcher import inbox_watcher_loop
     app.state.strategy_lab_inbox_task = asyncio.create_task(inbox_watcher_loop())
     from core.telegram_bot import telegram_bot_loop
     app.state.telegram_bot_task = asyncio.create_task(telegram_bot_loop())
     from core.telegram_digest import telegram_digest_loop
-    app.state.telegram_digest_task = asyncio.create_task(telegram_digest_loop())
+    if is_legacy_owner("market_report"):
+        app.state.telegram_digest_task = asyncio.create_task(telegram_digest_loop())
     app.state.alerts_monitor_task = asyncio.create_task(alerts.alert_monitor_loop())
     if upstox_engine.client.is_authenticated:
         upstox_engine.start()
@@ -341,13 +352,18 @@ async def _stop_background_workers():
 
 @app.on_event("startup")
 async def startup_event():
+    startup_t0 = time.monotonic()
     print("🚀 StockPulse Pro started successfully!")
+    lag_monitor = EventLoopLagMonitor(interval_seconds=1.0)
+    app.state.event_loop_lag_monitor = lag_monitor
+    lag_monitor.start()
     disable_workers = os.getenv("STOCKPULSE_DISABLE_WORKERS", "0").strip() == "1"
     is_owner = await worker_runtime.start(
         _start_background_workers,
         _stop_background_workers,
         disabled=disable_workers,
     )
+    record_startup_duration_ms((time.monotonic() - startup_t0) * 1000.0)
     if disable_workers:
         print("ℹ️  Background workers disabled (STOCKPULSE_DISABLE_WORKERS=1).")
     elif not is_owner:
@@ -356,8 +372,12 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
+    lag_monitor = getattr(app.state, "event_loop_lag_monitor", None)
+    if lag_monitor is not None:
+        await lag_monitor.stop()
     await worker_runtime.stop()
     flush_usage()
+    close_shared_sync_redis_client()
 
 app.include_router(stocks.router)
 app.include_router(screener.router)
@@ -414,12 +434,19 @@ app.include_router(experiment.router)
 app.include_router(chart_workspace.router)
 app.include_router(nse_mcp.router)
 app.include_router(users.router)
+app.include_router(resources.router)
 
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
-inngest.fast_api.serve(app, inngest_client, inngest_functions)
+from core.workflows.config import load_inngest_config
+from core.workflows.registry import build_registered_functions
+
+if load_inngest_config().enabled:
+    _active_inngest_fns = build_registered_functions()
+    if _active_inngest_fns:
+        inngest.fast_api.serve(app, inngest_client, _active_inngest_fns)
 
 
 # ===== WebSocket Live Price Streaming =====
@@ -462,30 +489,29 @@ ws_manager = ConnectionManager()
 LIVE_PRICE_POLL_SECONDS = 3
 DEFAULT_LIVE_SYMBOLS = ["^NSEI", "^NSEBANK", "^BSESN"]
 
-# In-memory quote cache to avoid Upstox rate limits (UDAPI10005)
-_live_price_cache = {}
+# Bounded in-memory quote cache to avoid Upstox rate limits (UDAPI10005)
 _live_price_cache_ttl = 5  # seconds
+_live_price_cache = MemoryCache(ttl_seconds=_live_price_cache_ttl, max_size=500)
 
 
 async def _fetch_live_prices(symbols):
-    """Fetch legacy-shaped quotes off the event loop, with caching."""
-    now = time.time()
+    """Fetch legacy-shaped quotes off the event loop, with bounded caching."""
     symbols = list(symbols)
-    
-    # Check cache first
+
+    # Check bounded L1 cache first
     to_fetch = []
     cached_results = {}
     for sym in symbols:
         entry = _live_price_cache.get(sym)
-        if entry and (now - entry["ts"]) < _live_price_cache_ttl:
-            cached_results[sym] = entry["data"]
+        if entry is not None:
+            cached_results[sym] = entry
         else:
             to_fetch.append(sym)
-    
+
     if to_fetch:
         prices_raw = await asyncio.to_thread(upstox_data.get_quotes, to_fetch)
         for sym, q in prices_raw.items():
-            _live_price_cache[sym] = {"ts": now, "data": q}
+            _live_price_cache.set(sym, q, ttl=_live_price_cache_ttl)
             cached_results[sym] = q
     
     return {
@@ -728,7 +754,7 @@ async def websocket_chart(websocket: WebSocket):
 async def get_option_chain(expiry: str = None):
     """Get option chain data for NIFTY/BANKNIFTY"""
     try:
-        return upstox_data.get_option_chain("^NSEI", expiry=expiry)
+        return await asyncio.to_thread(upstox_data.get_option_chain, "^NSEI", expiry=expiry)
     except Exception as e:
         return {"error": str(e)}
 
@@ -818,7 +844,7 @@ async def get_market_pulse():
     }
 
     try:
-        quotes = upstox_data.get_quotes(["^NSEI", "^NSEBANK", "^BSESN", "^INDIAVIX"])
+        quotes = await asyncio.to_thread(upstox_data.get_quotes, ["^NSEI", "^NSEBANK", "^BSESN", "^INDIAVIX"])
 
         # Check NIFTY trend
         nifty = quotes.get("^NSEI")
@@ -899,7 +925,7 @@ async def get_market_pulse():
 
 
 @app.get("/health")
-def health():
+async def health():
     return {
         "status": "ok",
         "version": "5.0.0",

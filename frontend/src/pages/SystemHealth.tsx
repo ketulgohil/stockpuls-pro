@@ -1,0 +1,401 @@
+import { useQuery } from '@tanstack/react-query';
+import { RefreshCw, Server, Database, Activity, AlertTriangle } from 'lucide-react';
+import { api, ApiError } from '@/api/client';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardBody, CardHeader } from '@/components/ui/card';
+import { Spinner } from '@/components/ui/spinner';
+
+interface ProviderMetric {
+  provider: string;
+  unit: string;
+  provider_reported: number | null;
+  app_estimated: number;
+  source: string;
+  stale: boolean;
+  observed_at: string | null;
+  error?: string | null;
+}
+
+interface BudgetForecast {
+  resource: string;
+  unit: string;
+  consumed: number;
+  monthly_allowance: number;
+  operating_target: number;
+  remaining: number;
+  utilization_ratio: number;
+  daily_burn_rate: number;
+  projected_month_end: number;
+  projected_month_end_ratio: number;
+  projected_exhaustion_date: string | null;
+  days_until_exhaustion: number | null;
+  measurement_source: string;
+}
+
+interface ResourceStatusResponse {
+  captured_at: string;
+  providers: Record<string, ProviderMetric>;
+  forecasts: Record<string, BudgetForecast>;
+  policy: {
+    states: Record<string, string>;
+  };
+  postgres: {
+    queries_executed: number;
+    estimated_result_bytes: number;
+    failed_queries: number;
+    duration_ms_avg: number;
+    pools?: Record<string, { pool_size?: number; active_connections?: number; idle_connections?: number; overflow_connections?: number }>;
+  };
+  redis: {
+    commands_total: number;
+    lua_executions: number;
+    command_failures: number;
+    connection_failures: number;
+    cache_hits: number;
+    cache_misses: number;
+    cache_fallbacks: number;
+    commands_by_component: Record<string, number>;
+    shared_sync_circuit_breaker: {
+      open: boolean;
+      failures: number;
+      retry_in_seconds: number;
+      last_error_class: string | null;
+    };
+  };
+  inngest: {
+    function_executions: number;
+    step_executions: number;
+    failed_runs: number;
+    retries: number;
+    queue_depth: number;
+    enabled?: boolean;
+    monthly_budget?: number;
+    workflows?: {
+      succeeded: number;
+      deferred: number;
+      last_success_at: number | null;
+      last_duration_ms: number;
+    };
+  };
+  paper_safety?: {
+    execution_suspended?: boolean;
+    requires_reconciliation?: boolean;
+    last_successful_sync_at?: string | null;
+    authoritative_loaded?: boolean;
+    status?: string;
+  };
+  runtime: {
+    deployment_version: string;
+    startup_duration_ms: number | null;
+    cpu_user_seconds: number;
+    cpu_system_seconds: number;
+    memory_rss_bytes: number | null;
+    worker_status: string;
+    worker_is_owner: boolean;
+    event_loop_lag: {
+      last_lag_ms: number;
+      avg_lag_ms: number;
+      max_lag_ms: number;
+      samples: number;
+    } | null;
+  };
+  observability_overhead: {
+    record_calls: number;
+    flush_count: number;
+    last_flush_duration_ms: number;
+  };
+}
+
+function policyBadgeVariant(state?: string): BadgeProps['variant'] {
+  if (state === 'healthy') return 'success';
+  if (state === 'conservation' || state === 'unknown') return 'warning';
+  if (state === 'restricted' || state === 'critical' || state === 'unavailable') return 'destructive';
+  return 'default';
+}
+
+function formatAmount(value: number, unit: string): string {
+  if (unit === 'bytes') {
+    if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)} GB`;
+    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} MB`;
+    if (value >= 1_000) return `${(value / 1_000).toFixed(1)} KB`;
+    return `${Math.round(value)} B`;
+  }
+  return Math.round(value).toLocaleString();
+}
+
+const PROVIDER_LABELS: Record<string, string> = {
+  neon_transfer: 'Neon Transfer',
+  upstash_redis: 'Upstash Redis',
+  inngest: 'Inngest Executions',
+};
+
+export default function SystemHealth() {
+  const query = useQuery<ResourceStatusResponse>({
+    queryKey: ['system-health', 'resources-status'],
+    queryFn: () => api.get<ResourceStatusResponse>('/resources/status'),
+    staleTime: 30_000,
+    refetchInterval: (q) =>
+      q.state.error instanceof ApiError && (q.state.error.status === 401 || q.state.error.status === 403)
+        ? false
+        : 60_000,
+  });
+
+  if (query.isLoading) {
+    return (
+      <Card>
+        <CardBody className="flex items-center justify-center gap-2 py-12" role="status">
+          <Spinner size="md" />
+          <span>Loading system health metrics…</span>
+        </CardBody>
+      </Card>
+    );
+  }
+
+  if (query.isError) {
+    const isAuth =
+      query.error instanceof ApiError && (query.error.status === 401 || query.error.status === 403);
+    return (
+      <Card>
+        <CardBody className="flex flex-col items-center gap-3 py-10 text-center">
+          <AlertTriangle className="h-6 w-6 text-warning" />
+          <p className="font-medium">
+            {isAuth
+              ? 'Operator API key required to view System Health & Resource Usage.'
+              : 'System health metrics are currently unavailable.'}
+          </p>
+          {!isAuth && (
+            <Button variant="outline" size="sm" onClick={() => query.refetch()}>
+              Retry
+            </Button>
+          )}
+        </CardBody>
+      </Card>
+    );
+  }
+
+  const data = query.data;
+  if (!data) return null;
+
+  const totalCacheLookups = data.redis.cache_hits + data.redis.cache_misses;
+  const cacheHitRatio = totalCacheLookups > 0
+    ? ((data.redis.cache_hits / totalCacheLookups) * 100).toFixed(1)
+    : '0.0';
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">System Health &amp; Resource Usage</h1>
+          <p className="text-sm text-muted-foreground">
+            Operator view • Version {data.runtime.deployment_version} • Captured{' '}
+            {new Date(data.captured_at).toLocaleTimeString()}
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => query.refetch()}
+          disabled={query.isFetching}
+          className="gap-2"
+        >
+          <RefreshCw className={`h-4 w-4 ${query.isFetching ? 'animate-spin' : ''}`} />
+          Refresh
+        </Button>
+      </div>
+
+      <section aria-label="Provider Quotas" className="grid gap-4 md:grid-cols-3">
+        {(['neon_transfer', 'upstash_redis', 'inngest'] as const).map((key) => {
+          const metric = data.providers[key];
+          const forecast = data.forecasts[key];
+          const policyState = data.policy.states[key] ?? 'unknown';
+          if (!metric || !forecast) return null;
+          return (
+            <Card key={key}>
+              <CardHeader className="flex flex-row items-center justify-between pb-2">
+                <span className="font-medium">{PROVIDER_LABELS[key] ?? key}</span>
+                <Badge variant={policyBadgeVariant(policyState)} size="sm">
+                  {policyState.toUpperCase()}
+                </Badge>
+              </CardHeader>
+              <CardBody className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Consumed</span>
+                  <span className="font-medium">{formatAmount(forecast.consumed, forecast.unit)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Allowance</span>
+                  <span>{formatAmount(forecast.monthly_allowance, forecast.unit)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Remaining</span>
+                  <span>{formatAmount(forecast.remaining, forecast.unit)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Projected Month-End</span>
+                  <span>{formatAmount(forecast.projected_month_end, forecast.unit)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Projected Exhaustion</span>
+                  <span>{forecast.projected_exhaustion_date ?? 'N/A'}</span>
+                </div>
+                <div className="flex justify-between text-xs text-muted-foreground pt-1 border-t">
+                  <span>Source: {metric.source}</span>
+                  <span>{metric.stale ? 'Stale' : 'Current'}</span>
+                </div>
+              </CardBody>
+            </Card>
+          );
+        })}
+      </section>
+
+      <section aria-label="Operational Metrics" className="grid gap-4 md:grid-cols-3">
+        <Card>
+          <CardHeader className="flex flex-row items-center gap-2 pb-2 font-medium">
+            <Database className="h-4 w-4 text-info" />
+            PostgreSQL (App-Estimated)
+          </CardHeader>
+          <CardBody className="space-y-1.5 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Queries</span>
+              <span>{data.postgres.queries_executed.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Est. Bytes</span>
+              <span>{formatAmount(data.postgres.estimated_result_bytes, 'bytes')}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Failed Queries</span>
+              <span>{data.postgres.failed_queries}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Avg Duration</span>
+              <span>{data.postgres.duration_ms_avg.toFixed(2)} ms</span>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center gap-2 pb-2 font-medium">
+            <Activity className="h-4 w-4 text-bullish" />
+            Redis &amp; Cache Health
+          </CardHeader>
+          <CardBody className="space-y-1.5 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Commands / Lua</span>
+              <span>
+                {data.redis.commands_total} / {data.redis.lua_executions}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Cache Hit Ratio</span>
+              <span>{cacheHitRatio}%</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Fallbacks / Failures</span>
+              <span>
+                {data.redis.cache_fallbacks} / {data.redis.command_failures}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Circuit Breaker</span>
+              <Badge variant={data.redis.shared_sync_circuit_breaker.open ? 'destructive' : 'success'} size="sm">
+                {data.redis.shared_sync_circuit_breaker.open ? 'OPEN' : 'CLOSED'}
+              </Badge>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center gap-2 pb-2 font-medium">
+            <Server className="h-4 w-4 text-warning" />
+            Runtime &amp; Workers
+          </CardHeader>
+          <CardBody className="space-y-1.5 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Worker Status</span>
+              <span>
+                {data.runtime.worker_status} ({data.runtime.worker_is_owner ? 'owner' : 'standby'})
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Startup Duration</span>
+              <span>
+                {data.runtime.startup_duration_ms != null
+                  ? `${data.runtime.startup_duration_ms.toFixed(0)} ms`
+                  : 'N/A'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Event-Loop Lag (avg/max)</span>
+              <span>
+                {data.runtime.event_loop_lag
+                  ? `${data.runtime.event_loop_lag.avg_lag_ms.toFixed(1)} / ${data.runtime.event_loop_lag.max_lag_ms.toFixed(1)} ms`
+                  : 'N/A'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">RSS Memory</span>
+              <span>
+                {data.runtime.memory_rss_bytes != null
+                  ? formatAmount(data.runtime.memory_rss_bytes, 'bytes')
+                  : 'N/A'}
+              </span>
+            </div>
+          </CardBody>
+        </Card>
+      </section>
+
+      <section aria-label="Workflows and Safety" className="grid gap-4 md:grid-cols-2">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2 font-medium">
+            <span>Inngest Workflows</span>
+            <Badge variant={data.inngest.enabled ? 'info' : 'default'} size="sm">
+              {data.inngest.enabled ? 'ENABLED' : 'DISABLED'}
+            </Badge>
+          </CardHeader>
+          <CardBody className="space-y-1.5 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Executions / Steps</span>
+              <span>
+                {data.inngest.function_executions} / {data.inngest.step_executions}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Deferred / Failed / Retried</span>
+              <span>
+                {data.inngest.workflows?.deferred ?? 0} / {data.inngest.failed_runs} / {data.inngest.retries}
+              </span>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2 font-medium">
+            <span>Paper Execution Safety</span>
+            <Badge
+              variant={data.paper_safety?.execution_suspended ? 'destructive' : 'success'}
+              size="sm"
+            >
+              {data.paper_safety?.execution_suspended ? 'SUSPENDED' : 'ACTIVE'}
+            </Badge>
+          </CardHeader>
+          <CardBody className="space-y-1.5 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Reconciliation Required</span>
+              <span>{data.paper_safety?.requires_reconciliation ? 'Yes' : 'No'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Last Auth Sync</span>
+              <span>
+                {data.paper_safety?.last_successful_sync_at
+                  ? new Date(data.paper_safety.last_successful_sync_at).toLocaleTimeString()
+                  : 'N/A'}
+              </span>
+            </div>
+          </CardBody>
+        </Card>
+      </section>
+    </div>
+  );
+}

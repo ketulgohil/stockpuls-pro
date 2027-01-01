@@ -287,6 +287,13 @@ class PaperTradingDesk:
         self._load_account_payload({**self._projection_defaults(), **account})
         self._account_version = version
         _write_json_cache(self.storage_file, self._account_payload())
+        if self.authoritative and "positions" in account:
+            from core.paper_read_snapshot import write_verified_snapshot
+
+            write_verified_snapshot(
+                "manual_desk", self.storage_file, account,
+                version, int(account.get("reset_generation", 0)),
+            )
 
     def _persist_state(self):
         if self._staging:

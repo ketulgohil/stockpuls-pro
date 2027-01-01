@@ -46,6 +46,7 @@ const lazyPages: Record<string, () => Promise<{ default: ComponentType }>> = {
   news: () => import('@/pages/News'),
   'ai-analysis': () => import('@/pages/AIAnalysis'),
   ipo: () => import('@/pages/IPO'),
+  'system-health': () => import('@/pages/SystemHealth'),
   tools: () => import('@/pages/Tools'),
 };
 

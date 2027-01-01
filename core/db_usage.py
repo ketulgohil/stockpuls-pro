@@ -107,15 +107,24 @@ end
 for period = 1, #KEYS do
   for field = 1, #fields do
     local index = (period - 1) * #fields + field
-    local current = tonumber(redis.call('HGET', KEYS[period], fields[field]) or '0')
+    local raw_current = redis.call('HGET', KEYS[period], fields[field])
+    local current = tonumber(raw_current or '0')
     local checkpoint = tonumber(ARGV[index])
     local delta = tonumber(ARGV[#KEYS * #fields + index])
     local value = math.max(current, checkpoint)
     if apply_delta then
       value = value + delta
     end
-    redis.call('HSET', KEYS[period], fields[field], value)
+    if raw_current == false or value ~= current then
+      redis.call('HSET', KEYS[period], fields[field], value)
+    end
     result[index] = value
+  end
+  if operation ~= '' and apply_delta then
+    local ttl = (period == 1) and 3888000 or 34560000
+    if redis.call('TTL', KEYS[period]) < 0 then
+      redis.call('EXPIRE', KEYS[period], ttl)
+    end
   end
 end
 return result
@@ -142,6 +151,12 @@ return result
         except (OSError, ValueError, TypeError):
             pass
         self._visible_data = json.loads(json.dumps(self.data))
+        if isinstance(self.data.get("_resource_monthly"), dict):
+            try:
+                from core.resources.usage_tracker import get_resource_tracker
+                get_resource_tracker().restore_monthly_state(self.data["_resource_monthly"])
+            except Exception:
+                pass
 
     @contextmanager
     def _file_lock(self):
@@ -165,11 +180,11 @@ return result
                 return None
             if cache.redis_sync is None:
                 return None
-            self.redis_client = cache.redis_sync.Redis.from_url(
-                cache.REDIS_URL, decode_responses=True, socket_connect_timeout=1,
-                socket_timeout=1,
-            )
-            return self.redis_client
+            from core.resources.redis_manager import get_shared_sync_redis_client
+            client = get_shared_sync_redis_client(cache.REDIS_URL)
+            if client is not None:
+                return client
+            return None
         except Exception:
             return None
 
@@ -192,8 +207,21 @@ return result
             if not provided_checkpoints:
                 checkpoints.extend(int(entry.get(field, 0)) for field in self._FIELDS)
             increments.extend(int(delta.get(field, 0)) for field in self._FIELDS)
+        try:
+            from core.resources.usage_tracker import get_resource_tracker
+            get_resource_tracker().record_redis_command(
+                "EVAL", component="usage_tracker", is_lua=True,
+            )
+        except Exception:
+            pass
         result = client.eval(self._REDIS_RECONCILE_AND_INCREMENT, len(keys),
                              *keys, *checkpoints, *increments, operation_id)
+        if self.redis_client is None:
+            try:
+                from core.resources.redis_manager import record_shared_sync_success
+                record_shared_sync_success()
+            except Exception:
+                pass
         if result and isinstance(result[0], dict):
             totals = result
         else:
@@ -282,8 +310,22 @@ return result
                     client, normalized_periods, delta, operation_id, checkpoints,
                 )
                 return True
-            except Exception:
-                self.redis_client = None
+            except Exception as exc:
+                if self.redis_client is None:
+                    try:
+                        from core.resources.redis_manager import record_shared_sync_failure
+                        record_shared_sync_failure(exc, client)
+                    except Exception:
+                        pass
+                else:
+                    self.redis_client = None
+                try:
+                    from core.resources.usage_tracker import get_resource_tracker
+                    get_resource_tracker().record_redis_command(
+                        "EVAL", component="usage_tracker", failed=True, is_lua=True,
+                    )
+                except Exception:
+                    pass
                 logger.warning("Database usage Redis atomic update failed; using file checkpoint")
         return self._file_apply(
             normalized_periods, delta, operation_id,
@@ -373,9 +415,9 @@ return result
 
     def _flush_if_due(self):
         try:
-            interval = max(0.0, float(os.getenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "30")))
+            interval = max(0.0, float(os.getenv("DB_USAGE_FLUSH_INTERVAL_SECONDS", "120")))
         except ValueError:
-            interval = 30.0
+            interval = 120.0
         if time.monotonic() - self.last_flush >= interval:
             self.flush()
 
@@ -389,7 +431,14 @@ return result
                 file_lock = None
         client = None if file_locked else self._redis()
         redis_reconciled = False
-        if client is not None and file_lock is not None:
+        has_file_operations = False
+        if file_lock is not None:
+            try:
+                shared_preview = json.loads(self.path.read_text())
+                has_file_operations = bool(shared_preview.get("_usage_operations"))
+            except (OSError, ValueError, TypeError):
+                has_file_operations = False
+        if client is not None and file_lock is not None and (self._dirty_periods or has_file_operations):
             try:
                 self._replay_file_operations(client, file_locked=True)
                 current_day, current_month = self._period()
@@ -402,10 +451,20 @@ return result
                             client, (("daily", key), ("monthly", key[:7])), {},
                         )
                 redis_reconciled = True
-            except Exception:
+            except Exception as exc:
                 logger.warning("Database usage Redis checkpoint read failed; preserving local checkpoint")
-                self.redis_client = None
+                if self.redis_client is None:
+                    try:
+                        from core.resources.redis_manager import record_shared_sync_failure
+                        record_shared_sync_failure(exc, client)
+                    except Exception:
+                        pass
+                else:
+                    self.redis_client = None
                 client = None
+        elif client is not None and file_lock is not None:
+            # No pending deltas and no file-only operations to replay: skip Redis completely.
+            redis_reconciled = True
         if file_lock is not None:
             try:
                 try:
@@ -454,6 +513,17 @@ return result
             self.path.parent.mkdir(parents=True, exist_ok=True)
             checkpoint = dict(self.data)
             checkpoint["_checkpoint_version"] = 1
+            try:
+                from core.resources.usage_tracker import get_resource_tracker, merge_monthly_states
+                rt = get_resource_tracker()
+                local_rm = rt.export_monthly_state()
+                shared_rm = self.data.get("_resource_monthly")
+                merged_rm = merge_monthly_states(local_rm, shared_rm)
+                checkpoint["_resource_monthly"] = merged_rm
+                # Immediately update this worker's peer view so live quota checks see combined totals.
+                rt.restore_monthly_state(merged_rm)
+            except Exception:
+                pass
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
                                              prefix=f".{self.path.name}.", delete=False) as temp:
                 temp_path = temp.name

@@ -297,6 +297,9 @@ class PaperTrialDesk(PaperTradingDesk):
 
     def __init__(self, storage_file, db_key: Optional[str] = None):
         self._db_key = db_key
+        self._authoritative_loaded = False
+        self._last_successful_sync_at = None
+        self._next_portfolio_probe = 0.0
         self._execution_control = PaperExecutionControl(
             "auto_trial" if db_key == "paper_auto_trial" else db_key, storage_file,
         ) if db_key else None
@@ -347,12 +350,92 @@ class PaperTrialDesk(PaperTradingDesk):
             return
         try:
             # Load the committed state for inspection even when execution is blocked.
-            self._load_trial_payload(load_state(self._db_key, authoritative=True))
+            payload = load_state(self._db_key, authoritative=True)
+            if not isinstance(payload, dict):
+                raise PersistenceError("Paper trial account is unavailable")
+            self._load_trial_payload(payload)
+            self._authoritative_loaded = True
+            self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
             with self._execution_transaction():
                 pass
         except PersistenceError as exc:
+            if not self._authoritative_loaded:
+                self._next_portfolio_probe = time.monotonic() + 5
             self._handle_persistence_failure(exc)
         self._hwm_needs_persist = False
+
+    def portfolio_view(self):
+        """Read-only availability; no snapshot may become execution state."""
+        from core.paper_read_snapshot import read_verified_snapshot
+        from core.state_store import load_state
+
+        if self._db_key is None:
+            return self.review()
+        now = time.monotonic()
+        if now >= self._next_portfolio_probe:
+            self._next_portfolio_probe = now + 30
+            try:
+                payload = load_state(self._db_key, authoritative=True)
+                if not isinstance(payload, dict):
+                    raise PersistenceError("Paper trial account is unavailable")
+                incoming_key = (
+                    int(payload.get("reset_generation", 0)),
+                    int(payload.get("_revision", 0)),
+                )
+                with self._mutation_lock:
+                    exec_key = (
+                        int(getattr(self, "reset_generation", 0)),
+                        int(getattr(self, "_revision", 0)),
+                    )
+                    last_read_key = getattr(self, "_last_accepted_read_key", (0, 0))
+                    floor_key = max(exec_key, last_read_key)
+                    # Store detached read projection without mutating shared execution desk
+                    # or allowing read revisions to ever move backwards.
+                    if (not self._authoritative_loaded) or incoming_key >= floor_key:
+                        self._read_projection_payload = payload
+                        self._last_accepted_read_key = incoming_key
+                        self._authoritative_loaded = True
+                        self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
+                        from core.paper_read_snapshot import write_verified_snapshot
+                        write_verified_snapshot(
+                            "auto_trial",
+                            self.storage_file,
+                            payload,
+                            incoming_key[1],
+                            incoming_key[0],
+                        )
+            except PersistenceError as exc:
+                self._authoritative_loaded = False
+                self._next_portfolio_probe = now + 30
+                self._handle_persistence_failure(exc)
+        suspended = self._execution_control.locally_blocked
+        projection = getattr(self, "_read_projection_payload", None)
+        if self._authoritative_loaded:
+            if isinstance(projection, dict):
+                draft = self.draft(projection)
+                draft._load_trial_payload(projection)
+                review_data = draft.review()
+            else:
+                review_data = self.review()
+            return {
+                **review_data, "data_status": "fresh", "data_source": "postgres",
+                "last_successful_sync_at": self._last_successful_sync_at,
+                "snapshot_at": None, "execution_suspended": suspended,
+                "suspension_reason": "persistence_failure" if suspended else None,
+                "requires_reconciliation": suspended,
+            }
+        snapshot = read_verified_snapshot("auto_trial", self.storage_file)
+        if snapshot is None:
+            return None
+        draft = self.draft(snapshot["payload"])
+        draft._load_trial_payload(snapshot["payload"])
+        return {
+            **draft.review(), "data_status": "stale", "data_source": "local_snapshot",
+            "last_successful_sync_at": snapshot["snapshot_at"],
+            "snapshot_at": snapshot["snapshot_at"],
+            "execution_suspended": True, "suspension_reason": "database_unavailable",
+            "requires_reconciliation": True,
+        }
 
     def _load_trial_payload(self, data):
         if not isinstance(data, dict):
@@ -601,6 +684,12 @@ class PaperTrialDesk(PaperTradingDesk):
             if not persisted:
                 raise PersistenceError("Paper trial authoritative state persistence failed")
             self._revision = next_revision
+            from core.paper_read_snapshot import write_verified_snapshot
+            write_verified_snapshot(
+                "auto_trial", self.storage_file,
+                {**payload, "_revision": next_revision},
+                next_revision, int(payload.get("reset_generation", 0)),
+            )
         else:
             save_state(None, payload, cache_path=self.storage_file)
         self.equity_high_water_mark_persisted = True

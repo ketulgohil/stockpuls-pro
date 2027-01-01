@@ -682,7 +682,16 @@ async def get_eligible_stocks(indicator: Optional[str] = None):
 
 @router.get("/auto-trial")
 async def get_auto_trial(auth: bool = Depends(verify_api_key)):
-    return trial_desk.review()
+    import asyncio
+
+    view = await asyncio.to_thread(trial_desk.portfolio_view)
+    if view is None:
+        raise HTTPException(503, {
+            "data_status": "unavailable", "data_source": "none",
+            "execution_suspended": True, "requires_reconciliation": True,
+            "message": "Portfolio data unavailable",
+        })
+    return view
 
 
 @router.get("/auto-trial/discovery")

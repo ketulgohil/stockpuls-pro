@@ -1,8 +1,9 @@
+import logging
 from fastapi import APIRouter, HTTPException, Query, Path, WebSocket, WebSocketDisconnect, Depends
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 from core.execution_policy import calculate_fill_price
 from core.upstox.client import UpstoxClient
@@ -185,7 +186,36 @@ def get_signals_scanner_results():
     description="Calculates live MTM for all open paper positions."
 )
 async def get_paper_portfolio(auth: bool = Depends(verify_api_key)):
-    summary = await marked_manual_portfolio()
+    try:
+        summary = await marked_manual_portfolio()
+    except PersistenceError:
+        from core.paper_read_snapshot import read_verified_snapshot
+
+        snapshot = read_verified_snapshot("manual_desk", paper_desk.storage_file)
+        if snapshot is None:
+            raise HTTPException(503, {
+                "data_status": "unavailable", "data_source": "none",
+                "execution_suspended": True, "requires_reconciliation": True,
+                "message": "Portfolio data unavailable",
+            }) from None
+        summary = paper_desk.draft(snapshot["payload"]).get_summary()
+        summary.update({
+            "data_status": "stale", "data_source": "local_snapshot",
+            "snapshot_at": snapshot["snapshot_at"],
+            "last_successful_sync_at": snapshot["snapshot_at"],
+            "execution_suspended": True,
+            "suspension_reason": "database_unavailable",
+            "requires_reconciliation": True,
+        })
+    else:
+        suspended = paper_repo._execution_control("manual_desk").locally_blocked
+        summary.update({
+            "data_status": "fresh", "data_source": "postgres",
+            "snapshot_at": None, "last_successful_sync_at": datetime.now(timezone.utc).isoformat(),
+            "execution_suspended": suspended,
+            "suspension_reason": "persistence_failure" if suspended else None,
+            "requires_reconciliation": suspended,
+        })
     summary["virtual_cash"] = summary.get("cash", 0.0)
     return summary
 
@@ -194,6 +224,12 @@ def _initial_cash():
     if paper_desk.authoritative:
         return MANUAL_STARTING_CAPITAL, MANUAL_STARTING_CAPITAL
     return paper_desk.cash, paper_desk.initial_capital
+
+
+def _project_manual_account(account: Dict[str, Any]) -> None:
+    """Post-commit callback: project desk state AND update dedicated risk projection."""
+    paper_desk.project_account(account)
+    update_manual_risk_projection(account)
 
 
 async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, price, change):
@@ -211,7 +247,7 @@ async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, pr
         order_id=order_id, symbol=symbol, side=side, quantity=quantity, price=price,
         available_cash=available_cash, initial_capital=initial_capital, fees=fee,
         fingerprint=fingerprint, position_change=position_change,
-        project_account=paper_desk.project_account, require_positions=paper_desk.authoritative,
+        project_account=_project_manual_account, require_positions=paper_desk.authoritative,
     )
     if not created:
         return await paper_repo.lookup_trade(order_id, fingerprint), True
@@ -221,7 +257,7 @@ async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, pr
         # An offline desk can be paired with a cash-only repository adapter.
         draft = paper_desk.draft({})
         position = change(draft, fee)
-        paper_desk.project_account({**draft._account_payload(), "cash": cash})
+        _project_manual_account({**draft._account_payload(), "cash": cash})
     return position, False
 
 
@@ -324,15 +360,18 @@ async def close_paper_position(
 
 
 async def marked_manual_portfolio():
-    """Mark a detached read view; any stop/target fill uses the normal transaction."""
+    """Strictly read-only mark-to-market projection on a detached draft.
+
+    Never executes stop-loss or target fills on GET requests and never requires
+    execution authorization to inspect committed portfolio state.
+    """
     quotes = upstox_engine.get_latest_quotes()
-    account = await paper_repo.load_manual_account(for_execution=True)
+    account = await paper_repo.load_manual_account(for_execution=False)
     draft = paper_desk.draft(account)
     for pos in draft.positions:
         if pos["status"] != "OPEN":
             continue
         quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
-        validated = draft._validated_quote(pos["symbol"], quote) if quote else None
         if not quote:
             continue
         price = quote.get("last_price") or quote.get("ltp")
@@ -340,26 +379,139 @@ async def marked_manual_portfolio():
             continue
         pos["current_price"] = price
         pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
-        if validated and (price <= pos["stop_loss"] or price >= pos["target"]):
-            reason = "STOP_LOSS_HIT" if price <= pos["stop_loss"] else "TARGET_HIT"
-            await close_paper_position(pos["id"], PaperCloseRequest(
-                reason=reason, exit_price=price,
-                idempotency_key=f"auto-close:{pos['id']}:{reason}",
-            ))
 
-    # A close may race another fill. Build the response from one fresh committed
-    # account read rather than mixing the initial positions with later desk cash.
-    account = await paper_repo.load_manual_account(for_execution=True)
-    final_view = paper_desk.draft(account)
-    for pos in final_view.positions:
+    # Bootstrap verified snapshot from committed read without requiring a trade.
+    if isinstance(account, dict) and "positions" in account:
+        from core.paper_read_snapshot import write_verified_snapshot
+        try:
+            write_verified_snapshot(
+                "manual_desk",
+                paper_desk.storage_file,
+                account,
+                int(account.get("version", 0)),
+                int(account.get("reset_generation", 0)),
+            )
+        except Exception:
+            pass
+    return draft.get_summary()
+
+
+_MANUAL_RISK_LAST_DB_SYNC = 0.0
+_MANUAL_RISK_RECONCILE_SECONDS = 60.0
+_MANUAL_RISK_PROJECTION: Optional[Dict[str, Any]] = None
+_MANUAL_RISK_PROJECTION_KEY: tuple[int, int] = (-1, -1)
+
+
+def update_manual_risk_projection(account: Dict[str, Any]) -> bool:
+    """Update the dedicated in-memory risk projection from authoritative PG state.
+
+    Rejects outdated `(reset_generation, version)` revisions. Never accepts
+    unverified local display snapshots.
+    """
+    global _MANUAL_RISK_PROJECTION, _MANUAL_RISK_PROJECTION_KEY, _MANUAL_RISK_LAST_DB_SYNC
+    if not isinstance(account, dict) or "positions" not in account:
+        return False
+    import time as _time
+    incoming_key = (int(account.get("reset_generation", 0)), int(account.get("version", 0)))
+    if incoming_key < _MANUAL_RISK_PROJECTION_KEY:
+        return False
+    _MANUAL_RISK_PROJECTION = account
+    _MANUAL_RISK_PROJECTION_KEY = incoming_key
+    _MANUAL_RISK_LAST_DB_SYNC = _time.monotonic()
+    return True
+
+
+def invalidate_manual_risk_projection() -> None:
+    """Force the next risk check to re-sync from authoritative PostgreSQL."""
+    global _MANUAL_RISK_LAST_DB_SYNC
+    _MANUAL_RISK_LAST_DB_SYNC = 0.0
+
+
+async def monitor_manual_paper_risk():
+    """Background risk monitor for manual paper stop-loss / target execution.
+
+    Runs only from the background worker loop, never from GET endpoints.
+    Uses a dedicated projection populated strictly from authoritative
+    PostgreSQL reads (never from local display snapshots), and revalidates
+    committed PostgreSQL position state + fresh quote before any close fill.
+    """
+    global _MANUAL_RISK_LAST_DB_SYNC
+    if paper_repo._execution_control("manual_desk").locally_blocked:
+        return 0
+    quotes = upstox_engine.get_latest_quotes()
+    if not quotes:
+        return 0
+
+    import time as _time
+    now_mono = _time.monotonic()
+    if (
+        _MANUAL_RISK_PROJECTION is not None
+        and (now_mono - _MANUAL_RISK_LAST_DB_SYNC) < _MANUAL_RISK_RECONCILE_SECONDS
+    ):
+        account = _MANUAL_RISK_PROJECTION
+    else:
+        account = await paper_repo.load_manual_account(for_execution=True)
+        update_manual_risk_projection(account)
+
+    draft = paper_desk.draft(account)
+    closed = 0
+    for pos in draft.positions:
         if pos["status"] != "OPEN":
             continue
-        quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
-        price = quote.get("last_price") or quote.get("ltp") if quote else None
-        if isinstance(price, (int, float)) and price > 0:
-            pos["current_price"] = price
-            pos["unrealized_pnl"] = (price - pos["entry_price"]) * pos["quantity"]
-    return final_view.get_summary()
+        try:
+            quote = quotes.get(pos["symbol"]) or quotes.get(f"{pos['symbol']}.NS")
+            validated = draft._validated_quote(pos["symbol"], quote) if quote else None
+            if not quote or not validated:
+                continue
+            price = quote.get("last_price") or quote.get("ltp")
+            if not isinstance(price, (int, float)) or price <= 0:
+                continue
+            if price <= pos["stop_loss"] or price >= pos["target"]:
+                # Revalidate against authoritative committed PostgreSQL state before closing.
+                fresh_account = await paper_repo.load_manual_account(for_execution=True)
+                update_manual_risk_projection(fresh_account)
+                fresh_pos = next(
+                    (p for p in fresh_account.get("positions", []) if p.get("id") == pos["id"]),
+                    None,
+                )
+                if not fresh_pos or fresh_pos.get("status") != "OPEN":
+                    continue
+                if not (price <= fresh_pos["stop_loss"] or price >= fresh_pos["target"]):
+                    continue
+                reason = "STOP_LOSS_HIT" if price <= fresh_pos["stop_loss"] else "TARGET_HIT"
+                await close_paper_position(pos["id"], PaperCloseRequest(
+                    reason=reason, exit_price=price,
+                    idempotency_key=f"auto-close:{pos['id']}:{reason}",
+                ))
+                invalidate_manual_risk_projection()
+                closed += 1
+        except PersistenceError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Manual paper risk check failed for position %s", pos.get("id")
+            )
+    return closed
+
+
+async def manual_paper_risk_loop(interval_seconds: float = 15.0):
+    """Market-aware background worker for manual paper SL/target monitoring."""
+    import asyncio
+    from core.trader_core import IST, get_session_phase
+
+    logger = logging.getLogger(__name__)
+    while True:
+        try:
+            phase = get_session_phase(datetime.now(IST))
+            if phase in {"orb", "active", "pre-close"}:
+                await monitor_manual_paper_risk()
+        except asyncio.CancelledError:
+            raise
+        except PersistenceError:
+            logger.exception("Manual paper risk monitoring suspended due to persistence failure")
+        except Exception:
+            logger.exception("Manual paper risk loop iteration failed")
+        await asyncio.sleep(max(5.0, float(interval_seconds)))
 
 @router.post(
     "/paper/reset",
@@ -388,7 +540,7 @@ async def reset_paper_portfolio(
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    paper_desk.project_account(account)
+    _project_manual_account(account)
     summary = paper_desk.get_summary()
     summary["virtual_cash"] = summary.get("cash", 0.0)
     summary["archive_file"] = archive_file
@@ -401,7 +553,7 @@ async def reset_paper_portfolio(
 async def reconcile_paper_portfolio(_operator=Depends(require_operator)):
     account = await paper_repo.reconcile_manual_account()
     if account:
-        paper_desk.project_account(account)
+        _project_manual_account(account)
     return {"status": "success", "account": "manual_desk"}
 
 @router.post(

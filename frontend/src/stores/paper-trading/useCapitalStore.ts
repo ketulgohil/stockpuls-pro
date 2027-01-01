@@ -79,9 +79,24 @@ export const useCapitalStore = create<CapitalState>()(
 
       // Config Actions
       setCapitalConfig: (config) =>
-        set((state) => ({
-          capitalConfig: { ...state.capitalConfig, ...config },
-        })),
+        set((state) => {
+          const nextConfig = { ...state.capitalConfig, ...config };
+          if (
+            typeof config.initialCapital === 'number'
+            && Number.isFinite(config.initialCapital)
+            && config.initialCapital > 0
+            && config.initialCapital !== state.initialCapital
+          ) {
+            const delta = config.initialCapital - state.initialCapital;
+            const nextCash = Math.max(0, Math.round((state.cash + delta) * 100) / 100);
+            return {
+              capitalConfig: nextConfig,
+              initialCapital: config.initialCapital,
+              cash: nextCash,
+            };
+          }
+          return { capitalConfig: nextConfig };
+        }),
 
       setAutoTradeConfig: (config) =>
         set((state) => ({

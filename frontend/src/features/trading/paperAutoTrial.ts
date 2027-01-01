@@ -190,6 +190,10 @@ export function reconcileAndResumeAutoTrial() {
   return api.post<Trial>('/paper/auto-trial/reconcile-resume');
 }
 
+export function updateAutoTrialCapital(initialCapital: number) {
+  return api.put<Trial>('/paper/auto-trial/capital', { initial_capital: initialCapital });
+}
+
 export function isPaperExecutionSuspendedMessage(message?: string | null): boolean {
   if (!message) return false;
   const lower = message.toLowerCase();

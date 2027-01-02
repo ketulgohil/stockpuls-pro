@@ -847,9 +847,15 @@ class NeonQuotaMonitor:
                         stale=self.cached is not None,
                         error=self.last_error,
                     )
-            observed_at = _now().isoformat()
-            period_start = _now().replace(day=1).date().isoformat()
-            period_end = _now().date().isoformat()
+            now_utc = _now()
+            observed_at = now_utc.isoformat()
+            period_start = now_utc.replace(day=1).date().isoformat()
+            if now_utc.month == 12:
+                next_reset = now_utc.replace(year=now_utc.year + 1, month=1, day=1).date().isoformat()
+            else:
+                next_reset = now_utc.replace(month=now_utc.month + 1, day=1).date().isoformat()
+            configured_reset = os.getenv("NEON_BILLING_RESET_AT", "").strip()
+            period_end = configured_reset if configured_reset else next_reset
             tracker = _get_tracker()
             # Persist checkpoint OUTSIDE `self.lock` so `conservation_policy()` and
             # `provider_snapshot()` never block on Redis, filesystem, or network I/O.

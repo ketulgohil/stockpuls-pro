@@ -1413,19 +1413,42 @@ class Cache:
 
     async def aget_or_set(self, key: str, fetch: Callable[[], Any], ttl: Optional[int] = None) -> Any:
         """Coalesce concurrent misses for one process; never cache failed fetches."""
-        value = await self.aget(key)
-        if value is not None:
-            return value
-        flight = (asyncio.get_running_loop(), self._key(key))
+        cache_key = self._key(key)
+        optional_redis_allowed = _redis_optional_writes_allowed()
+        if not optional_redis_allowed:
+            # During Redis conservation, reuse bounded, version-fenced L1 cache
+            # so repeated reads never hammer Neon or issue optional Redis commands.
+            with self._state_lock:
+                local_hit = self._memory.get(cache_key)
+            if local_hit is not None:
+                _record_cache_metric("hits")
+                return local_hit
+        else:
+            value = await self.aget(key)
+            if value is not None:
+                return value
+        flight = (asyncio.get_running_loop(), cache_key)
 
         async def fill():
             # Race-safe local memory recheck without issuing a second Redis GET.
-            local_hit = self._memory.get(flight[1])
+            with self._state_lock:
+                local_hit = self._memory.get(flight[1])
             if local_hit is not None:
                 return local_hit
             if not _redis_optional_writes_allowed():
-                # Budget conservation: return fresh source value without optional L2 Redis fill.
-                return await fetch()
+                with self._state_lock:
+                    version = self._current_version(cache_key)
+                    clear_generation = self._clear_generation
+                result = await fetch()
+                if result is not None:
+                    effective_ttl = self._effective_ttl(ttl or self.ttl)
+                    with self._state_lock:
+                        if (
+                            self._clear_generation == clear_generation
+                            and self._versions.get(cache_key) is version
+                        ):
+                            self._memory.set(cache_key, result, effective_ttl)
+                return result
             generation = await self.capture_generation(key)
             result = await fetch()
             if result is not None:

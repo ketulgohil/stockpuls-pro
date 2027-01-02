@@ -97,12 +97,26 @@ async def test_redis_budget_gate_skips_optional_fill_but_preserves_invalidation(
             return True
 
     c._redis = FakeBackend()
-    result = await c.aget_or_set("k", lambda: asyncio.sleep(0, result={"ok": True}))
-    assert result == {"ok": True}
+    fetch_calls = 0
+
+    async def fake_fetch():
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return {"ok": True, "n": fetch_calls}
+
+    result1 = await c.aget_or_set("k", fake_fetch)
+    result2 = await c.aget_or_set("k", fake_fetch)
+    assert result1 == {"ok": True, "n": 1}
+    assert result2 == {"ok": True, "n": 1}
+    assert fetch_calls == 1  # Reused bounded L1 result; did NOT hit source twice!
     assert calls["set"] == 0  # Optional L2 fill skipped under critical conservation!
 
     await c.invalidate_async("k")
     assert calls["delete"] == 1  # Invalidation ALWAYS executes!
+
+    result3 = await c.aget_or_set("k", fake_fetch)
+    assert result3 == {"ok": True, "n": 2}
+    assert fetch_calls == 2  # Invalidation cleared L1 cleanly!
 
     tracker.reset()
     _reset_redis_budget_gate_cache_for_tests()

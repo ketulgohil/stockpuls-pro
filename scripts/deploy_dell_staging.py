@@ -66,6 +66,8 @@ def compose_config():
     services = cfg.get("services", {})
     if not {"stockpulse", "postgres", "redis"} <= services.keys():
         raise Refuse("Unexpected Compose services; no deployment attempted")
+    if any(services[name].get("restart") != "unless-stopped" for name in ("stockpulse", "postgres", "redis")):
+        raise Refuse("Set restart: unless-stopped in compose.yaml for stockpulse, postgres and redis before deploying")
     return services["stockpulse"]
 
 

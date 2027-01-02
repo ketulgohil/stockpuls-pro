@@ -367,7 +367,7 @@ class PaperTrialDesk(PaperTradingDesk):
     def portfolio_view(self):
         """Read-only availability; no snapshot may become execution state."""
         from core.paper_read_snapshot import read_verified_snapshot
-        from core.state_store import load_state
+        from core.state_store import get_state_updated_at, load_state
 
         if self._db_key is None:
             return self.review()
@@ -375,35 +375,54 @@ class PaperTrialDesk(PaperTradingDesk):
         if now >= self._next_portfolio_probe:
             self._next_portfolio_probe = now + 30
             try:
-                payload = load_state(self._db_key, authoritative=True)
-                if not isinstance(payload, dict):
-                    raise PersistenceError("Paper trial account is unavailable")
-                incoming_key = (
-                    int(payload.get("reset_generation", 0)),
-                    int(payload.get("_revision", 0)),
-                )
-                with self._mutation_lock:
-                    exec_key = (
-                        int(getattr(self, "reset_generation", 0)),
-                        int(getattr(self, "_revision", 0)),
+                # Probe only updated_at first so unchanged dashboard polls avoid
+                # re-downloading the full paper_trial JSON payload from Neon.
+                remote_updated_at = None
+                try:
+                    remote_updated_at = get_state_updated_at(self._db_key)
+                except Exception:
+                    remote_updated_at = None
+                last_updated_at = getattr(self, "_last_read_updated_at", None)
+                if (
+                    remote_updated_at is not None
+                    and last_updated_at is not None
+                    and remote_updated_at == last_updated_at
+                    and self._authoritative_loaded
+                ):
+                    payload = None
+                else:
+                    payload = load_state(self._db_key, authoritative=True)
+                    if not isinstance(payload, dict):
+                        raise PersistenceError("Paper trial account is unavailable")
+                    if remote_updated_at is not None:
+                        self._last_read_updated_at = remote_updated_at
+                if payload is not None:
+                    incoming_key = (
+                        int(payload.get("reset_generation", 0)),
+                        int(payload.get("_revision", 0)),
                     )
-                    last_read_key = getattr(self, "_last_accepted_read_key", (0, 0))
-                    floor_key = max(exec_key, last_read_key)
-                    # Store detached read projection without mutating shared execution desk
-                    # or allowing read revisions to ever move backwards.
-                    if (not self._authoritative_loaded) or incoming_key >= floor_key:
-                        self._read_projection_payload = payload
-                        self._last_accepted_read_key = incoming_key
-                        self._authoritative_loaded = True
-                        self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
-                        from core.paper_read_snapshot import write_verified_snapshot
-                        write_verified_snapshot(
-                            "auto_trial",
-                            self.storage_file,
-                            payload,
-                            incoming_key[1],
-                            incoming_key[0],
+                    with self._mutation_lock:
+                        exec_key = (
+                            int(getattr(self, "reset_generation", 0)),
+                            int(getattr(self, "_revision", 0)),
                         )
+                        last_read_key = getattr(self, "_last_accepted_read_key", (0, 0))
+                        floor_key = max(exec_key, last_read_key)
+                        # Store detached read projection without mutating shared execution desk
+                        # or allowing read revisions to ever move backwards.
+                        if (not self._authoritative_loaded) or incoming_key >= floor_key:
+                            self._read_projection_payload = payload
+                            self._last_accepted_read_key = incoming_key
+                            self._authoritative_loaded = True
+                            self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
+                            from core.paper_read_snapshot import write_verified_snapshot
+                            write_verified_snapshot(
+                                "auto_trial",
+                                self.storage_file,
+                                payload,
+                                incoming_key[1],
+                                incoming_key[0],
+                            )
             except PersistenceError as exc:
                 self._authoritative_loaded = False
                 self._next_portfolio_probe = now + 30

@@ -740,6 +740,20 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _alert_loop_interval(base_seconds: int, now: datetime.datetime | None = None) -> float:
+    """Use fast polling during NSE sessions and sleep longer off-hours so Neon can scale to zero."""
+    from core.db_usage import optional_background_interval
+    current = now or datetime.datetime.now(IST)
+    in_session = is_trading_day(current.date()) and OPEN <= current.time() < CLOSE
+    if in_session:
+        return optional_background_interval(base_seconds)
+    try:
+        off_hours = max(float(base_seconds), float(os.getenv("ALERT_OFF_HOURS_INTERVAL_SECONDS", "360")))
+    except (TypeError, ValueError):
+        off_hours = max(float(base_seconds), 360.0)
+    return optional_background_interval(off_hours)
+
+
 async def alert_monitor_loop(interval_seconds: int = 15):
     """Continuously evaluate alert rules on the backend even without an open chart tab."""
     import asyncio
@@ -749,9 +763,10 @@ async def alert_monitor_loop(interval_seconds: int = 15):
                 await asyncio.sleep(interval_seconds)
                 continue
             from core.db_usage import should_run_optional_background
-            if should_run_optional_background():
+            now = datetime.datetime.now(IST)
+            in_session = is_trading_day(now.date()) and OPEN <= now.time() < CLOSE
+            if should_run_optional_background() and in_session:
                 await asyncio.to_thread(check_alerts, True)
         except Exception:
             logger.exception("Alert monitor check failed")
-        from core.db_usage import optional_background_interval
-        await asyncio.sleep(optional_background_interval(interval_seconds))
+        await asyncio.sleep(_alert_loop_interval(interval_seconds))

@@ -293,7 +293,6 @@ _WORKER_TASK_NAMES = (
     "telegram_digest_task",
     "alerts_monitor_task",
     "neon_quota_refresh_task",
-    "local_resource_monitor_task",
 )
 
 
@@ -302,12 +301,9 @@ async def _start_background_workers():
     from core.workflows.guards import is_legacy_owner
     from core.db_usage import neon_quota_refresh_loop
     from core.resources.providers import load_provider_config
-    from core.resources.local_monitor import local_resource_monitor_loop
     provider_cfg = load_provider_config()
     if provider_cfg.uses_neon and is_legacy_owner("resource_monitoring"):
         app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
-    if provider_cfg.is_self_hosted or provider_cfg.uses_local_db or provider_cfg.uses_local_redis:
-        app.state.local_resource_monitor_task = asyncio.create_task(local_resource_monitor_loop())
     if is_legacy_owner("daily_scan"):
         app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
     # Real-time risk monitoring MUST NEVER be disabled by Inngest flags.
@@ -368,10 +364,22 @@ async def _stop_background_workers():
 @app.on_event("startup")
 async def startup_event():
     startup_t0 = time.monotonic()
+    # Validate provider configuration strictly BEFORE starting any background service.
+    from core.resources.providers import load_provider_config
+    from core.resources.local_monitor import local_resource_monitor_loop
+    provider_cfg = load_provider_config()
     print("🚀 StockPulse Pro started successfully!")
     lag_monitor = EventLoopLagMonitor(interval_seconds=1.0)
     app.state.event_loop_lag_monitor = lag_monitor
     lag_monitor.start()
+    # Local infrastructure monitoring runs independently of the trading worker lifecycle
+    # so host/container pressure remains visible even when STOCKPULSE_DISABLE_WORKERS=1.
+    app.state.local_resource_monitor_task = None
+    if provider_cfg.is_self_hosted or provider_cfg.uses_local_db or provider_cfg.uses_local_redis:
+        app.state.local_resource_monitor_task = asyncio.create_task(
+            local_resource_monitor_loop(),
+            name="local-resource-monitor",
+        )
     disable_workers = os.getenv("STOCKPULSE_DISABLE_WORKERS", "0").strip() == "1"
     is_owner = await worker_runtime.start(
         _start_background_workers,
@@ -390,6 +398,11 @@ async def shutdown_event():
     lag_monitor = getattr(app.state, "event_loop_lag_monitor", None)
     if lag_monitor is not None:
         await lag_monitor.stop()
+    local_monitor_task = getattr(app.state, "local_resource_monitor_task", None)
+    if local_monitor_task is not None:
+        local_monitor_task.cancel()
+        await asyncio.gather(local_monitor_task, return_exceptions=True)
+        app.state.local_resource_monitor_task = None
     await worker_runtime.stop()
     flush_usage()
     close_shared_sync_redis_client()

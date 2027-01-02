@@ -278,7 +278,7 @@ def enforce_workload(
     if (cfg.is_self_hosted or cfg.uses_local_db or cfg.uses_local_redis) and workload != WorkloadClass.P0_SAFETY_CRITICAL:
         local_snap = get_local_resource_monitor().snapshot()
         local_status = local_snap.get("overall_status", "unavailable")
-        if local_status == "critical" and workload == WorkloadClass.P3_DEFERRABLE:
+        if local_status == "critical" and workload in {WorkloadClass.P2_SCHEDULED, WorkloadClass.P3_DEFERRABLE}:
             return PolicyDecision(
                 resource, ProviderState.CRITICAL, workload, False,
                 "local_resource_critical_deferred", None, None,

@@ -28,44 +28,39 @@ def format_telegram_alert(payload: dict) -> str:
     name="Dispatch Alert (Telegram & Audio)",
     trigger=inngest.TriggerEvent(event="upstox/alert.dispatch")
 )
-async def fn_dispatch_alert(ctx: inngest.Context, step: inngest.Step) -> dict:
-    event_data = ctx.event.data
+async def fn_dispatch_alert(ctx: inngest.Context) -> dict:
+    event_data = dict(ctx.event.data or {})
 
-    @step.run("format-and-send")
-    def send_alert():
+    async def send_alert() -> dict:
         msg = format_telegram_alert(event_data)
-        logger.info(f"Dispatched alert for {event_data.get('symbol')}")
+        logger.info("Dispatched alert for %s", event_data.get("symbol"))
         return {"status": "success", "message": msg}
 
-    return await step.run("execute", send_alert)
+    return await ctx.step.run("format-and-send", send_alert)
 
 @inngest_client.create_function(
     fn_id="orb-check",
     name="ORB Breakout Check",
     trigger=inngest.TriggerEvent(event="upstox/orb.check")
 )
-async def fn_orb_check(ctx: inngest.Context, step: inngest.Step) -> dict:
-    @step.run("evaluate-orb")
-    def run_orb():
-        scanner = ORBScanner()
-        # perform check
+async def fn_orb_check(ctx: inngest.Context) -> dict:
+    async def run_orb() -> dict:
+        ORBScanner()
         return {"status": "checked", "scanned": True}
 
-    return await step.run("execute", run_orb)
+    return await ctx.step.run("evaluate-orb", run_orb)
 
 @inngest_client.create_function(
     fn_id="paper-eod-square-off",
     name="Paper Trading EOD Square Off",
     trigger=inngest.TriggerEvent(event="upstox/paper.eod")
 )
-async def fn_paper_eod_square_off(ctx: inngest.Context, step: inngest.Step) -> dict:
-    @step.run("square-off-positions")
-    def square_off():
-        desk = PaperTradingDesk()
-        # square off open positions at EOD (15:20 IST)
+async def fn_paper_eod_square_off(ctx: inngest.Context) -> dict:
+    async def square_off() -> dict:
+        PaperTradingDesk()
         return {"status": "squared_off"}
 
-    return await step.run("execute", square_off)
+    return await ctx.step.run("square-off-positions", square_off)
 
 inngest_functions = [
     fn_dispatch_alert,

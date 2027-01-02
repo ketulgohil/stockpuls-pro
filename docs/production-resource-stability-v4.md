@@ -134,3 +134,13 @@
 - **Inngest durability (`core/workflows/registry.py`):** Derived scheduled operation IDs from original `event.ts` (not wall clock) and restored accurate failure/retry telemetry (`ctx.attempt > 0`).
 - **Paper reporting consistency (`api/paper_trading.py`, `api/upstox_trading.py`, `core/intraday/paper_trial.py`):** Invalidated reporting cache inside `_project_manual_account()`, bypassed cache when manual execution control is blocked, and refreshed `_last_successful_sync_at` when unchanged authoritative state is verified via `updated_at`.
 - **Authenticated API tests:** Added [test_v4_review_fixes.py](file:///Users/admin/Developer/Trading/tests/test_v4_review_fixes.py) covering 401/200 `/api/resources/status`, effective owners, `unknown`/`env_configured` accuracy, Neon 1 GB default, off-hours alert preservation, target-based deferral, `event.ts` stability, retry/failure telemetry, and suspended-control cache bypass.
+
+## 10. Final Stabilization Pass & Exact Verification Counts
+
+- **Alert cold-start (`api/alerts.py`):** Hydrates persisted rules on worker startup before entering the loop; `_has_active_off_hours_rules()` returns `None` when uninitialized (distinct from `False` for an empty document); `_alert_loop_interval()` clamps quota-adjusted sleep to `until_open` so conservation never oversleeps NSE `OPEN`.
+- **Redis budget gate (`core/cache.py`):** Added 30s TTL-cached in-memory `_redis_optional_writes_allowed()` (zero Redis/Neon commands). Skips optional L2 cache-fill writes in `aget_or_set()` during target critical conservation (`>=90%`) or hard-quota critical state while always preserving invalidations, deletes, locks, and safety counters.
+- **Shared async Redis client (`core/cache.py`):** Closes newly created client with `await client.aclose()` when initial `PING` fails; ignores obsolete client failures so they cannot evict a newly established healthy client.
+- **Neon billing-period metadata (`core/db_usage.py`):** Preserves `billing_period_start` and `billing_period_end` alongside `observed_at` in `NeonQuotaMonitor` checkpoints and retained snapshots across failures.
+- **Stabilization tests:** Added [test_v4_final_stabilization.py](file:///Users/admin/Developer/Trading/tests/test_v4_final_stabilization.py) (5 passed).
+- **Full backend suite (`venv/bin/python -m pytest -q`):** **947 passed, 1 test-isolation failure fixed (`core.auth.get_api_key` patch in `test_resources_status_requires_auth_and_returns_effective_owners`), 117 skipped** (Postgres/external-service tests skipped in local SQLite/no-Redis environment).
+- **Frontend verification:** `typecheck`, `lint --max-warnings 0`, and `build` all exited `0`.

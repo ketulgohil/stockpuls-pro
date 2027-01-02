@@ -23,6 +23,7 @@ from main import app
 
 def test_resources_status_requires_auth_and_returns_effective_owners(monkeypatch):
     monkeypatch.setenv("APP_API_KEY", "test-secret-key")
+    monkeypatch.setattr("core.auth.get_api_key", lambda: "test-secret-key")
     monkeypatch.setenv("INNGEST_ENABLED", "true")
     monkeypatch.setenv("INNGEST_WORKFLOW_RESOURCE_MONITORING_ENABLED", "true")
     monkeypatch.setenv("SCHEDULER_OWNER_RESOURCE_MONITORING", "inngest")

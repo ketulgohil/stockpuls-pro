@@ -64,6 +64,47 @@ def _conservation_ttl_multiplier() -> float:
         return 4.0
 
 
+_REDIS_BUDGET_CACHE_LOCK = threading.Lock()
+_REDIS_BUDGET_CACHE: tuple[float, bool] = (0.0, True)
+
+
+def _redis_optional_writes_allowed() -> bool:
+    """Lightweight TTL-cached (30s) in-memory check; zero Redis or Neon commands.
+
+    Returns False when Upstash Redis enters target critical conservation (>=90%
+    of target) or hard-quota critical/restricted state. Never used to skip
+    invalidations, deletes, locks, or safety counters.
+    """
+    global _REDIS_BUDGET_CACHE
+    now = time.monotonic()
+    with _REDIS_BUDGET_CACHE_LOCK:
+        cached_at, cached_allowed = _REDIS_BUDGET_CACHE
+        if now - cached_at < 30.0:
+            return cached_allowed
+    allowed = True
+    try:
+        from core.resources.budget_manager import get_budget_manager
+        from core.resources.policy import WorkloadClass, get_policy_engine
+        from core.resources.usage_tracker import get_resource_tracker
+
+        cmds = float(get_resource_tracker().snapshot().get("redis", {}).get("commands_total", 0) or 0)
+        if cmds > 0:
+            forecast = get_budget_manager().forecast("upstash_redis", cmds, measurement_source="app_estimated")
+            decision = get_policy_engine().decide("upstash_redis", WorkloadClass.P3_DEFERRABLE, forecast)
+            allowed = bool(decision.allowed)
+    except Exception:
+        allowed = True
+    with _REDIS_BUDGET_CACHE_LOCK:
+        _REDIS_BUDGET_CACHE = (now, allowed)
+    return allowed
+
+
+def _reset_redis_budget_gate_cache_for_tests() -> None:
+    global _REDIS_BUDGET_CACHE
+    with _REDIS_BUDGET_CACHE_LOCK:
+        _REDIS_BUDGET_CACHE = (0.0, True)
+
+
 def _record_redis_cmd(command: str, component: str = "cache_async", *, failed: bool = False, is_lua: bool = False) -> None:
     try:
         from core.resources.usage_tracker import get_resource_tracker
@@ -373,6 +414,7 @@ class RedisCache:
             if time.monotonic() < self._next_connect_at:
                 return False
             if entry.client is None:
+                client = None
                 try:
                     retry = Retry(ExponentialBackoff(cap=0.25), 1)
                     client = redis.from_url(
@@ -394,6 +436,11 @@ class RedisCache:
                     except Exception:
                         pass
                 except Exception:
+                    if client is not None:
+                        try:
+                            await client.aclose()
+                        except Exception:
+                            pass
                     _record_redis_cmd("PING", "cache_async", failed=True)
                     try:
                         from core.resources.usage_tracker import get_resource_tracker
@@ -1376,6 +1423,9 @@ class Cache:
             local_hit = self._memory.get(flight[1])
             if local_hit is not None:
                 return local_hit
+            if not _redis_optional_writes_allowed():
+                # Budget conservation: return fresh source value without optional L2 Redis fill.
+                return await fetch()
             generation = await self.capture_generation(key)
             result = await fetch()
             if result is not None:

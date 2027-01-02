@@ -72,8 +72,12 @@ async def test_obsolete_client_disconnect_never_evicts_healthy_replacement(monke
 
 
 @pytest.mark.asyncio
-async def test_redis_budget_gate_skips_optional_fill_but_preserves_invalidation():
+async def test_redis_budget_gate_skips_optional_fill_but_preserves_invalidation(monkeypatch):
+    monkeypatch.setenv("HOSTING_PROVIDER", "railway")
+    monkeypatch.setenv("REDIS_PROVIDER", "upstash")
     _reset_redis_budget_gate_cache_for_tests()
+    import core.resources.budget_manager as bm
+    monkeypatch.setattr(bm, "_DEFAULT_BUDGET_MANAGER", bm.ResourceBudgetManager(bm.load_default_budgets()))
     tracker = get_resource_tracker()
     tracker.reset()
     # Push Redis usage well above 90% of 350k target (340k).

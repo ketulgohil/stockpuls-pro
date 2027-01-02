@@ -27,6 +27,7 @@ class ProviderState(str, Enum):
     CRITICAL = "critical"
     UNAVAILABLE = "unavailable"
     UNKNOWN = "unknown"
+    NOT_APPLICABLE = "not_applicable"
 
 
 class WorkloadClass(str, Enum):
@@ -64,6 +65,7 @@ class PolicyThresholds:
 
 
 _SEVERITY_ORDER = {
+    ProviderState.NOT_APPLICABLE: -1,
     ProviderState.HEALTHY: 0,
     ProviderState.UNKNOWN: 1,
     ProviderState.CONSERVATION: 2,
@@ -255,18 +257,51 @@ def enforce_workload(
     *,
     available: bool = True,
 ) -> PolicyDecision:
-    """Evaluate and return a live runtime policy decision from current metrics."""
+    """Evaluate and return a live runtime policy decision from current metrics.
+
+    - Inactive cloud providers return ``NOT_APPLICABLE`` (never block workloads).
+    - Local hardware pressure protects self-hosted/hybrid deployments while
+      keeping ``P0_SAFETY_CRITICAL`` operations running when reachable.
+    """
     from core.resources.budget_manager import get_budget_manager
+    from core.resources.local_monitor import get_local_resource_monitor
     from core.resources.provider_metrics import collect_provider_metrics
+    from core.resources.providers import load_provider_config
 
     engine = get_policy_engine()
     if not available:
         return engine.decide(resource, workload, None, available=False)
 
+    cfg = load_provider_config()
+
+    # Enforce local hardware pressure on self-hosted / hybrid deployments.
+    if (cfg.is_self_hosted or cfg.uses_local_db or cfg.uses_local_redis) and workload != WorkloadClass.P0_SAFETY_CRITICAL:
+        local_snap = get_local_resource_monitor().snapshot()
+        local_status = local_snap.get("overall_status", "unavailable")
+        if local_status == "critical" and workload == WorkloadClass.P3_DEFERRABLE:
+            return PolicyDecision(
+                resource, ProviderState.CRITICAL, workload, False,
+                "local_resource_critical_deferred", None, None,
+            )
+        if local_status == "warning" and not cfg.is_resource_applicable(resource):
+            return PolicyDecision(
+                resource, ProviderState.CONSERVATION, workload, True,
+                "local_resource_warning_throttle", None, None,
+            )
+
+    if not cfg.is_resource_applicable(resource):
+        return PolicyDecision(
+            resource, ProviderState.NOT_APPLICABLE, workload, True,
+            "provider_not_applicable", None, None,
+        )
+
     manager = get_budget_manager()
     budget = manager.get_budget(resource)
     if budget is None:
-        return engine.decide(resource, workload, None, available=True)
+        return PolicyDecision(
+            resource, ProviderState.NOT_APPLICABLE, workload, True,
+            "budget_not_configured", None, None,
+        )
 
     metrics = collect_provider_metrics()
     provider_metric = metrics.get("providers", {}).get(resource, {})
@@ -275,5 +310,5 @@ def enforce_workload(
     source = provider_metric.get("source", "unknown")
     consumed = reported if reported is not None else estimated
     has_signal = (source != "unknown") and ((reported is not None) or (float(estimated or 0.0) > 0.0))
-    forecast = manager.forecast(resource, consumed, measurement_source=source) if has_signal else None
+    forecast = manager.forecast_or_none(resource, consumed, measurement_source=source) if has_signal else None
     return engine.decide(resource, workload, forecast, available=True)

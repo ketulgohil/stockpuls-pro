@@ -35,25 +35,33 @@ async def get_resource_status(request: Request):
 
     for resource_key in ("neon_transfer", "neon_compute", "neon_storage", "upstash_redis", "inngest", "railway"):
         metric = providers.get(resource_key, {})
+        source = metric.get("source", "unknown")
+        applicable = metric.get("applicable", source != "not_applicable")
+        if not applicable or source == "not_applicable":
+            forecasts[resource_key] = None
+            policy_states[resource_key] = "not_applicable"
+            continue
         reported = metric.get("provider_reported")
         estimated = metric.get("app_estimated", 0.0)
-        source = metric.get("source", "unknown")
         has_signal = (source != "unknown") and ((reported is not None) or (float(estimated or 0.0) > 0.0))
-        if budget_manager.get_budget(resource_key) is not None:
+        if budget_manager.has_budget(resource_key):
             if has_signal:
                 consumed = reported if reported is not None else estimated
-                forecast = budget_manager.forecast(
+                forecast = budget_manager.forecast_or_none(
                     resource_key,
                     consumed,
                     measurement_source=source,
                 )
-                forecasts[resource_key] = forecast.to_dict()
+                forecasts[resource_key] = forecast.to_dict() if forecast is not None else None
                 state = policy_engine.evaluate(resource_key, forecast, available=True)
             else:
                 # Never display unknown usage as zero consumption or full quota remaining.
                 forecasts[resource_key] = None
                 state = policy_engine.evaluate(resource_key, None, available=True)
             policy_states[resource_key] = state.value
+        else:
+            forecasts[resource_key] = None
+            policy_states[resource_key] = "not_applicable"
 
     worker_runtime = getattr(request.app.state, "worker_runtime", None)
     lag_monitor = getattr(request.app.state, "event_loop_lag_monitor", None)
@@ -90,11 +98,13 @@ async def get_resource_status(request: Request):
 
     return {
         "captured_at": metrics["captured_at"],
+        "deployment": metrics.get("deployment", {}),
+        "local_resources": metrics.get("local_resources", {}),
         "providers": providers,
         "forecasts": forecasts,
         "policy": {
-            "states": policy_states,
             **policy_engine.snapshot(),
+            "states": policy_states,
         },
         "postgres": metrics["postgres"],
         "redis": {

@@ -32,6 +32,17 @@ from core.resources.health import (
     record_startup_duration_ms,
     runtime_health_snapshot,
 )
+from core.resources.providers import (
+    ProviderConfig,
+    ProviderConfigError,
+    load_provider_config,
+)
+from core.resources.local_monitor import (
+    LocalResourceMonitor,
+    LocalThresholds,
+    get_local_resource_monitor,
+    local_resource_monitor_loop,
+)
 
 __all__ = [
     "ResourceUsageTracker",
@@ -51,4 +62,11 @@ __all__ = [
     "EventLoopLagMonitor",
     "record_startup_duration_ms",
     "runtime_health_snapshot",
+    "ProviderConfig",
+    "ProviderConfigError",
+    "load_provider_config",
+    "LocalResourceMonitor",
+    "LocalThresholds",
+    "get_local_resource_monitor",
+    "local_resource_monitor_loop",
 ]

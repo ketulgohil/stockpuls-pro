@@ -15,6 +15,34 @@ interface ProviderMetric {
   stale: boolean;
   observed_at: string | null;
   error?: string | null;
+  applicable?: boolean;
+}
+
+interface DeploymentInfo {
+  hosting_provider?: string;
+  database_provider?: string;
+  redis_provider?: string;
+  mode?: string;
+  uses_local_db?: boolean;
+  uses_local_redis?: boolean;
+  is_self_hosted?: boolean;
+}
+
+interface LocalResources {
+  overall_status?: string;
+  observed_at?: string | null;
+  stale?: boolean;
+  temperature_c?: number | null;
+  cpu?: { source?: string; utilization_pct?: number | null; cores?: number | null };
+  memory?: {
+    container?: { source?: string; used_bytes?: number | null; limit_bytes?: number | null; utilization_pct?: number | null } | null;
+    host?: { source?: string; total_bytes?: number | null; available_bytes?: number | null; utilization_pct?: number | null } | null;
+    utilization_pct?: number | null;
+  };
+  disk?: { path?: string; source?: string; total_bytes?: number | null; free_bytes?: number | null; utilization_pct?: number | null };
+  postgres?: { source?: string; database_size_bytes?: number | null; active_connections?: number | null; max_connections?: number | null; utilization_pct?: number | null };
+  redis?: { source?: string; connected?: boolean | null; used_memory_bytes?: number | null; maxmemory_bytes?: number | null; utilization_pct?: number | null; evicted_keys?: number | null; rejected_connections?: number | null };
+  component_states?: Record<string, string>;
 }
 
 interface BudgetForecast {
@@ -41,6 +69,8 @@ interface BudgetForecast {
 
 interface ResourceStatusResponse {
   captured_at: string;
+  deployment?: DeploymentInfo;
+  local_resources?: LocalResources;
   providers: Record<string, ProviderMetric>;
   forecasts: Record<string, BudgetForecast | null>;
   policy: {
@@ -125,7 +155,7 @@ interface ResourceStatusResponse {
 
 function policyBadgeVariant(state?: string): BadgeProps['variant'] {
   if (state === 'healthy') return 'success';
-  if (state === 'conservation' || state === 'unknown') return 'warning';
+  if (state === 'conservation' || state === 'warning' || state === 'unknown') return 'warning';
   if (state === 'restricted' || state === 'critical' || state === 'unavailable') return 'destructive';
   return 'default';
 }
@@ -209,9 +239,17 @@ export default function SystemHealth() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">System Health &amp; Resource Usage</h1>
           <p className="text-sm text-muted-foreground">
-            Operator view • Version {data.runtime.deployment_version} • Captured{' '}
+            Operator view • Version {data.runtime.deployment_version}
+            {data.deployment?.mode ? ` • Mode: ${data.deployment.mode}` : ''} • Captured{' '}
             {new Date(data.captured_at).toLocaleTimeString()}
           </p>
+          {data.deployment && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
+              <Badge variant="default" size="sm">Hosting: {data.deployment.hosting_provider ?? 'railway'}</Badge>
+              <Badge variant="default" size="sm">DB: {data.deployment.database_provider ?? 'neon'}</Badge>
+              <Badge variant="default" size="sm">Redis: {data.deployment.redis_provider ?? 'upstash'}</Badge>
+            </div>
+          )}
         </div>
         <Button
           variant="outline"
@@ -225,12 +263,97 @@ export default function SystemHealth() {
         </Button>
       </div>
 
+      {(data.deployment?.is_self_hosted || data.deployment?.uses_local_db || data.deployment?.uses_local_redis) && data.local_resources && (
+        <section aria-label="Local Infrastructure" className="grid gap-4 md:grid-cols-3">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-2 font-medium">
+              <span>Host &amp; Container</span>
+              <Badge variant={policyBadgeVariant(data.local_resources.overall_status)} size="sm">
+                {(data.local_resources.overall_status ?? 'unavailable').toUpperCase()}
+              </Badge>
+            </CardHeader>
+            <CardBody className="space-y-1.5 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">CPU</span>
+                <span>{data.local_resources.cpu?.utilization_pct != null ? `${data.local_resources.cpu.utilization_pct.toFixed(1)}%` : 'Unavailable'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Container RAM</span>
+                <span>{data.local_resources.memory?.container?.utilization_pct != null ? `${data.local_resources.memory.container.utilization_pct.toFixed(1)}%` : 'N/A'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Host RAM</span>
+                <span>{data.local_resources.memory?.host?.utilization_pct != null ? `${data.local_resources.memory.host.utilization_pct.toFixed(1)}%` : 'Unavailable'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Disk</span>
+                <span>{data.local_resources.disk?.utilization_pct != null ? `${data.local_resources.disk.utilization_pct.toFixed(1)}%` : 'Unavailable'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">CPU Temp</span>
+                <span>{data.local_resources.temperature_c != null ? `${data.local_resources.temperature_c.toFixed(1)}°C` : 'Unavailable'}</span>
+              </div>
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-2 font-medium">
+              <span>Local PostgreSQL</span>
+              <Badge variant={policyBadgeVariant(data.local_resources.component_states?.pg_connections)} size="sm">
+                {(data.local_resources.component_states?.pg_connections ?? 'unavailable').toUpperCase()}
+              </Badge>
+            </CardHeader>
+            <CardBody className="space-y-1.5 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Database Size</span>
+                <span>{data.local_resources.postgres?.database_size_bytes != null ? formatAmount(data.local_resources.postgres.database_size_bytes, 'bytes') : 'Unavailable'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Connections</span>
+                <span>
+                  {data.local_resources.postgres?.active_connections != null && data.local_resources.postgres?.max_connections != null
+                    ? `${data.local_resources.postgres.active_connections} / ${data.local_resources.postgres.max_connections}`
+                    : 'Unavailable'}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs text-muted-foreground pt-1 border-t">
+                <span>Freshness</span>
+                <span>{data.local_resources.stale ? 'Stale' : 'Current'}</span>
+              </div>
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-2 font-medium">
+              <span>Local Redis</span>
+              <Badge variant={policyBadgeVariant(data.local_resources.component_states?.redis_memory)} size="sm">
+                {(data.local_resources.component_states?.redis_memory ?? 'unavailable').toUpperCase()}
+              </Badge>
+            </CardHeader>
+            <CardBody className="space-y-1.5 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Memory Used</span>
+                <span>{data.local_resources.redis?.used_memory_bytes != null ? formatAmount(data.local_resources.redis.used_memory_bytes, 'bytes') : 'Unavailable'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Maxmemory</span>
+                <span>{data.local_resources.redis?.maxmemory_bytes != null ? formatAmount(data.local_resources.redis.maxmemory_bytes, 'bytes') : 'Unbounded'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Evictions / Rejected</span>
+                <span>{data.local_resources.redis?.evicted_keys ?? 'N/A'} / {data.local_resources.redis?.rejected_connections ?? 'N/A'}</span>
+              </div>
+            </CardBody>
+          </Card>
+        </section>
+      )}
+
       <section aria-label="Provider Quotas" className="grid gap-4 md:grid-cols-3">
         {(['neon_transfer', 'neon_compute', 'neon_storage', 'upstash_redis', 'inngest', 'railway'] as const).map((key) => {
           const metric = data.providers[key];
           const forecast = data.forecasts[key];
           const policyState = data.policy.states[key] ?? 'unknown';
-          if (!metric) return null;
+          if (!metric || metric.applicable === false || metric.source === 'not_applicable' || policyState === 'not_applicable') return null;
           if (!forecast) {
             return (
               <Card key={key}>

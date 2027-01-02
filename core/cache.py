@@ -85,13 +85,26 @@ def _redis_optional_writes_allowed() -> bool:
     try:
         from core.resources.budget_manager import get_budget_manager
         from core.resources.policy import WorkloadClass, get_policy_engine
+        from core.resources.providers import load_provider_config
         from core.resources.usage_tracker import get_resource_tracker
 
-        cmds = float(get_resource_tracker().snapshot().get("redis", {}).get("commands_total", 0) or 0)
-        if cmds > 0:
-            forecast = get_budget_manager().forecast("upstash_redis", cmds, measurement_source="app_estimated")
-            decision = get_policy_engine().decide("upstash_redis", WorkloadClass.P3_DEFERRABLE, forecast)
-            allowed = bool(decision.allowed)
+        cfg = load_provider_config()
+        if cfg.uses_upstash:
+            cmds = float(get_resource_tracker().snapshot().get("redis", {}).get("commands_total", 0) or 0)
+            if cmds > 0:
+                forecast = get_budget_manager().forecast_or_none(
+                    "upstash_redis", cmds, measurement_source="app_estimated"
+                )
+                if forecast is not None:
+                    decision = get_policy_engine().decide("upstash_redis", WorkloadClass.P3_DEFERRABLE, forecast)
+                    allowed = bool(decision.allowed)
+        else:
+            # Local Redis is never throttled by Upstash monthly command quotas;
+            # only respect local Redis memory pressure when critical.
+            from core.resources.local_monitor import get_local_resource_monitor
+            snap = get_local_resource_monitor().snapshot()
+            if snap.get("component_states", {}).get("redis_memory") == "critical":
+                allowed = False
     except Exception:
         allowed = True
     with _REDIS_BUDGET_CACHE_LOCK:

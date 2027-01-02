@@ -112,24 +112,22 @@ def _is_trading_day_safe(dt: datetime) -> bool:
         return dt.weekday() < 5
 
 
-def load_default_budgets() -> dict[str, ResourceBudget]:
-    """Load configurable monthly budgets using decimal GB for transfer."""
-    neon_transfer_allowance = _float_env("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", 5 * DECIMAL_GB)
-    neon_transfer_target = _float_env("NEON_TARGET_TRANSFER_BYTES", 3.5 * DECIMAL_GB)
-    neon_compute_allowance = _float_env("NEON_MONTHLY_COMPUTE_CU_HOURS", 100.0)
-    neon_compute_target = _float_env("NEON_TARGET_COMPUTE_CU_HOURS", 70.0)
-    neon_storage_allowance = _float_env("NEON_MONTHLY_STORAGE_BYTES", 1 * DECIMAL_GB)
-    neon_storage_target = _float_env("NEON_TARGET_STORAGE_BYTES", 500 * DECIMAL_MB)
-    redis_allowance = _float_env("UPSTASH_MONTHLY_COMMANDS_LIMIT", 500_000.0)
-    redis_target = _float_env("UPSTASH_TARGET_COMMANDS_LIMIT", 350_000.0)
-    inngest_allowance = _float_env("INNGEST_MONTHLY_EXECUTIONS_LIMIT", 50_000.0)
-    inngest_target = _float_env("INNGEST_TARGET_EXECUTIONS_LIMIT", 10_000.0)
-    railway_allowance = _float_env("RAILWAY_MONTHLY_ALLOWANCE_USD", 5.0)
-    railway_target = _float_env("RAILWAY_MONTHLY_SPEND_TARGET_USD", 5.0)
-    headroom = min(0.5, max(0.0, _float_env("RESOURCE_HEADROOM_RATIO", 0.10)))
+def load_default_budgets(provider_config=None) -> dict[str, ResourceBudget]:
+    """Load configurable monthly budgets for active providers only (no inflated local quotas)."""
+    from core.resources.providers import load_provider_config
 
-    return {
-        "neon_transfer": ResourceBudget(
+    cfg = provider_config if provider_config is not None else load_provider_config()
+    headroom = min(0.5, max(0.0, _float_env("RESOURCE_HEADROOM_RATIO", 0.10)))
+    budgets: dict[str, ResourceBudget] = {}
+
+    if cfg.uses_neon:
+        neon_transfer_allowance = _float_env("NEON_MONTHLY_TRANSFER_QUOTA_BYTES", 5 * DECIMAL_GB)
+        neon_transfer_target = _float_env("NEON_TARGET_TRANSFER_BYTES", 3.5 * DECIMAL_GB)
+        neon_compute_allowance = _float_env("NEON_MONTHLY_COMPUTE_CU_HOURS", 100.0)
+        neon_compute_target = _float_env("NEON_TARGET_COMPUTE_CU_HOURS", 70.0)
+        neon_storage_allowance = _float_env("NEON_MONTHLY_STORAGE_BYTES", 1 * DECIMAL_GB)
+        neon_storage_target = _float_env("NEON_TARGET_STORAGE_BYTES", 500 * DECIMAL_MB)
+        budgets["neon_transfer"] = ResourceBudget(
             resource="neon_transfer",
             unit="bytes",
             monthly_allowance=neon_transfer_allowance,
@@ -137,8 +135,8 @@ def load_default_budgets() -> dict[str, ResourceBudget]:
             plan=_str_env("NEON_PLAN", "free"),
             headroom_ratio=headroom,
             reset_at_env="NEON_BILLING_RESET_AT",
-        ),
-        "neon_compute": ResourceBudget(
+        )
+        budgets["neon_compute"] = ResourceBudget(
             resource="neon_compute",
             unit="cu_hours",
             monthly_allowance=neon_compute_allowance,
@@ -146,8 +144,8 @@ def load_default_budgets() -> dict[str, ResourceBudget]:
             plan=_str_env("NEON_PLAN", "free"),
             headroom_ratio=headroom,
             reset_at_env="NEON_BILLING_RESET_AT",
-        ),
-        "neon_storage": ResourceBudget(
+        )
+        budgets["neon_storage"] = ResourceBudget(
             resource="neon_storage",
             unit="bytes",
             monthly_allowance=neon_storage_allowance,
@@ -155,8 +153,12 @@ def load_default_budgets() -> dict[str, ResourceBudget]:
             plan=_str_env("NEON_PLAN", "free"),
             headroom_ratio=headroom,
             reset_at_env="NEON_BILLING_RESET_AT",
-        ),
-        "upstash_redis": ResourceBudget(
+        )
+
+    if cfg.uses_upstash:
+        redis_allowance = _float_env("UPSTASH_MONTHLY_COMMANDS_LIMIT", 500_000.0)
+        redis_target = _float_env("UPSTASH_TARGET_COMMANDS_LIMIT", 350_000.0)
+        budgets["upstash_redis"] = ResourceBudget(
             resource="upstash_redis",
             unit="commands",
             monthly_allowance=redis_allowance,
@@ -164,8 +166,13 @@ def load_default_budgets() -> dict[str, ResourceBudget]:
             plan=_str_env("UPSTASH_PLAN", "free"),
             headroom_ratio=headroom,
             reset_at_env="UPSTASH_BILLING_RESET_AT",
-        ),
-        "inngest": ResourceBudget(
+        )
+
+    # Preserve Inngest budget whenever enabled or in cloud mode (backward compatible).
+    if cfg.is_resource_applicable("inngest") or cfg.is_railway:
+        inngest_allowance = _float_env("INNGEST_MONTHLY_EXECUTIONS_LIMIT", 50_000.0)
+        inngest_target = _float_env("INNGEST_TARGET_EXECUTIONS_LIMIT", 10_000.0)
+        budgets["inngest"] = ResourceBudget(
             resource="inngest",
             unit="executions",
             monthly_allowance=inngest_allowance,
@@ -173,8 +180,12 @@ def load_default_budgets() -> dict[str, ResourceBudget]:
             plan=_str_env("INNGEST_PLAN", "free"),
             headroom_ratio=headroom,
             reset_at_env="INNGEST_BILLING_RESET_AT",
-        ),
-        "railway": ResourceBudget(
+        )
+
+    if cfg.is_railway:
+        railway_allowance = _float_env("RAILWAY_MONTHLY_ALLOWANCE_USD", 5.0)
+        railway_target = _float_env("RAILWAY_MONTHLY_SPEND_TARGET_USD", 5.0)
+        budgets["railway"] = ResourceBudget(
             resource="railway",
             unit="usd",
             monthly_allowance=railway_allowance,
@@ -182,8 +193,9 @@ def load_default_budgets() -> dict[str, ResourceBudget]:
             plan=_str_env("RAILWAY_PLAN", "trial"),
             headroom_ratio=headroom,
             reset_at_env="RAILWAY_BILLING_RESET_AT",
-        ),
-    }
+        )
+
+    return budgets
 
 
 class ResourceBudgetManager:
@@ -192,6 +204,10 @@ class ResourceBudgetManager:
     def __init__(self, budgets: dict[str, ResourceBudget] | None = None) -> None:
         self._lock = threading.Lock()
         self._budgets = dict(budgets) if budgets is not None else load_default_budgets()
+
+    def has_budget(self, resource: str) -> bool:
+        with self._lock:
+            return resource in self._budgets
 
     def get_budget(self, resource: str) -> ResourceBudget | None:
         with self._lock:
@@ -204,6 +220,28 @@ class ResourceBudgetManager:
     def all_budgets(self) -> dict[str, ResourceBudget]:
         with self._lock:
             return dict(self._budgets)
+
+    def forecast_or_none(
+        self,
+        resource: str,
+        consumed: float,
+        *,
+        now: datetime | None = None,
+        recent_daily_rate: float | None = None,
+        measurement_source: str = "app_estimated",
+        is_trading_day_today: bool | None = None,
+    ) -> BudgetForecast | None:
+        """Return a forecast when the resource has an active budget, else ``None``."""
+        if not self.has_budget(resource):
+            return None
+        return self.forecast(
+            resource,
+            consumed,
+            now=now,
+            recent_daily_rate=recent_daily_rate,
+            measurement_source=measurement_source,
+            is_trading_day_today=is_trading_day_today,
+        )
 
     def forecast(
         self,

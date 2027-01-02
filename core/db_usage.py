@@ -829,6 +829,12 @@ class NeonQuotaMonitor:
         return self._local_snapshot()
 
     def refresh(self):
+        try:
+            from core.resources.providers import load_provider_config
+            if not load_provider_config().uses_neon:
+                return {"source": "not_applicable", "applicable": False, "stale": False, "provider_bytes": None}
+        except Exception:
+            pass
         with self.fetch_lock:
             try:
                 value = self._fetch()
@@ -915,6 +921,9 @@ _neon_monitor = NeonQuotaMonitor()
 
 async def neon_quota_refresh_loop():
     """Refresh provider telemetry independently of request and policy paths."""
+    from core.resources.providers import load_provider_config
+    if not load_provider_config().uses_neon:
+        return
     while True:
         try:
             raw_interval = float(os.getenv("NEON_QUOTA_REFRESH_SECONDS", "900"))
@@ -940,10 +949,22 @@ _POLICY_LEVELS = (
 
 
 def conservation_policy() -> dict[str, Any]:
-    """Return the most conservative configured daily/monthly usage level."""
+    """Return the most conservative configured daily/monthly/local usage level."""
     usage = usage_snapshot()
     ratios: list[float] = []
-    monthly_quota_raw = os.getenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES")
+    uses_neon = True
+    local_status = "unavailable"
+    try:
+        from core.resources.providers import load_provider_config
+        cfg = load_provider_config()
+        uses_neon = cfg.uses_neon
+        if cfg.is_self_hosted or cfg.uses_local_db or cfg.uses_local_redis:
+            from core.resources.local_monitor import get_local_resource_monitor
+            local_status = get_local_resource_monitor().snapshot().get("overall_status", "unavailable")
+    except Exception:
+        pass
+
+    monthly_quota_raw = os.getenv("NEON_MONTHLY_TRANSFER_QUOTA_BYTES") if uses_neon else None
     daily_quota_raw = os.getenv("DB_DAILY_RESULT_BYTES_QUOTA")
     # Policy checks run on request/cache paths, so never initiate a synchronous
     # provider HTTP request here. Use a fresh provider reading when one exists;
@@ -951,7 +972,7 @@ def conservation_policy() -> dict[str, Any]:
     with _neon_monitor.lock:
         # Last-known provider usage remains authoritative for conservative
         # policy even when its freshness window has elapsed.
-        provider_bytes = _neon_monitor.cached
+        provider_bytes = _neon_monitor.cached if uses_neon else None
 
     try:
         monthly_quota = int(monthly_quota_raw) if monthly_quota_raw else 0
@@ -977,6 +998,10 @@ def conservation_policy() -> dict[str, Any]:
         if ratio >= candidate_threshold:
             level, threshold = candidate_level, candidate_threshold
             break
+    if local_status == "critical":
+        level = "suspend_optional"
+    elif local_status == "warning" and level == "normal":
+        level = "conservation"
     if threshold is not None:
         day, _ = _get_tracker()._period()
         key = (day, level)

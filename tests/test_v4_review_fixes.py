@@ -22,6 +22,11 @@ from main import app
 
 
 def test_resources_status_requires_auth_and_returns_effective_owners(monkeypatch):
+    monkeypatch.setenv("HOSTING_PROVIDER", "railway")
+    monkeypatch.setenv("DATABASE_PROVIDER", "neon")
+    monkeypatch.setenv("REDIS_PROVIDER", "upstash")
+    import core.resources.budget_manager as bm
+    monkeypatch.setattr(bm, "_DEFAULT_BUDGET_MANAGER", bm.ResourceBudgetManager(bm.load_default_budgets()))
     monkeypatch.setenv("APP_API_KEY", "test-secret-key")
     monkeypatch.setattr("core.auth.get_api_key", lambda: "test-secret-key")
     monkeypatch.setenv("INNGEST_ENABLED", "true")

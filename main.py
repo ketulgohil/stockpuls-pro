@@ -293,6 +293,7 @@ _WORKER_TASK_NAMES = (
     "telegram_digest_task",
     "alerts_monitor_task",
     "neon_quota_refresh_task",
+    "local_resource_monitor_task",
 )
 
 
@@ -300,8 +301,13 @@ async def _start_background_workers():
     sentinel_engine.start()
     from core.workflows.guards import is_legacy_owner
     from core.db_usage import neon_quota_refresh_loop
-    if is_legacy_owner("resource_monitoring"):
+    from core.resources.providers import load_provider_config
+    from core.resources.local_monitor import local_resource_monitor_loop
+    provider_cfg = load_provider_config()
+    if provider_cfg.uses_neon and is_legacy_owner("resource_monitoring"):
         app.state.neon_quota_refresh_task = asyncio.create_task(neon_quota_refresh_loop())
+    if provider_cfg.is_self_hosted or provider_cfg.uses_local_db or provider_cfg.uses_local_redis:
+        app.state.local_resource_monitor_task = asyncio.create_task(local_resource_monitor_loop())
     if is_legacy_owner("daily_scan"):
         app.state.paper_discovery_task = asyncio.create_task(paper_trading.paper_discovery_loop())
     # Real-time risk monitoring MUST NEVER be disabled by Inngest flags.

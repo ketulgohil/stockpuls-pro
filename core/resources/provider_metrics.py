@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
+import os
 from typing import Any
 
 from core.resources.usage_tracker import get_resource_tracker
@@ -116,12 +117,62 @@ def collect_provider_metrics() -> dict[str, Any]:
         observed_at=datetime.now(timezone.utc).isoformat(),
     )
 
+    def _opt_float_env(name: str) -> float | None:
+        raw = os.getenv(name)
+        if not raw:
+            return None
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            return None
+
+    neon_compute_reported = _opt_float_env("NEON_REPORTED_COMPUTE_CU_HOURS")
+    neon_storage_reported = _opt_float_env("NEON_REPORTED_STORAGE_BYTES")
+    railway_credits = _opt_float_env("RAILWAY_AVAILABLE_CREDITS_USD")
+    railway_spend = _opt_float_env("RAILWAY_REPORTED_SPEND_USD")
+
+    neon_compute_metric = ProviderMetricSnapshot(
+        provider="neon_compute",
+        unit="cu_hours",
+        provider_reported=neon_compute_reported,
+        app_estimated=0.0,
+        source="env_configured" if neon_compute_reported is not None else "unknown",
+        stale=True,
+        observed_at=None,
+    )
+    neon_storage_metric = ProviderMetricSnapshot(
+        provider="neon_storage",
+        unit="bytes",
+        provider_reported=neon_storage_reported,
+        app_estimated=0.0,
+        source="env_configured" if neon_storage_reported is not None else "unknown",
+        stale=True,
+        observed_at=None,
+    )
+    railway_metric = ProviderMetricSnapshot(
+        provider="railway",
+        unit="usd",
+        provider_reported=railway_spend,
+        app_estimated=0.0,
+        source="env_configured" if railway_spend is not None else "unknown",
+        stale=True,
+        observed_at=None,
+    )
+
     return {
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "providers": {
             "neon_transfer": neon_metric.to_dict(),
+            "neon_compute": neon_compute_metric.to_dict(),
+            "neon_storage": neon_storage_metric.to_dict(),
             "upstash_redis": redis_metric.to_dict(),
             "inngest": inngest_metric.to_dict(),
+            "railway": railway_metric.to_dict(),
+        },
+        "railway": {
+            "plan": os.getenv("RAILWAY_PLAN", "trial").strip() or "trial",
+            "available_credits_usd": railway_credits,
+            "reported_spend_usd": railway_spend,
         },
         "postgres": {
             **tracker_snap["postgres"],

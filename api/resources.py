@@ -33,23 +33,26 @@ async def get_resource_status(request: Request):
     forecasts = {}
     policy_states = {}
 
-    for resource_key in ("neon_transfer", "upstash_redis", "inngest"):
+    for resource_key in ("neon_transfer", "neon_compute", "neon_storage", "upstash_redis", "inngest", "railway"):
         metric = providers.get(resource_key, {})
         reported = metric.get("provider_reported")
-        consumed = reported if reported is not None else metric.get("app_estimated", 0.0)
-        source = metric.get("source", "app_estimated")
+        estimated = metric.get("app_estimated", 0.0)
+        source = metric.get("source", "unknown")
+        has_signal = (source != "unknown") and ((reported is not None) or (float(estimated or 0.0) > 0.0))
         if budget_manager.get_budget(resource_key) is not None:
-            forecast = budget_manager.forecast(
-                resource_key,
-                consumed,
-                measurement_source=source,
-            )
-            forecasts[resource_key] = forecast.to_dict()
-            state = policy_engine.evaluate(
-                resource_key,
-                forecast if (reported is not None or consumed > 0) else None,
-                available=True,
-            )
+            if has_signal:
+                consumed = reported if reported is not None else estimated
+                forecast = budget_manager.forecast(
+                    resource_key,
+                    consumed,
+                    measurement_source=source,
+                )
+                forecasts[resource_key] = forecast.to_dict()
+                state = policy_engine.evaluate(resource_key, forecast, available=True)
+            else:
+                # Never display unknown usage as zero consumption or full quota remaining.
+                forecasts[resource_key] = None
+                state = policy_engine.evaluate(resource_key, None, available=True)
             policy_states[resource_key] = state.value
 
     worker_runtime = getattr(request.app.state, "worker_runtime", None)
@@ -59,11 +62,15 @@ async def get_resource_status(request: Request):
         lag_monitor=lag_monitor,
     )
 
-    from core.workflows.config import load_inngest_config
+    from core.workflows.config import WORKFLOW_NAMES, load_inngest_config
     from core.workflows.telemetry import get_workflow_telemetry
 
     wf_cfg = load_inngest_config()
     wf_telemetry = get_workflow_telemetry().snapshot()
+    effective_owners = {wf: wf_cfg.owner_for(wf) for wf in WORKFLOW_NAMES}
+    enabled_workflows = sorted(
+        wf for wf in WORKFLOW_NAMES if wf_cfg.owner_for(wf) == "inngest"
+    )
 
     paper_safety = {}
     try:
@@ -98,8 +105,13 @@ async def get_resource_status(request: Request):
             **metrics["inngest"],
             "enabled": wf_cfg.enabled,
             "monthly_budget": wf_cfg.monthly_budget,
+            "scheduler_owner": dict(wf_cfg.scheduler_owner),
+            "workflow_enabled": dict(wf_cfg.workflow_enabled),
+            "effective_owners": effective_owners,
+            "enabled_workflows": enabled_workflows,
             "workflows": wf_telemetry,
         },
+        "railway": metrics.get("railway", {}),
         "paper_safety": paper_safety,
         "runtime": runtime,
         "observability_overhead": metrics["observability_overhead"],

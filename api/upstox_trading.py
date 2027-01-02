@@ -227,9 +227,14 @@ def _initial_cash():
 
 
 def _project_manual_account(account: Dict[str, Any]) -> None:
-    """Post-commit callback: project desk state AND update dedicated risk projection."""
+    """Post-commit callback: project desk state, risk projection, and invalidate reporting cache."""
     paper_desk.project_account(account)
     update_manual_risk_projection(account)
+    try:
+        from api import paper_trading
+        paper_trading.invalidate_reporting_cache()
+    except Exception:
+        pass
 
 
 async def _commit_manual_trade(order_id, fingerprint, symbol, side, quantity, price, change):

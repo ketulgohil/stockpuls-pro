@@ -173,6 +173,8 @@ async def add_capital(req: CapitalRequest, auth: bool = Depends(verify_api_key))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
+    if created:
+        invalidate_reporting_cache()
     return {
         "status": "success",
         "data": {
@@ -226,6 +228,8 @@ async def withdraw_capital(req: CapitalRequest, auth: bool = Depends(verify_api_
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
+    if created:
+        invalidate_reporting_cache()
     return {
         "status": "success",
         "data": {
@@ -329,8 +333,55 @@ async def get_journal(
     return {"status": "success", "data": {"entries": entries, "count": len(entries)}}
 
 
+_reporting_l1_cache = {}
+
+
+def _reporting_cache_ttl() -> float:
+    import os as _os
+    try:
+        return max(5.0, min(300.0, float(_os.getenv("PAPER_REPORTING_CACHE_TTL_SECONDS", "30"))))
+    except (TypeError, ValueError):
+        return 30.0
+
+
+def _reporting_cache_get(key: str):
+    import time as _time
+    entry = _reporting_l1_cache.get(key)
+    if entry is not None and _time.monotonic() < entry[1]:
+        return entry[0]
+    return None
+
+
+def _reporting_cache_set(key: str, value):
+    import time as _time
+    ttl = _reporting_cache_ttl()
+    if len(_reporting_l1_cache) >= 64:
+        _reporting_l1_cache.clear()
+    _reporting_l1_cache[key] = (value, _time.monotonic() + ttl)
+
+
+def invalidate_reporting_cache() -> None:
+    """Clear short-lived L1 reporting cache after account mutations."""
+    _reporting_l1_cache.clear()
+
+
+def _reporting_cache_is_bypassed() -> bool:
+    """Never serve cached reporting data when the manual paper execution control is blocked."""
+    try:
+        from api import upstox_trading
+        control = getattr(upstox_trading.paper_repo, "_controls", {}).get("manual_desk")
+        if control is not None and control.locally_blocked:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 @router.get("/analytics")
 async def get_analytics(auth: bool = Depends(verify_api_key)):
+    cached = None if _reporting_cache_is_bypassed() else _reporting_cache_get("analytics")
+    if cached is not None:
+        return cached
     account, trades, _ = await repo.load_manual_reporting_snapshot()
     summary = paper_desk.draft(account).get_summary()
     metrics = calculate_performance_metrics(trades, initial_capital=summary["initial_capital"])
@@ -343,7 +394,9 @@ async def get_analytics(auth: bool = Depends(verify_api_key)):
         "open_positions": summary["open_positions_count"],
         "total_portfolio_value": summary["total_portfolio_value"],
     })
-    return {"status": "success", "data": metrics}
+    response = {"status": "success", "data": metrics}
+    _reporting_cache_set("analytics", response)
+    return response
 
 
 @router.get("/export")
@@ -382,6 +435,10 @@ async def export_trades(format: str = Query("csv", pattern="^(csv|json)$"), auth
 
 @router.get("/equity-curve")
 async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Depends(verify_api_key)):
+    cache_key = f"equity_curve:{days}"
+    cached = None if _reporting_cache_is_bypassed() else _reporting_cache_get(cache_key)
+    if cached is not None:
+        return cached
     account, trades, cash_flows = await repo.load_manual_reporting_snapshot(include_cash_flows=True)
     summary = paper_desk.draft(account).get_summary()
     equity = PaperTradingRepo.compute_equity_curve_from_events(
@@ -391,7 +448,9 @@ async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Dep
         summary["total_portfolio_value"],
         days=days,
     )
-    return {"status": "success", "data": {"equity": equity}}
+    response = {"status": "success", "data": {"equity": equity}}
+    _reporting_cache_set(cache_key, response)
+    return response
 
 
 def _risk_hwm_metadata(desk):

@@ -58,6 +58,11 @@ def check_workflow_allowed(
     if require_trading_day and not is_trading_day(now):
         return False, "non_trading_day"
 
+    # Resource monitoring must remain able to refresh quota state during degraded
+    # or unknown quota conditions; it is a lightweight metadata refresh, not a heavy scan.
+    if workflow == "resource_monitoring":
+        return True, "allowed_quota_refresh"
+
     for resource in ("neon_transfer", "inngest"):
         decision = enforce_workload(resource, workload)
         if not decision.allowed:

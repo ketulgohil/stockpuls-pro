@@ -748,6 +748,8 @@ class NeonQuotaMonitor:
         stored = _get_tracker().snapshot().get("neon_provider", {})
         self.cached = stored.get("provider_bytes")
         self.observed_at = stored.get("observed_at")
+        self.billing_period_start = stored.get("billing_period_start")
+        self.billing_period_end = stored.get("billing_period_end")
         self.last_error = None
         self.cached_at = 0.0
 
@@ -816,8 +818,14 @@ class NeonQuotaMonitor:
 
     def _retained_snapshot(self, *, stale: bool, error: str | None = None):
         if self.cached is not None:
-            return {"provider_bytes": self.cached, "observed_at": self.observed_at,
-                    "stale": stale, "error": error or self.last_error}
+            return {
+                "provider_bytes": self.cached,
+                "observed_at": self.observed_at,
+                "billing_period_start": self.billing_period_start,
+                "billing_period_end": self.billing_period_end,
+                "stale": stale,
+                "error": error or self.last_error,
+            }
         return self._local_snapshot()
 
     def refresh(self):
@@ -839,7 +847,15 @@ class NeonQuotaMonitor:
                         stale=self.cached is not None,
                         error=self.last_error,
                     )
-            observed_at = _now().isoformat()
+            now_utc = _now()
+            observed_at = now_utc.isoformat()
+            period_start = now_utc.replace(day=1).date().isoformat()
+            if now_utc.month == 12:
+                next_reset = now_utc.replace(year=now_utc.year + 1, month=1, day=1).date().isoformat()
+            else:
+                next_reset = now_utc.replace(month=now_utc.month + 1, day=1).date().isoformat()
+            configured_reset = os.getenv("NEON_BILLING_RESET_AT", "").strip()
+            period_end = configured_reset if configured_reset else next_reset
             tracker = _get_tracker()
             # Persist checkpoint OUTSIDE `self.lock` so `conservation_policy()` and
             # `provider_snapshot()` never block on Redis, filesystem, or network I/O.
@@ -848,6 +864,8 @@ class NeonQuotaMonitor:
                 tracker.data["neon_provider"] = {
                     "provider_bytes": value,
                     "observed_at": observed_at,
+                    "billing_period_start": period_start,
+                    "billing_period_end": period_end,
                 }
                 flushed = tracker._flush_locked()
                 if not flushed:
@@ -864,6 +882,8 @@ class NeonQuotaMonitor:
                     )
                 self.cached, self.cached_at = value, time.monotonic()
                 self.observed_at = observed_at
+                self.billing_period_start = period_start
+                self.billing_period_end = period_end
                 self.last_error = None
                 return self._retained_snapshot(stale=False)
     def snapshot(self, refresh=False):

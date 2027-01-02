@@ -158,12 +158,130 @@ async def run_guarded_workflow(
     return outcome
 
 
-def build_registered_functions() -> list[Any]:
+def _scheduled_bucket(workflow: str, now_ist: datetime | None = None) -> str:
+    """Return a time bucket so distinct cron invocations never suppress future runs."""
+    cur = (now_ist or datetime.now(IST)).astimezone(IST)
+    if workflow == "resource_monitoring":
+        quarter = (cur.minute // 15) * 15
+        return cur.strftime(f"%Y-%m-%dT%H:{quarter:02d}")
+    if workflow == "maintenance":
+        return cur.strftime("%Y-%m-%dT%H")
+    return cur.strftime("%Y-%m-%d")
+
+
+def _event_reference_datetime(event: Any) -> datetime:
+    """Derive a stable IST timestamp from the event's original scheduled ts (not wall clock)."""
+    from datetime import timezone as _tz
+
+    raw_ts = getattr(event, "ts", None) if event is not None else None
+    if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+        # Inngest event.ts is Unix epoch milliseconds.
+        seconds = float(raw_ts) / 1000.0 if raw_ts > 1e11 else float(raw_ts)
+        return datetime.fromtimestamp(seconds, tz=_tz.utc).astimezone(IST)
+    return datetime.now(IST)
+
+
+def _make_workflow_handler(
+    wf_name: str,
+    workload: WorkloadClass,
+    trading_day_only: bool,
+):
+    """Build an inngest 0.5.x compatible single-argument async handler `(ctx)`."""
+
+    async def _handler(ctx: inngest.Context) -> dict[str, Any]:
+        import asyncio
+
+        event = getattr(ctx, "event", None)
+        raw_data = getattr(event, "data", None) if event is not None else None
+        data = dict(raw_data) if isinstance(raw_data, dict) else {}
+        explicit_op_id = str(data.get("operation_id") or "").strip() or None
+        event_id = str(getattr(event, "id", "") or "").strip() or None
+        event_name = str(getattr(event, "name", "") or "")
+        is_cron = event_name == "inngest/scheduled.timer" or not event_name
+        ref_dt = _event_reference_datetime(event)
+        attempt = int(getattr(ctx, "attempt", 0) or 0)
+        retried = attempt > 0
+
+        if explicit_op_id:
+            op_id = explicit_op_id
+        elif is_cron:
+            op_id = deterministic_operation_id(
+                wf_name,
+                str(data.get("scope") or event_id or "cron"),
+                bucket=_scheduled_bucket(wf_name, now_ist=ref_dt),
+            )
+        else:
+            scope = str(data.get("scope") or event_id or "event")
+            op_id = deterministic_operation_id(
+                wf_name, scope, bucket=_scheduled_bucket(wf_name, now_ist=ref_dt)
+            )
+
+        existing = _get_completed_op(op_id)
+        if existing is not None:
+            return {**existing, "deduplicated": True}
+
+        allowed, reason = check_workflow_allowed(
+            wf_name, workload=workload, require_trading_day=trading_day_only
+        )
+        telemetry = get_workflow_telemetry()
+        if not allowed:
+            telemetry.record_deferred(wf_name)
+            return {
+                "status": "deferred",
+                "workflow": wf_name,
+                "operation_id": op_id,
+                "reason": reason,
+            }
+
+        async def _execute_step() -> dict[str, Any]:
+            try:
+                return await asyncio.to_thread(_execute_workflow_body_sync, wf_name, data)
+            except ValueError as exc:
+                # Bad payloads / config errors are non-retryable — avoid retry storms.
+                raise inngest.NonRetriableError(str(exc)) from exc
+
+        t0 = time.monotonic()
+        try:
+            result = await ctx.step.run(f"execute-{wf_name}", _execute_step)
+        except Exception:
+            telemetry.record_outcome(
+                wf_name,
+                steps=1,
+                failed=True,
+                retried=retried,
+                duration_ms=(time.monotonic() - t0) * 1000.0,
+            )
+            raise
+        # Record completion telemetry strictly AFTER the durable step succeeds.
+        telemetry.record_outcome(
+            wf_name,
+            steps=1,
+            failed=False,
+            retried=retried,
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+        )
+        outcome = {
+            "status": "ok",
+            "workflow": wf_name,
+            "operation_id": op_id,
+            "result": result,
+        }
+        _record_completed_op(op_id, outcome)
+        return outcome
+
+    return _handler
+
+
+_EVENT_ONLY_WORKFLOWS = frozenset({"backtesting", "strategy_validation"})
+
+
+def build_registered_functions(client: Any | None = None) -> list[Any]:
     """Return the active Inngest function list based on validated config flags."""
     cfg = load_inngest_config()
     if not cfg.enabled:
         return []
 
+    target_client = client if client is not None else inngest_client
     fns: list[Any] = []
     specs = (
         ("daily_scan", WorkloadClass.P2_SCHEDULED, True),
@@ -172,7 +290,7 @@ def build_registered_functions() -> list[Any]:
         ("strategy_validation", WorkloadClass.P3_DEFERRABLE, False),
         ("ai_recommendations", WorkloadClass.P2_SCHEDULED, True),
         ("resource_monitoring", WorkloadClass.P1_INTERACTIVE, False),
-        ("maintenance", WorkloadClass.P3_DEFERRABLE, False),
+        ("maintenance", WorkloadClass.P2_SCHEDULED, False),
     )
 
     for wf_name, workload, trading_day_only in specs:
@@ -180,44 +298,21 @@ def build_registered_functions() -> list[Any]:
             continue
 
         triggers = _WORKFLOW_TRIGGERS[wf_name]
+        handler = _make_workflow_handler(wf_name, workload, trading_day_only)
+        kwargs: dict[str, Any] = {
+            "fn_id": f"stockpulse-{wf_name.replace('_', '-')}",
+            "name": f"StockPulse {wf_name.replace('_', ' ').title()}",
+            "trigger": triggers,
+            "retries": cfg.default_retries,
+            "concurrency": [inngest.Concurrency(limit=cfg.global_concurrency)],
+            "timeouts": inngest.Timeouts(finish=timedelta(seconds=cfg.default_timeout_seconds)),
+        }
+        # Only apply event.data.operation_id idempotency on event-only workflows.
+        # Cron triggers omit event.data.operation_id and would otherwise collide.
+        if wf_name in _EVENT_ONLY_WORKFLOWS:
+            kwargs["idempotency"] = "event.data.operation_id"
 
-        async def _handler(
-            ctx: inngest.Context,
-            step: inngest.Step,
-            _wf: str = wf_name,
-            _wl: WorkloadClass = workload,
-            _td: bool = trading_day_only,
-        ) -> dict[str, Any]:
-            data = dict(ctx.event.data or {})
-            stable_op_id = str(data.get("operation_id") or "").strip() or None
-            scope = str(data.get("scope") or ctx.event.id or "scheduled")
-
-            async def _durable_dispatch():
-                return await step.run(
-                    f"execute-{_wf}",
-                    lambda: _execute_workflow_body_sync(_wf, data),
-                )
-
-            return await run_guarded_workflow(
-                _wf,
-                scope,
-                _durable_dispatch,
-                workload=_wl,
-                require_trading_day=_td,
-                operation_id=stable_op_id,
-            )
-
-        fns.append(
-            inngest_client.create_function(
-                fn_id=f"stockpulse-{wf_name.replace('_', '-')}",
-                name=f"StockPulse {wf_name.replace('_', ' ').title()}",
-                trigger=triggers,
-                retries=cfg.default_retries,
-                concurrency=[inngest.Concurrency(limit=cfg.global_concurrency)],
-                timeouts=inngest.Timeouts(finish=timedelta(seconds=cfg.default_timeout_seconds)),
-                idempotency="event.data.operation_id",
-            )(_handler)
-        )
+        fns.append(target_client.create_function(**kwargs)(handler))
     return fns
 
 

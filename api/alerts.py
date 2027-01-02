@@ -740,18 +740,89 @@ def check_alerts(auth: bool = Depends(verify_api_key)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _has_active_off_hours_rules(now: datetime.datetime) -> Optional[bool]:
+    """Inspect cached alert rules (zero DB hit).
+
+    Returns ``None`` when the cache has not been hydrated yet (cold start),
+    distinct from ``False`` when the loaded rules document is empty or all rules
+    are ``session_only``.
+    """
+    if ALERTS_FILE not in _MONITOR_DOCUMENT_CACHE:
+        return None
+    cached = _MONITOR_DOCUMENT_CACHE.get(ALERTS_FILE)
+    if not cached or not isinstance(cached[1], dict):
+        return False
+    today = now.date().isoformat()
+    for r in cached[1].get("rules", []):
+        if r.get("paused") or (r.get("expires") and r["expires"] < today):
+            continue
+        if r.get("rung") and not r.get("rearm"):
+            continue
+        if r.get("date") and r["date"] != today:
+            continue
+        if not r.get("session_only"):
+            return True
+    return False
+
+
+def _seconds_until_next_market_open(now: datetime.datetime) -> float:
+    """Return bounded seconds until the next NSE session OPEN (IST)."""
+    current = now.astimezone(IST)
+    for days_ahead in range(0, 8):
+        target_date = current.date() + datetime.timedelta(days=days_ahead)
+        if not is_trading_day(target_date):
+            continue
+        candidate = datetime.datetime.combine(target_date, OPEN, tzinfo=IST)
+        if candidate > current:
+            return max(1.0, (candidate - current).total_seconds())
+    return 360.0
+
+
+def _alert_loop_interval(base_seconds: int, now: datetime.datetime | None = None) -> float:
+    """Fast polling in-session; deadline-aware sleep off-hours while preserving non-session alerts."""
+    from core.db_usage import optional_background_interval
+    current = now or datetime.datetime.now(IST)
+    in_session = is_trading_day(current.date()) and OPEN <= current.time() < CLOSE
+    if in_session:
+        return optional_background_interval(base_seconds)
+    try:
+        off_hours = max(float(base_seconds), float(os.getenv("ALERT_OFF_HOURS_INTERVAL_SECONDS", "360")))
+    except (TypeError, ValueError):
+        off_hours = max(float(base_seconds), 360.0)
+    off_hours_state = _has_active_off_hours_rules(current)
+    if off_hours_state is True:
+        try:
+            reminder_interval = max(float(base_seconds), float(os.getenv("ALERT_OFF_HOURS_REMINDER_INTERVAL_SECONDS", "60")))
+        except (TypeError, ValueError):
+            reminder_interval = max(float(base_seconds), 60.0)
+        off_hours = min(off_hours, reminder_interval)
+    until_open = _seconds_until_next_market_open(current)
+    # Clamp quota-adjusted sleep to market-opening deadline so conservation never oversleeps OPEN.
+    return min(optional_background_interval(off_hours), until_open)
+
+
 async def alert_monitor_loop(interval_seconds: int = 15):
     """Continuously evaluate alert rules on the backend even without an open chart tab."""
     import asyncio
+    # Hydrate persisted alert rules once on cold start so non-session-only alerts
+    # survive Railway restarts even when the restart occurs outside market hours.
+    if ALERTS_FILE not in _MONITOR_DOCUMENT_CACHE and not _MONITOR_PERSISTENCE_UNCERTAIN:
+        try:
+            await asyncio.to_thread(_monitor_load, ALERTS_FILE, {"rules": []})
+        except Exception:
+            logger.warning("Initial alert rules hydration failed; will retry in loop")
     while True:
         try:
             if _MONITOR_PERSISTENCE_UNCERTAIN:
                 await asyncio.sleep(interval_seconds)
                 continue
             from core.db_usage import should_run_optional_background
-            if should_run_optional_background():
+            now = datetime.datetime.now(IST)
+            in_session = is_trading_day(now.date()) and OPEN <= now.time() < CLOSE
+            off_hours_state = _has_active_off_hours_rules(now)
+            should_check_off_hours = off_hours_state is None or off_hours_state is True
+            if should_run_optional_background() and (in_session or should_check_off_hours):
                 await asyncio.to_thread(check_alerts, True)
         except Exception:
             logger.exception("Alert monitor check failed")
-        from core.db_usage import optional_background_interval
-        await asyncio.sleep(optional_background_interval(interval_seconds))
+        await asyncio.sleep(_alert_loop_interval(interval_seconds))

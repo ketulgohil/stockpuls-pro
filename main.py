@@ -722,11 +722,19 @@ async def websocket_chart(websocket: WebSocket):
             "data": candles,
         }))
 
-        # Periodically send updates (in a real implementation, this would use live feed)
+        # Periodically send updates; throttle heavily outside NSE market hours.
         while True:
             try:
+                from core.trader_core import IST, get_session_phase
+                phase = get_session_phase(datetime.now(IST))
+                in_session = phase in {"orb", "active", "pre-close"}
+                try:
+                    base_refresh = max(15.0, float(os.getenv("WS_CHART_REFRESH_SECONDS", "60")))
+                except (TypeError, ValueError):
+                    base_refresh = 60.0
+                ws_timeout = base_refresh if in_session else max(base_refresh, 300.0)
                 data = await asyncio.wait_for(
-                    websocket.receive_text(), timeout=30.0
+                    websocket.receive_text(), timeout=ws_timeout
                 )
                 params = json.loads(data)
                 # Handle subscription changes
@@ -975,12 +983,19 @@ async def get_volume_alerts():
             if clean and clean not in symbols:
                 symbols.append(clean)
 
+        # Cap symbols scanned per request to protect CPU, memory, and Upstox/Neon quotas.
+        try:
+            max_symbols = max(10, min(200, int(os.getenv("VOLUME_ALERTS_MAX_SYMBOLS", "50"))))
+        except (TypeError, ValueError):
+            max_symbols = 50
+        symbols = symbols[:max_symbols]
+
         # Process in batches of 500 (Upstox API limit)
         all_alerts = []
         batch_size = 500
         for i in range(0, len(symbols), batch_size):
             batch = symbols[i:i+batch_size]
-            quotes = await asyncio.to_thread(get_quotes, batch)
+            quotes = await asyncio.to_thread(upstox_data.get_quotes, batch)
 
             for symbol in batch:
                 try:

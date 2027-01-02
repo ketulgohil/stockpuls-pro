@@ -295,6 +295,24 @@ def _read_json_file(fallback_path: Optional[str | Path]) -> tuple[bool, Any]:
         return False, None
 
 
+def get_state_updated_at(
+    db_key: Optional[str],
+    *,
+    namespace: str = DEFAULT_NAMESPACE,
+) -> Optional[datetime]:
+    """Fetch only ``updated_at`` for ``namespace:db_key`` to avoid downloading large JSON blobs."""
+    if not _db_enabled(db_key):
+        return None
+    from db.database import sync_session_factory
+    from db.models import AppStateRecord
+
+    with sync_session_factory() as session:
+        return session.query(AppStateRecord.updated_at).filter(
+            AppStateRecord.namespace == namespace,
+            AppStateRecord.key == db_key,
+        ).scalar()
+
+
 def load_state(
     db_key: Optional[str],
     *,

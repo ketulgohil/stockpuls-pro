@@ -180,7 +180,21 @@ class ResourcePolicyEngine:
             reason = "unknown_usage_conservative" if not allowed else "unknown_usage_allowed"
             return PolicyDecision(resource, state, workload, allowed, reason, util, proj)
         if state == ProviderState.CONSERVATION:
+            # Target-based conservation mode defers optional P3 work when the
+            # internal operating target is critically consumed (>=90%).
+            if workload == WorkloadClass.P3_DEFERRABLE and forecast is not None and (
+                getattr(forecast, "conservation_mode", "normal") == "critical_conservation"
+            ):
+                return PolicyDecision(
+                    resource, state, workload, False, "target_critical_conservation_deferred", util, proj,
+                )
             return PolicyDecision(resource, state, workload, True, "conservation_throttle", util, proj)
+        if workload == WorkloadClass.P3_DEFERRABLE and forecast is not None and (
+            getattr(forecast, "conservation_mode", "normal") == "critical_conservation"
+        ):
+            return PolicyDecision(
+                resource, state, workload, False, "target_critical_conservation_deferred", util, proj,
+            )
         return PolicyDecision(resource, state, workload, True, "healthy", util, proj)
 
     def set_override(self, resource: str, state: ProviderState, *, operator: str, reason: str) -> None:
@@ -258,8 +272,8 @@ def enforce_workload(
     provider_metric = metrics.get("providers", {}).get(resource, {})
     reported = provider_metric.get("provider_reported")
     estimated = provider_metric.get("app_estimated", 0.0)
+    source = provider_metric.get("source", "unknown")
     consumed = reported if reported is not None else estimated
-    source = provider_metric.get("source", "app_estimated")
-    has_signal = (reported is not None) or (float(estimated or 0.0) > 0.0)
+    has_signal = (source != "unknown") and ((reported is not None) or (float(estimated or 0.0) > 0.0))
     forecast = manager.forecast(resource, consumed, measurement_source=source) if has_signal else None
     return engine.decide(resource, workload, forecast, available=True)

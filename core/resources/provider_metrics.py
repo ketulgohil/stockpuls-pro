@@ -136,27 +136,27 @@ def collect_provider_metrics() -> dict[str, Any]:
         unit="cu_hours",
         provider_reported=neon_compute_reported,
         app_estimated=0.0,
-        source="provider_reported" if neon_compute_reported is not None else "unknown",
-        stale=neon_compute_reported is None,
-        observed_at=datetime.now(timezone.utc).isoformat() if neon_compute_reported is not None else None,
+        source="env_configured" if neon_compute_reported is not None else "unknown",
+        stale=True,
+        observed_at=None,
     )
     neon_storage_metric = ProviderMetricSnapshot(
         provider="neon_storage",
         unit="bytes",
         provider_reported=neon_storage_reported,
         app_estimated=0.0,
-        source="provider_reported" if neon_storage_reported is not None else "unknown",
-        stale=neon_storage_reported is None,
-        observed_at=datetime.now(timezone.utc).isoformat() if neon_storage_reported is not None else None,
+        source="env_configured" if neon_storage_reported is not None else "unknown",
+        stale=True,
+        observed_at=None,
     )
     railway_metric = ProviderMetricSnapshot(
         provider="railway",
         unit="usd",
         provider_reported=railway_spend,
         app_estimated=0.0,
-        source="provider_reported" if railway_spend is not None else "unknown",
-        stale=railway_spend is None,
-        observed_at=datetime.now(timezone.utc).isoformat() if railway_spend is not None else None,
+        source="env_configured" if railway_spend is not None else "unknown",
+        stale=True,
+        observed_at=None,
     )
 
     return {

@@ -42,7 +42,7 @@ interface BudgetForecast {
 interface ResourceStatusResponse {
   captured_at: string;
   providers: Record<string, ProviderMetric>;
-  forecasts: Record<string, BudgetForecast>;
+  forecasts: Record<string, BudgetForecast | null>;
   policy: {
     states: Record<string, string>;
   };
@@ -78,7 +78,9 @@ interface ResourceStatusResponse {
     queue_depth: number;
     enabled?: boolean;
     monthly_budget?: number;
-    scheduler_ownership?: string;
+    scheduler_owner?: Record<string, string>;
+    workflow_enabled?: Record<string, boolean>;
+    effective_owners?: Record<string, string>;
     enabled_workflows?: string[];
     workflows?: {
       succeeded: number;
@@ -228,7 +230,29 @@ export default function SystemHealth() {
           const metric = data.providers[key];
           const forecast = data.forecasts[key];
           const policyState = data.policy.states[key] ?? 'unknown';
-          if (!metric || !forecast) return null;
+          if (!metric) return null;
+          if (!forecast) {
+            return (
+              <Card key={key}>
+                <CardHeader className="flex flex-row items-center justify-between pb-2">
+                  <span className="font-medium">{PROVIDER_LABELS[key] ?? key}</span>
+                  <Badge variant={policyBadgeVariant(policyState)} size="sm">
+                    {policyState.toUpperCase()}
+                  </Badge>
+                </CardHeader>
+                <CardBody className="space-y-1.5 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Usage</span>
+                    <span className="font-medium text-muted-foreground">Unknown</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-muted-foreground pt-1 border-t">
+                    <span>Source: {metric.source}</span>
+                    <span>{metric.stale ? 'Stale' : 'Unavailable'}</span>
+                  </div>
+                </CardBody>
+              </Card>
+            );
+          }
           const pct = (forecast.utilization_ratio * 100).toFixed(1);
           const resetLabel = forecast.billing_period_reset_at
             ? new Date(forecast.billing_period_reset_at).toLocaleDateString()
@@ -406,8 +430,12 @@ export default function SystemHealth() {
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Scheduler Owner</span>
-              <span>{data.inngest.scheduler_ownership ?? 'legacy'}</span>
+              <span className="text-muted-foreground">Effective Owners (Inngest)</span>
+              <span>
+                {data.inngest.enabled_workflows?.length
+                  ? data.inngest.enabled_workflows.join(', ')
+                  : 'legacy'}
+              </span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Last Success</span>

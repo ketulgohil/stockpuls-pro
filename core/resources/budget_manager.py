@@ -118,7 +118,7 @@ def load_default_budgets() -> dict[str, ResourceBudget]:
     neon_transfer_target = _float_env("NEON_TARGET_TRANSFER_BYTES", 3.5 * DECIMAL_GB)
     neon_compute_allowance = _float_env("NEON_MONTHLY_COMPUTE_CU_HOURS", 100.0)
     neon_compute_target = _float_env("NEON_TARGET_COMPUTE_CU_HOURS", 70.0)
-    neon_storage_allowance = _float_env("NEON_MONTHLY_STORAGE_BYTES", 512 * DECIMAL_MB)
+    neon_storage_allowance = _float_env("NEON_MONTHLY_STORAGE_BYTES", 1 * DECIMAL_GB)
     neon_storage_target = _float_env("NEON_TARGET_STORAGE_BYTES", 500 * DECIMAL_MB)
     redis_allowance = _float_env("UPSTASH_MONTHLY_COMMANDS_LIMIT", 500_000.0)
     redis_target = _float_env("UPSTASH_TARGET_COMMANDS_LIMIT", 350_000.0)

@@ -365,9 +365,21 @@ def invalidate_reporting_cache() -> None:
     _reporting_l1_cache.clear()
 
 
+def _reporting_cache_is_bypassed() -> bool:
+    """Never serve cached reporting data when the manual paper execution control is blocked."""
+    try:
+        from api import upstox_trading
+        control = getattr(upstox_trading.paper_repo, "_controls", {}).get("manual_desk")
+        if control is not None and control.locally_blocked:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 @router.get("/analytics")
 async def get_analytics(auth: bool = Depends(verify_api_key)):
-    cached = _reporting_cache_get("analytics")
+    cached = None if _reporting_cache_is_bypassed() else _reporting_cache_get("analytics")
     if cached is not None:
         return cached
     account, trades, _ = await repo.load_manual_reporting_snapshot()
@@ -424,7 +436,7 @@ async def export_trades(format: str = Query("csv", pattern="^(csv|json)$"), auth
 @router.get("/equity-curve")
 async def get_equity_curve(days: int = Query(30, ge=1, le=365), auth: bool = Depends(verify_api_key)):
     cache_key = f"equity_curve:{days}"
-    cached = _reporting_cache_get(cache_key)
+    cached = None if _reporting_cache_is_bypassed() else _reporting_cache_get(cache_key)
     if cached is not None:
         return cached
     account, trades, cash_flows = await repo.load_manual_reporting_snapshot(include_cash_flows=True)

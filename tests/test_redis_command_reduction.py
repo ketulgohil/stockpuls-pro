@@ -44,11 +44,18 @@ async def test_shared_async_pool_reused_across_namespaces(monkeypatch):
     with patch.object(cache_mod.redis, "from_url", side_effect=fake_from_url):
         rc1 = RedisCache(url="rediss://shared-test.upstash.io:6379")
         rc2 = RedisCache(url="rediss://shared-test.upstash.io:6379")
-        assert await rc1._ensure_connected() is True
-        assert await rc2._ensure_connected() is True
+        # Concurrent initialization creates only ONE shared client.
+        r1, r2 = await asyncio.gather(rc1._ensure_connected(), rc2._ensure_connected())
+        assert r1 is True and r2 is True
         assert len(created) == 1
         assert fake_client.ping.await_count == 1
+        # Closing ONE consumer must NOT close the client while rc2 is active.
         await rc1.close()
+        assert fake_client.aclose.await_count == 0
+        assert len(cache_mod._SHARED_ASYNC_POOLS) == 1
+        # Closing the LAST consumer closes the underlying client cleanly.
+        await rc2.close()
+        assert fake_client.aclose.await_count == 1
         assert cache_mod._SHARED_ASYNC_POOLS == {}
 
 

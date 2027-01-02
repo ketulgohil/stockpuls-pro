@@ -169,6 +169,18 @@ def _scheduled_bucket(workflow: str, now_ist: datetime | None = None) -> str:
     return cur.strftime("%Y-%m-%d")
 
 
+def _event_reference_datetime(event: Any) -> datetime:
+    """Derive a stable IST timestamp from the event's original scheduled ts (not wall clock)."""
+    from datetime import timezone as _tz
+
+    raw_ts = getattr(event, "ts", None) if event is not None else None
+    if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+        # Inngest event.ts is Unix epoch milliseconds.
+        seconds = float(raw_ts) / 1000.0 if raw_ts > 1e11 else float(raw_ts)
+        return datetime.fromtimestamp(seconds, tz=_tz.utc).astimezone(IST)
+    return datetime.now(IST)
+
+
 def _make_workflow_handler(
     wf_name: str,
     workload: WorkloadClass,
@@ -183,20 +195,25 @@ def _make_workflow_handler(
         raw_data = getattr(event, "data", None) if event is not None else None
         data = dict(raw_data) if isinstance(raw_data, dict) else {}
         explicit_op_id = str(data.get("operation_id") or "").strip() or None
+        event_id = str(getattr(event, "id", "") or "").strip() or None
         event_name = str(getattr(event, "name", "") or "")
         is_cron = event_name == "inngest/scheduled.timer" or not event_name
+        ref_dt = _event_reference_datetime(event)
+        attempt = int(getattr(ctx, "attempt", 0) or 0)
+        retried = attempt > 0
+
         if explicit_op_id:
             op_id = explicit_op_id
         elif is_cron:
             op_id = deterministic_operation_id(
                 wf_name,
-                str(data.get("scope") or "cron"),
-                bucket=_scheduled_bucket(wf_name),
+                str(data.get("scope") or event_id or "cron"),
+                bucket=_scheduled_bucket(wf_name, now_ist=ref_dt),
             )
         else:
-            scope = str(data.get("scope") or getattr(event, "id", None) or "event")
+            scope = str(data.get("scope") or event_id or "event")
             op_id = deterministic_operation_id(
-                wf_name, scope, bucket=_scheduled_bucket(wf_name)
+                wf_name, scope, bucket=_scheduled_bucket(wf_name, now_ist=ref_dt)
             )
 
         existing = _get_completed_op(op_id)
@@ -224,12 +241,23 @@ def _make_workflow_handler(
                 raise inngest.NonRetriableError(str(exc)) from exc
 
         t0 = time.monotonic()
-        result = await ctx.step.run(f"execute-{wf_name}", _execute_step)
+        try:
+            result = await ctx.step.run(f"execute-{wf_name}", _execute_step)
+        except Exception:
+            telemetry.record_outcome(
+                wf_name,
+                steps=1,
+                failed=True,
+                retried=retried,
+                duration_ms=(time.monotonic() - t0) * 1000.0,
+            )
+            raise
         # Record completion telemetry strictly AFTER the durable step succeeds.
         telemetry.record_outcome(
             wf_name,
             steps=1,
             failed=False,
+            retried=retried,
             duration_ms=(time.monotonic() - t0) * 1000.0,
         )
         outcome = {

@@ -389,6 +389,8 @@ class PaperTrialDesk(PaperTradingDesk):
                     and remote_updated_at == last_updated_at
                     and self._authoritative_loaded
                 ):
+                    # Unchanged authoritative state was successfully verified; refresh sync timestamp.
+                    self._last_successful_sync_at = datetime.now(timezone.utc).isoformat()
                     payload = None
                 else:
                     payload = load_state(self._db_key, authoritative=True)

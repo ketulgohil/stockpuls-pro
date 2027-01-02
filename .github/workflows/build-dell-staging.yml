@@ -98,19 +98,27 @@ jobs:
                   health = get("/health")
                   ready = get("/ready")
                   resources = get("/api/resources/status")
-                  assert health["status"] == "ok"
-                  assert health["worker_runtime_status"] == "disabled"
-                  assert health["worker_is_owner"] is False
-                  assert health["paper_trial_status"] == "paused"
-                  assert ready["checks"]["database"]["ok"] is True
-                  assert ready["checks"]["calendar"]["ok"] is True
-                  assert resources["deployment"]["mode"] == "self_hosted"
+                  assert health["status"] == "ok", "application health not ok"
+                  assert health["worker_runtime_status"] == "disabled", "worker runtime not disabled"
+                  assert health["worker_is_owner"] is False, "unexpected worker ownership"
+                  assert health["upstox_engine_running"] is False, "unexpected market engine startup"
+                  # Fresh disposable databases intentionally have no authoritative paper ledger.
+                  # The desk must remain paused or fail closed in persistence_suspended;
+                  # Dell still requires its existing restored paper account to be paused.
+                  assert health["paper_trial_status"] in ("paused", "persistence_suspended"), "unexpected paper trial state: " + str(health["paper_trial_status"])
+                  assert ready["checks"]["database"]["ok"] is True, "database readiness failed"
+                  assert ready["checks"]["calendar"]["ok"] is True, "calendar readiness failed"
+                  assert set(ready.get("reasons", [])) <= {"market_data_unavailable"}, "unexpected readiness reasons"
+                  assert resources["deployment"]["mode"] == "self_hosted", "incorrect deployment mode"
+                  assert resources["local_resources"]["redis"]["connected"] is True, "local Redis not connected"
                   with urllib.request.urlopen(base + "/", timeout=5) as response:
-                      assert response.status == 200
-                      assert "text/html" in response.headers.get("Content-Type", "")
+                      assert response.status == 200, "frontend HTTP failure"
+                      assert "text/html" in response.headers.get("Content-Type", ""), "frontend is not HTML"
                   print("Staging smoke checks passed")
                   break
-              except Exception:
+              except Exception as exc:
+                  # Report only the safe assertion label or exception type, not credentials or payloads.
+                  print(f"Smoke check retry: {type(exc).__name__}: {exc if isinstance(exc, AssertionError) else 'request or startup pending'}", flush=True)
                   time.sleep(2)
           else:
               raise SystemExit("Staging smoke checks did not pass")

@@ -26,6 +26,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Determine image tags
+        id: meta
+        run: |
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/ketulgohil/stockpuls-pro:${GITHUB_SHA}"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "ghcr.io/ketulgohil/stockpuls-pro:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and publish Docker image
         uses: docker/build-push-action@v6
         with:
@@ -33,8 +45,6 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           push: true
-          tags: |
-            ghcr.io/ketulgohil/stockpuls-pro:latest
-            ghcr.io/ketulgohil/stockpuls-pro:${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

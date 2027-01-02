@@ -1,0 +1,142 @@
+name: Build and qualify Dell staging image
+
+on:
+  push:
+    branches:
+      - fix/production-resource-stability-v4
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: stockpulse-dell-staging
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/fix/production-resource-stability-v4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CI_IMAGE: stockpulse-dell-ci:${{ github.sha }}
+      RELEASE_REPO: ghcr.io/ketulgohil/stockpuls-pro
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build candidate locally on runner (no publication yet)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.CI_IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.stockpulse.deployment.channel=dell-staging
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Qualify with disposable PostgreSQL and Redis
+        shell: bash
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f sp-ci-app sp-ci-redis sp-ci-postgres >/dev/null 2>&1 || true
+            docker network rm sp-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker network create sp-ci
+          docker run -d --name sp-ci-postgres --network sp-ci \
+            -e POSTGRES_USER=stockpulse -e POSTGRES_DB=stockpulse \
+            -e POSTGRES_PASSWORD=ci-only-password postgres:18
+          docker run -d --name sp-ci-redis --network sp-ci redis:7.4-alpine
+          for i in {1..45}; do
+            if docker exec sp-ci-postgres pg_isready -h 127.0.0.1 -U stockpulse -d stockpulse >/dev/null 2>&1 &&
+               docker exec sp-ci-redis redis-cli ping | grep -q PONG; then break; fi
+            if [ "$i" -eq 45 ]; then exit 1; fi
+            sleep 2
+          done
+          common=(
+            --network sp-ci
+            -e DATABASE_URL=postgresql://stockpulse:ci-only-password@sp-ci-postgres:5432/stockpulse
+            -e REDIS_URL=redis://sp-ci-redis:6379/0
+            -e REDIS_ENABLED=true
+            -e HOSTING_PROVIDER=self_hosted
+            -e DATABASE_PROVIDER=local
+            -e REDIS_PROVIDER=local
+            -e STOCKPULSE_DISABLE_WORKERS=1
+            -e STOCKPULSE_AUTO_MIGRATE=0
+            -e INNGEST_ENABLED=false
+            -e STOCKPULSE_STATE_STORE=db
+            -e ENVIRONMENT=production
+            -e APP_API_KEY=ci-only-not-a-production-secret-0123456789
+          )
+          docker run --rm "${common[@]}" --entrypoint alembic "$CI_IMAGE" upgrade head
+          docker run --rm "${common[@]}" -e TESTING=1 --entrypoint sh "$CI_IMAGE" -c \
+            'pip install --disable-pip-version-check pytest pytest-asyncio && python -m pytest -q tests/test_self_hosted_resources.py'
+          docker run -d --name sp-ci-app "${common[@]}" \
+            -p 127.0.0.1:18000:8000 "$CI_IMAGE"
+          if ! python3 - <<'PY'
+          import json
+          import time
+          import urllib.request
+
+          base = "http://127.0.0.1:18000"
+          def get(path):
+              request = urllib.request.Request(base + path, headers={"X-API-Key": "ci-only-not-a-production-secret-0123456789"})
+              with urllib.request.urlopen(request, timeout=5) as response:
+                  return json.load(response)
+
+          for _ in range(45):
+              try:
+                  health = get("/health")
+                  ready = get("/ready")
+                  resources = get("/api/resources/status")
+                  assert health["status"] == "ok"
+                  assert health["worker_runtime_status"] == "disabled"
+                  assert health["worker_is_owner"] is False
+                  assert health["paper_trial_status"] == "paused"
+                  assert ready["checks"]["database"]["ok"] is True
+                  assert ready["checks"]["calendar"]["ok"] is True
+                  assert resources["deployment"]["mode"] == "self_hosted"
+                  with urllib.request.urlopen(base + "/", timeout=5) as response:
+                      assert response.status == 200
+                      assert "text/html" in response.headers.get("Content-Type", "")
+                  print("Staging smoke checks passed")
+                  break
+              except Exception:
+                  time.sleep(2)
+          else:
+              raise SystemExit("Staging smoke checks did not pass")
+          PY
+          then
+            docker logs --tail=60 sp-ci-app || true
+            exit 1
+          fi
+
+      - name: Login to GHCR only after qualification
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish qualified immutable SHA and staging channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="$(git ls-remote origin refs/heads/fix/production-resource-stability-v4 | cut -f1)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "Branch advanced; refusing to promote this older build."
+            exit 1
+          fi
+          docker tag "$CI_IMAGE" "$RELEASE_REPO:$GITHUB_SHA"
+          docker push "$RELEASE_REPO:$GITHUB_SHA"
+          docker tag "$CI_IMAGE" "$RELEASE_REPO:dell-staging"
+          docker push "$RELEASE_REPO:dell-staging"

@@ -226,14 +226,44 @@ def _prefix_pattern(prefix: str) -> str:
 # ---------------------------------------------------------------------------
 # Redis Async Cache Backend
 # ---------------------------------------------------------------------------
-class RedisCache:
-    """Async Redis cache with JSON serialization and TTL support."""
+_DEFAULT_PING_INTERVAL_SECONDS = 300.0
+_SHARED_ASYNC_POOLS: dict[tuple[int, str], Any] = {}
+_SHARED_ASYNC_POOLS_LOCK = threading.Lock()
 
-    def __init__(self, url: str = REDIS_URL, default_ttl: int = DEFAULT_TTL, ping_interval_seconds: float = 30.0):
+
+def _resolve_ping_interval(explicit: Optional[float]) -> float:
+    if explicit is not None:
+        return max(1.0, float(explicit))
+    try:
+        raw = os.getenv("REDIS_PING_INTERVAL_SECONDS", str(_DEFAULT_PING_INTERVAL_SECONDS))
+        return max(30.0, min(3600.0, float(raw)))
+    except (TypeError, ValueError):
+        return _DEFAULT_PING_INTERVAL_SECONDS
+
+
+def _jitter_ttl(ttl: Optional[int], max_ttl: Optional[int] = None) -> Optional[int]:
+    """Add bounded positive jitter (up to +10%) for TTLs >= 60s to avoid synchronized expirations."""
+    if ttl is None or ttl <= 0:
+        return ttl
+    base = int(ttl)
+    if base < 60:
+        return base
+    import random
+    jittered = base + random.randint(0, max(1, base // 10))
+    if max_ttl is not None and max_ttl > 0:
+        return min(jittered, int(max_ttl))
+    return jittered
+
+
+class RedisCache:
+    """Async Redis cache with JSON serialization, shared pool, and TTL support."""
+
+    def __init__(self, url: str = REDIS_URL, default_ttl: int = DEFAULT_TTL, ping_interval_seconds: Optional[float] = None):
         self.url = url
         self.default_ttl = default_ttl
-        self.ping_interval_seconds = float(ping_interval_seconds)
+        self.ping_interval_seconds = _resolve_ping_interval(ping_interval_seconds)
         self._client: Optional["redis.Redis"] = None
+        self._uses_shared_pool = False
         self._connected = False
         self._last_ping_at: float = 0.0
         self._next_connect_at = 0.0
@@ -248,7 +278,14 @@ class RedisCache:
 
     async def _disconnect(self) -> None:
         client, self._client = self._client, None
+        uses_shared = self._uses_shared_pool
+        self._uses_shared_pool = False
         self._unavailable()
+        if client is not None and uses_shared:
+            with _SHARED_ASYNC_POOLS_LOCK:
+                for k, v in list(_SHARED_ASYNC_POOLS.items()):
+                    if v is client:
+                        _SHARED_ASYNC_POOLS.pop(k, None)
         if client is not None:
             try:
                 await client.aclose()
@@ -256,7 +293,7 @@ class RedisCache:
                 logger.warning("Redis cache connection cleanup failed")
 
     async def _ensure_connected(self) -> bool:
-        """Lazy connection to Redis with bounded periodic health pings."""
+        """Lazy connection to Redis using a loop-shared pool and activity-aware health pings."""
         if not REDIS_AVAILABLE or not self.url or os.getenv("REDIS_ENABLED", "true").lower() != "true":
             return False
         now = time.monotonic()
@@ -267,9 +304,11 @@ class RedisCache:
                 return True
             try:
                 await self._client.ping()
+                _record_redis_cmd("PING", "cache_async")
                 self._last_ping_at = now
                 return True
             except Exception:
+                _record_redis_cmd("PING", "cache_async", failed=True)
                 await self._disconnect()
                 logger.warning("Redis cache health check failed; using local fallback")
                 return False
@@ -286,24 +325,44 @@ class RedisCache:
                 logger.warning("Redis cache URL rejected (reason=%s); using local fallback", validation.reason)
                 return False
             try:
+                loop = asyncio.get_running_loop()
+                pool_key = (id(loop), self.url)
                 retry = Retry(ExponentialBackoff(cap=0.25), 1)
-                client = redis.from_url(
-                    self.url,
-                    decode_responses=True,
-                    socket_connect_timeout=_positive_env("REDIS_CONNECT_TIMEOUT", 3),
-                    socket_timeout=_positive_env("REDIS_SOCKET_TIMEOUT", 3),
-                    max_connections=int(_positive_env("REDIS_MAX_CONNECTIONS", 10)),
-                    retry=retry,
-                    retry_on_error=[RedisConnectionError, RedisTimeoutError],
-                )
+                with _SHARED_ASYNC_POOLS_LOCK:
+                    client = _SHARED_ASYNC_POOLS.get(pool_key)
+                if client is None:
+                    client = redis.from_url(
+                        self.url,
+                        decode_responses=True,
+                        socket_connect_timeout=_positive_env("REDIS_CONNECT_TIMEOUT", 3),
+                        socket_timeout=_positive_env("REDIS_SOCKET_TIMEOUT", 3),
+                        max_connections=int(_positive_env("REDIS_MAX_CONNECTIONS", 10)),
+                        retry=retry,
+                        retry_on_error=[RedisConnectionError, RedisTimeoutError],
+                    )
+                    await client.ping()
+                    _record_redis_cmd("PING", "cache_async")
+                    with _SHARED_ASYNC_POOLS_LOCK:
+                        _SHARED_ASYNC_POOLS[pool_key] = client
+                    try:
+                        from core.resources.usage_tracker import get_resource_tracker
+                        get_resource_tracker().record_redis_connection(failed=False)
+                    except Exception:
+                        pass
                 self._client = client
-                await client.ping()
+                self._uses_shared_pool = True
                 self._connected = True
                 self._failures = 0
                 self._last_ping_at = time.monotonic()
                 logger.info("Redis cache connected")
                 return True
             except Exception:
+                _record_redis_cmd("PING", "cache_async", failed=True)
+                try:
+                    from core.resources.usage_tracker import get_resource_tracker
+                    get_resource_tracker().record_redis_connection(failed=True)
+                except Exception:
+                    pass
                 await self._disconnect()
                 logger.warning("Redis cache unavailable; using local fallback")
                 return False
@@ -318,6 +377,7 @@ class RedisCache:
             return False, None
         try:
             data = await self._client.get(key)
+            self._last_ping_at = time.monotonic()
             _record_redis_cmd("GET", "cache_async")
         except Exception:
             _record_redis_cmd("GET", "cache_async", failed=True)
@@ -354,6 +414,7 @@ class RedisCache:
         self, key: str, value: Any, ttl: Optional[int] = None, *,
         epoch_key: Optional[str] = None, epoch: Optional[str] = None,
         is_current: Optional[Callable[[], bool]] = None,
+        max_ttl: Optional[int] = None,
     ) -> Optional[bool]:
         """Return None if fenced, False if unavailable, or True if committed."""
         if not await self._ensure_connected():
@@ -370,10 +431,12 @@ class RedisCache:
                     return None
                 if is_current is not None and not is_current():
                     return None
-                written = await client.eval(_FENCED_SET, 2, key, epoch_key, epoch, encoded, ttl or self.default_ttl)
+                written = await client.eval(_FENCED_SET, 2, key, epoch_key, epoch, encoded, _jitter_ttl(ttl or self.default_ttl, max_ttl))
+                self._last_ping_at = time.monotonic()
                 _record_redis_cmd("EVAL", "cache_async", is_lua=True)
                 return True if written else None
-            await client.set(key, encoded, ex=ttl or self.default_ttl)
+            await client.set(key, encoded, ex=_jitter_ttl(ttl or self.default_ttl, max_ttl))
+            self._last_ping_at = time.monotonic()
             _record_redis_cmd("SET", "cache_async")
             return True
         except Exception:
@@ -406,13 +469,17 @@ class RedisCache:
         try:
             if epoch_key is not None:
                 await self._client.delete(epoch_key)
+                _record_redis_cmd("DEL", "cache_async")
             cursor = 0
             while True:
                 cursor, keys = await self._client.scan(cursor=cursor, match=_prefix_pattern(prefix), count=200)
+                _record_redis_cmd("SCAN", "cache_async")
                 if keys:
                     await self._client.delete(*keys)
+                    _record_redis_cmd("DEL", "cache_async")
                 if cursor == 0:
                     break
+            self._last_ping_at = time.monotonic()
             return True
         except Exception:
             await self._disconnect()
@@ -423,9 +490,13 @@ class RedisCache:
         if not await self._ensure_connected():
             return 0
         try:
-            return await self._client.publish(channel, message)
+            result = await self._client.publish(channel, message)
+            _record_redis_cmd("PUBLISH", "cache_async")
+            self._last_ping_at = time.monotonic()
+            return result
         except Exception:
             _record_cache_metric("redis_errors")
+            _record_redis_cmd("PUBLISH", "cache_async", failed=True)
             logger.warning("Redis cache notification failed")
             return 0
 
@@ -437,6 +508,13 @@ class RedisCache:
     async def close(self):
         if self._client:
             client, self._client = self._client, None
+            uses_shared = self._uses_shared_pool
+            self._uses_shared_pool = False
+            if uses_shared:
+                with _SHARED_ASYNC_POOLS_LOCK:
+                    for k, v in list(_SHARED_ASYNC_POOLS.items()):
+                        if v is client:
+                            _SHARED_ASYNC_POOLS.pop(k, None)
             await client.aclose()
         self._connected = False
 
@@ -555,8 +633,10 @@ class RedisWakeup:
             else:
                 message = json.dumps(payload, default=str, separators=(",", ":"))
             client.publish(channel, message)
+            _record_redis_cmd("PUBLISH", "wakeup")
             return True
         except Exception:
+            _record_redis_cmd("PUBLISH", "wakeup", failed=True)
             self._mark_unavailable()
             logger.warning("Redis wake-up publish failed; fallback polling remains active")
             return False
@@ -1206,6 +1286,7 @@ class Cache:
                     cache_key, value, effective_ttl, epoch_key=self._epoch_key,
                     epoch=generation.epoch,
                     is_current=lambda: self._can_write_shared(cache_key, current),
+                    max_ttl=self.max_ttl_seconds,
                 )
             elif self._backend_uses_epoch():
                 try:
@@ -1236,9 +1317,8 @@ class Cache:
         flight = (asyncio.get_running_loop(), self._key(key))
 
         async def fill():
-            cached_value = await self.aget(key)
-            if cached_value is not None:
-                return cached_value
+            # Leader already observed a miss immediately above; avoid a second
+            # round-trip GET to Upstash on every cache miss.
             generation = await self.capture_generation(key)
             result = await fetch()
             if result is not None:

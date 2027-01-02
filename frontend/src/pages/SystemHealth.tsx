@@ -31,6 +31,12 @@ interface BudgetForecast {
   projected_exhaustion_date: string | null;
   days_until_exhaustion: number | null;
   measurement_source: string;
+  target_utilization_ratio?: number;
+  dynamic_daily_budget?: number;
+  days_remaining?: number;
+  billing_period_reset_at?: string | null;
+  conservation_mode?: string;
+  plan?: string;
 }
 
 interface ResourceStatusResponse {
@@ -56,6 +62,7 @@ interface ResourceStatusResponse {
     cache_misses: number;
     cache_fallbacks: number;
     commands_by_component: Record<string, number>;
+    commands_by_type?: Record<string, number>;
     shared_sync_circuit_breaker: {
       open: boolean;
       failures: number;
@@ -71,12 +78,19 @@ interface ResourceStatusResponse {
     queue_depth: number;
     enabled?: boolean;
     monthly_budget?: number;
+    scheduler_ownership?: string;
+    enabled_workflows?: string[];
     workflows?: {
       succeeded: number;
       deferred: number;
       last_success_at: number | null;
       last_duration_ms: number;
     };
+  };
+  railway?: {
+    plan?: string;
+    available_credits_usd?: number | null;
+    reported_spend_usd?: number | null;
   };
   paper_safety?: {
     execution_suspended?: boolean;
@@ -121,13 +135,18 @@ function formatAmount(value: number, unit: string): string {
     if (value >= 1_000) return `${(value / 1_000).toFixed(1)} KB`;
     return `${Math.round(value)} B`;
   }
+  if (unit === 'usd') return `$${value.toFixed(2)}`;
+  if (unit === 'cu_hours') return `${value.toFixed(1)} CU-h`;
   return Math.round(value).toLocaleString();
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
   neon_transfer: 'Neon Transfer',
+  neon_compute: 'Neon Compute',
+  neon_storage: 'Neon Storage',
   upstash_redis: 'Upstash Redis',
   inngest: 'Inngest Executions',
+  railway: 'Railway Credits',
 };
 
 export default function SystemHealth() {
@@ -205,43 +224,62 @@ export default function SystemHealth() {
       </div>
 
       <section aria-label="Provider Quotas" className="grid gap-4 md:grid-cols-3">
-        {(['neon_transfer', 'upstash_redis', 'inngest'] as const).map((key) => {
+        {(['neon_transfer', 'neon_compute', 'neon_storage', 'upstash_redis', 'inngest', 'railway'] as const).map((key) => {
           const metric = data.providers[key];
           const forecast = data.forecasts[key];
           const policyState = data.policy.states[key] ?? 'unknown';
           if (!metric || !forecast) return null;
+          const pct = (forecast.utilization_ratio * 100).toFixed(1);
+          const resetLabel = forecast.billing_period_reset_at
+            ? new Date(forecast.billing_period_reset_at).toLocaleDateString()
+            : 'N/A';
           return (
             <Card key={key}>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <span className="font-medium">{PROVIDER_LABELS[key] ?? key}</span>
+                <div>
+                  <span className="font-medium">{PROVIDER_LABELS[key] ?? key}</span>
+                  {forecast.plan && (
+                    <span className="ml-2 text-xs text-muted-foreground uppercase">{forecast.plan}</span>
+                  )}
+                </div>
                 <Badge variant={policyBadgeVariant(policyState)} size="sm">
                   {policyState.toUpperCase()}
                 </Badge>
               </CardHeader>
-              <CardBody className="space-y-2 text-sm">
+              <CardBody className="space-y-1.5 text-sm">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Consumed</span>
+                  <span className="text-muted-foreground">Consumed ({pct}%)</span>
                   <span className="font-medium">{formatAmount(forecast.consumed, forecast.unit)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Allowance</span>
-                  <span>{formatAmount(forecast.monthly_allowance, forecast.unit)}</span>
+                  <span className="text-muted-foreground">Target / Hard Quota</span>
+                  <span>
+                    {formatAmount(forecast.operating_target, forecast.unit)} / {formatAmount(forecast.monthly_allowance, forecast.unit)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Remaining</span>
                   <span>{formatAmount(forecast.remaining, forecast.unit)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Projected Month-End</span>
-                  <span>{formatAmount(forecast.projected_month_end, forecast.unit)}</span>
+                  <span className="text-muted-foreground">Daily Burn / Budget</span>
+                  <span>
+                    {formatAmount(forecast.daily_burn_rate, forecast.unit)} / {formatAmount(forecast.dynamic_daily_budget ?? 0, forecast.unit)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Projected Exhaustion</span>
-                  <span>{forecast.projected_exhaustion_date ?? 'N/A'}</span>
+                  <span className="text-muted-foreground">Projected / Exhaustion</span>
+                  <span>
+                    {formatAmount(forecast.projected_month_end, forecast.unit)} ({forecast.projected_exhaustion_date ?? 'Safe'})
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Billing Reset</span>
+                  <span>{resetLabel}</span>
                 </div>
                 <div className="flex justify-between text-xs text-muted-foreground pt-1 border-t">
                   <span>Source: {metric.source}</span>
-                  <span>{metric.stale ? 'Stale' : 'Current'}</span>
+                  <span>{metric.stale ? 'Stale' : 'Current'} • {forecast.conservation_mode ?? 'normal'}</span>
                 </div>
               </CardBody>
             </Card>
@@ -367,6 +405,24 @@ export default function SystemHealth() {
                 {data.inngest.workflows?.deferred ?? 0} / {data.inngest.failed_runs} / {data.inngest.retries}
               </span>
             </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Scheduler Owner</span>
+              <span>{data.inngest.scheduler_ownership ?? 'legacy'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Last Success</span>
+              <span>
+                {data.inngest.workflows?.last_success_at
+                  ? new Date(data.inngest.workflows.last_success_at * 1000).toLocaleTimeString()
+                  : 'Never'}
+              </span>
+            </div>
+            {data.railway?.available_credits_usd != null && (
+              <div className="flex justify-between pt-1 border-t">
+                <span className="text-muted-foreground">Railway Credits</span>
+                <span>${data.railway.available_credits_usd.toFixed(2)}</span>
+              </div>
+            )}
           </CardBody>
         </Card>
 

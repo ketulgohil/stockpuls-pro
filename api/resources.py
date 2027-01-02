@@ -33,11 +33,12 @@ async def get_resource_status(request: Request):
     forecasts = {}
     policy_states = {}
 
-    for resource_key in ("neon_transfer", "upstash_redis", "inngest"):
+    for resource_key in ("neon_transfer", "neon_compute", "neon_storage", "upstash_redis", "inngest", "railway"):
         metric = providers.get(resource_key, {})
         reported = metric.get("provider_reported")
-        consumed = reported if reported is not None else metric.get("app_estimated", 0.0)
-        source = metric.get("source", "app_estimated")
+        estimated = metric.get("app_estimated", 0.0)
+        consumed = reported if reported is not None else estimated
+        source = metric.get("source", "unknown")
         if budget_manager.get_budget(resource_key) is not None:
             forecast = budget_manager.forecast(
                 resource_key,
@@ -45,9 +46,10 @@ async def get_resource_status(request: Request):
                 measurement_source=source,
             )
             forecasts[resource_key] = forecast.to_dict()
+            has_signal = (reported is not None) or (float(estimated or 0.0) > 0.0)
             state = policy_engine.evaluate(
                 resource_key,
-                forecast if (reported is not None or consumed > 0) else None,
+                forecast if has_signal else None,
                 available=True,
             )
             policy_states[resource_key] = state.value
@@ -98,8 +100,11 @@ async def get_resource_status(request: Request):
             **metrics["inngest"],
             "enabled": wf_cfg.enabled,
             "monthly_budget": wf_cfg.monthly_budget,
+            "scheduler_ownership": wf_cfg.scheduler_ownership,
+            "enabled_workflows": sorted(wf_cfg.enabled_workflows),
             "workflows": wf_telemetry,
         },
+        "railway": metrics.get("railway", {}),
         "paper_safety": paper_safety,
         "runtime": runtime,
         "observability_overhead": metrics["observability_overhead"],
